@@ -35,6 +35,7 @@ from core.screenwriter import (
 
 def _creative_comic(*args, **kwargs):
     """Keep the legacy tests on the explicit lettering opt-in path."""
+    kwargs.setdefault("render_mode", "finished_page")
     kwargs.setdefault("lettering_enabled_override", True)
     kwargs.setdefault("export_mode", "lettered")
     return _creative_comic_impl(*args, **kwargs)

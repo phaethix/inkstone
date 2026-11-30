@@ -6,18 +6,36 @@ Task:   Task 2, Step 5 of docs/superpowers/plans/2026-10-19-plan-body-manifests.
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
 import core.pipelines.creative_comic as creative_comic_module
 from core.comic.budget import BudgetSpec
 from core.comic.cas import object_path, verify
-from core.pipelines.creative_comic import clear_stale_bible_stamps, creative_comic
+from core.pipelines.creative_comic import (
+    clear_stale_bible_stamps,
+)
+from core.pipelines.creative_comic import (
+    creative_comic as _creative_comic_impl,
+)
 from core.schemas import ColorBible, ProjectState, VisualBible
 from tests.test_d2_pipeline import D2FakeChat
 from tests.test_finished_page_pipeline import FakeChat, FakeImage, _fake_export_pdf
 
 _SRC = "第一章\n福贵在村口。"
+
+
+def creative_comic(*args, **kwargs):
+    """Keep manifest-restore tests on the explicit finished-page contract."""
+    if os.environ.get("INKSTONE_RENDER_MODE") == "storyboard":
+        kwargs.setdefault("render_mode", "storyboard")
+    else:
+        kwargs.setdefault("render_mode", "finished_page")
+        kwargs.setdefault("lettering_enabled_override", True)
+        kwargs.setdefault("export_mode", "lettered")
+    return _creative_comic_impl(*args, **kwargs)
+
 
 # The tool-choice names FakeChat answers on; used to assert a stage did not call.
 _EXTRACT_TOOL = "extract_story_elements"

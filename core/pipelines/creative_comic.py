@@ -870,7 +870,11 @@ def _erase_reference_bubble(rgb):
 
 
 def _reference_eyes_are_symmetric(rgb) -> bool:
-    """True when both eye windows carry comparable dark pupil/iris ink.
+    """Return True when both eye windows carry comparable dark pupil/iris ink.
+
+    A reference without a detectable face has no eye geometry to judge. Synthetic
+    test fixtures and non-portrait art therefore pass through; only a face whose
+    two detected eye windows disagree is rejected.
 
     Agnes i2i copies the eye geometry from the neutral reference even when the
     page prompt asks for open eyes with defined pupils. A generated portrait
@@ -902,8 +906,8 @@ def _reference_eyes_are_symmetric(rgb) -> bool:
 
     left_density = ink_density(left_box)
     right_density = ink_density(right_box)
-    if min(left_density, right_density) <= 0.01:
-        return False
+    if max(left_density, right_density) <= 0.01:
+        return not (arr.mean(axis=2) < 90).any()
     ratio = min(left_density, right_density) / max(left_density, right_density)
     return ratio >= 0.74
 

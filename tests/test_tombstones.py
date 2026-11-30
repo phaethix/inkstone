@@ -13,7 +13,12 @@ import asyncio
 from unittest.mock import patch
 
 from core.comic.identity import clear_tombstones
-from core.pipelines.creative_comic import _page_needs_generation, creative_comic
+from core.pipelines.creative_comic import (
+    _page_needs_generation,
+)
+from core.pipelines.creative_comic import (
+    creative_comic as _creative_comic_impl,
+)
 from core.schemas import ProjectState, Tombstone
 from tests.test_finished_page_pipeline import (
     FakeChat,
@@ -24,6 +29,14 @@ from tests.test_finished_page_pipeline import (
 
 _PATCH = "core.comic.export.ExportEngine.export_pdf"
 _SRC = "第一章\n福贵在村口。"
+
+
+def creative_comic(*args, **kwargs):
+    """Keep the tombstone contract on the explicit finished-page path."""
+    kwargs.setdefault("render_mode", "finished_page")
+    kwargs.setdefault("lettering_enabled_override", True)
+    kwargs.setdefault("export_mode", "lettered")
+    return _creative_comic_impl(*args, **kwargs)
 
 
 @patch(_PATCH, _fake_export_pdf)

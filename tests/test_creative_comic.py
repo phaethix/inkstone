@@ -9,8 +9,16 @@ from unittest.mock import patch
 from PIL import Image
 
 from core.api import ChatProvider, ImageProvider
-from core.pipelines.creative_comic import creative_comic
+from core.pipelines.creative_comic import creative_comic as _creative_comic_impl
 from core.schemas import ProjectState
+
+
+def creative_comic(*args, **kwargs):
+    """Keep the legacy dialogue tests on the explicit lettering path."""
+    kwargs.setdefault("render_mode", "storyboard")
+    kwargs.setdefault("lettering_enabled_override", True)
+    kwargs.setdefault("export_mode", "lettered")
+    return _creative_comic_impl(*args, **kwargs)
 
 
 class FakeImageOutput:

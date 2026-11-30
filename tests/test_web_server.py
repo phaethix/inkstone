@@ -610,6 +610,7 @@ def test_list_projects_from_disk(tmp_path, monkeypatch):
             "panels_done": panels,
         }
         if project_id == "alpha":
+            kwargs["render_mode"] = "finished_page"
             kwargs["pages_done"] = ["p0001"]
             kwargs["skipped_pages"] = ["p0002"]
         ProjectState(**kwargs).save(out / "state.json")
@@ -690,10 +691,10 @@ def test_opening_the_reader_writes_it_from_stored_pages(tmp_path, monkeypatch):
     assert not (empty / "reader.html").exists()
 
 
-def _seed_review_project(tmp_path, project_id="demo"):
+def _seed_review_project(tmp_path, project_id="demo", render_mode="finished_page"):
     out = tmp_path / project_id
     out.mkdir()
-    ProjectState(project_id=project_id).save(out / "state.json")
+    ProjectState(project_id=project_id, render_mode=render_mode).save(out / "state.json")
     ledger = ConsistencyLedger(
         characters={
             "福贵": LedgerEntry(
@@ -1194,7 +1195,7 @@ def test_post_ledger_confirm_answers_409_while_a_job_holds_the_lock(tmp_path, mo
 def test_regen_releases_the_lock_before_starting_the_job(tmp_path, monkeypatch):
     """The job takes the same lock; holding it across ``_start_job`` deadlocks."""
     monkeypatch.setattr(server, "OUTPUT_DIR", tmp_path)
-    out = _seed_review_project(tmp_path)
+    out = _seed_review_project(tmp_path, render_mode="panel_compose")
     (out / "source.txt").write_text("第一章\n福贵。", encoding="utf-8")
 
     started: list[dict] = []
@@ -1214,4 +1215,4 @@ def test_regen_releases_the_lock_before_starting_the_job(tmp_path, monkeypatch):
     assert (job_id, project_id) == ("job-1", "demo")
     assert started and started[0]["project_id"] == "demo"
     state = ProjectState.load(out / "state.json")
-    assert state.stale_pages == ["c0000-p0000"]
+    assert state.stale_panels == ["c0000-p0000"]

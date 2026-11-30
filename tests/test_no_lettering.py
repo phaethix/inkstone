@@ -115,6 +115,7 @@ def _fakes():
 
 
 def _lettered_comic(*args, **kwargs):
+    kwargs.setdefault("render_mode", "finished_page")
     kwargs.setdefault("lettering_enabled_override", True)
     kwargs.setdefault("export_mode", "lettered")
     return cc.creative_comic(*args, **kwargs)
@@ -141,8 +142,9 @@ def _run_comic(tmp_path):
         )
 
 
-def _run_resume(tmp_path, monkeypatch):
+def _run_resume(tmp_path, monkeypatch, *, lettering_enabled_override=False):
     """Resume with spies on the two resume-side letter consumers."""
+    kwargs = {"lettering_enabled_override": lettering_enabled_override}
     FakeChat, FakeImage, fake_pdf = _fakes()
     seen: list[str] = []
     real_status = cc._letter_resume_status
@@ -169,7 +171,13 @@ def _run_resume(tmp_path, monkeypatch):
         ),
     ):
         asyncio.run(
-            _lettered_comic(_SRC, output_dir=str(tmp_path), chat=FakeChat(), image=FakeImage())
+            _lettered_comic(
+                _SRC,
+                output_dir=str(tmp_path),
+                chat=FakeChat(),
+                image=FakeImage(),
+                **kwargs,
+            )
         )
     return seen, chunk_stage_srcs
 
@@ -178,7 +186,6 @@ def test_resume_chunk_complete_stage_src_folds_lettering_off(tmp_path, monkeypat
     """_page_chunk_complete 调用点在 lettering off 的 resume 上收到 :nl-1 键。"""
     monkeypatch.setenv("INKSTONE_RENDER_MODE", "finished_page")
     _run_comic(tmp_path)
-    monkeypatch.setenv(config.ENV_LETTERING, "0")
     _, chunk_stage_srcs = _run_resume(tmp_path, monkeypatch)
 
     assert chunk_stage_srcs, "resume 必须到达 _page_chunk_complete 预检"
@@ -189,7 +196,6 @@ def test_resume_letter_precheck_stage_src_folds_lettering_off(tmp_path, monkeypa
     """两处 _letter_resume_status 预检在 lettering off 的 resume 上收到 :nl-1 键。"""
     monkeypatch.setenv("INKSTONE_RENDER_MODE", "finished_page")
     _run_comic(tmp_path)
-    monkeypatch.setenv(config.ENV_LETTERING, "0")
     seen, _ = _run_resume(tmp_path, monkeypatch)
 
     assert seen, "resume 必须到达 _letter_resume_status 预检"
@@ -209,7 +215,7 @@ def test_resume_stage_src_keeps_value_when_lettering_on(tmp_path, monkeypatch):
     state = ProjectState.load(tmp_path / "state.json")
     for rec in state.generated.pages.values():
         Path(rec.local).unlink()
-    seen, chunk_stage_srcs = _run_resume(tmp_path, monkeypatch)
+    seen, chunk_stage_srcs = _run_resume(tmp_path, monkeypatch, lettering_enabled_override=True)
 
     assert chunk_stage_srcs and seen
     assert all(src == cc._LETTER_STAGE_SRC for src in chunk_stage_srcs + seen), (
@@ -233,7 +239,6 @@ def test_on_to_off_switch_repaints_instead_of_short_circuiting(tmp_path, monkeyp
     assert lettered and blanks
     assert any(lettered[name] != data for name, data in blanks.items() if name in lettered)
 
-    monkeypatch.setenv(config.ENV_LETTERING, "0")
     letter_calls: list[object] = []
     monkeypatch.setattr(cc, "_letter_page_from_blank", lambda *a, **k: letter_calls.append(a))
     seen, chunk_stage_srcs = _run_resume(tmp_path, monkeypatch)

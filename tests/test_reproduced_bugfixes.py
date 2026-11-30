@@ -29,6 +29,7 @@ from core.schemas import (
     ColorBible,
     ColorSwatch,
     ComicPagePlan,
+    ComicPagePlanSet,
     PagePanelSpec,
     ProjectState,
     Setting,
@@ -1052,20 +1053,42 @@ def test_action_clause_scrubbing_preserves_visible_action():
 
 
 def test_legacy_landmark_identity_is_removed_from_resumed_state():
-    import json
-
     from core.comic.visual_bible import sanitize_visual_bible_state
-    from core.schemas import ProjectState
 
-    raw = json.loads(Path("comic_out/state.json").read_text(encoding="utf-8"))
-    raw.update(json.loads(Path("comic_out/cache.json").read_text(encoding="utf-8")))
-    state = ProjectState.model_validate(raw)
-    assert "雾中灯塔" not in state.characters
+    landmark_name = "雾中灯塔"
+    state = ProjectState.model_construct(
+        project_id="legacy-landmark",
+        visual_bible=VisualBible.model_construct(
+            characters={
+                landmark_name: CharacterCanon.model_construct(
+                    canonical_name=landmark_name,
+                    role="a landmark in the mist",
+                    face_lock="a distant lighthouse landmark",
+                )
+            }
+        ),
+        page_cache={
+            "0": ComicPagePlanSet.model_construct(
+                pages=[
+                    ComicPagePlan.model_construct(
+                        page_id="p0",
+                        reference_characters=[landmark_name],
+                        panels=[
+                            PagePanelSpec.model_construct(
+                                panel_id="g0", characters=[landmark_name]
+                            ),
+                        ],
+                    )
+                ]
+            )
+        },
+    )
+    assert landmark_name not in state.characters
     sanitize_visual_bible_state(state)
-    assert "雾中灯塔" not in state.visual_bible.characters
-    assert "雾中灯塔" not in state.page_cache["0"].pages[0].reference_characters
+    assert landmark_name not in state.visual_bible.characters
+    assert landmark_name not in state.page_cache["0"].pages[0].reference_characters
     assert all(
-        "雾中灯塔" not in panel.characters for panel in state.page_cache["0"].pages[0].panels
+        landmark_name not in panel.characters for panel in state.page_cache["0"].pages[0].panels
     )
 
 

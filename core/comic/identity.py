@@ -226,6 +226,10 @@ def ensure_character_l1(
         char.l1_prompt = derived
     elif not (char.l1_prompt or "").strip() and derived:
         char.l1_prompt = derived
+    if char.portrait_prompt:
+        char.portrait_prompt = harden_human_identity_prompt(
+            char.name, sanitize_portrait_prompt(char.portrait_prompt, name=char.name)
+        )
     if char.l1_prompt:
         char.l1_prompt = harden_human_identity_prompt(char.name, char.l1_prompt)
 
@@ -252,10 +256,6 @@ def ensure_character_l1(
             if suffix and suffix not in char.l1_prompt:
                 char.l1_prompt = f"{char.l1_prompt}{suffix}"
 
-    if char.portrait_prompt:
-        char.portrait_prompt = harden_human_identity_prompt(
-            char.name, sanitize_portrait_prompt(char.portrait_prompt, name=char.name)
-        )
     return char
 
 
