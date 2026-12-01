@@ -167,7 +167,8 @@ def test_panel_compose_renders_panels_and_composes_pages(tmp_path, monkeypatch):
     assert chat.calls == 4  # extract + reconcile + beats + page_plan
 
     prompt = img.panel_prompts[0]
-    assert "Exactly 1 character in this panel: 福贵" in prompt
+    assert "Exactly 1 character in this panel: the person in image 1" in prompt
+    assert "福贵" not in prompt
     assert "village_gate" not in prompt
     assert "covers_beats" not in prompt
     assert "clean continuous artwork" in prompt or "edge-to-edge artwork" in prompt

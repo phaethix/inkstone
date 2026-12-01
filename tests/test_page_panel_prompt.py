@@ -44,7 +44,7 @@ def test_panel_prompt_asserts_cast_and_scrubs_extra_people():
         settings_by_name=_settings(),
         style_guide="manhua",
     )
-    assert "Exactly 1 character in this panel: 沈知意" in prompt
+    assert "Exactly 1 character in this panel: person 1" in prompt
     assert "two distant figures" not in prompt
     assert "one young man fishing" not in prompt
     assert "lakeside pavilion" in prompt
@@ -196,7 +196,7 @@ def test_panel_prompt_multi_cast_counts_in_order():
     prompt = render_page_panel_prompt(
         plan, plan.panels[0], characters_by_name=assets, settings_by_name={}, style_guide=""
     )
-    assert "Exactly 2 characters in this panel: 沈知意, 福贵" in prompt
+    assert "Exactly 2 characters in this panel: person 1, person 2" in prompt
     assert_positive_image_prompt(prompt)
 
 
@@ -219,7 +219,8 @@ def test_panel_prompt_strict_ban_and_reference_bindings(tmp_path):
         strict=True,
     )
     assert "clean continuous artwork" in prompt or "edge-to-edge artwork" in prompt
-    assert "reference image 1 is 沈知意" in prompt
+    assert "Exactly 1 character in this panel: the person in image 1" in prompt
+    assert "the face, hair, and clothes shown in their own image" in prompt
     assert_positive_image_prompt(prompt)
 
 
@@ -643,3 +644,105 @@ def test_panel_prompt_single_cast_bans_second_child_figure():
     )
     assert "only person at any size or age" in prompt.lower() or "the only person" in prompt.lower()
     assert_positive_image_prompt(prompt)
+
+
+_CJK = __import__("re").compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+
+def _two_cast_with_refs(tmp_path):
+    shen = tmp_path / "shen.png"
+    fu = tmp_path / "fu.png"
+    shen.write_bytes(b"p")
+    fu.write_bytes(b"p")
+    assets = {
+        "沈知意": CharacterAsset(
+            name="沈知意", l1_prompt="a shy young woman", portrait_local=str(shen)
+        ),
+        "福贵": CharacterAsset(name="福贵", l1_prompt="an old farmer", portrait_local=str(fu)),
+    }
+    return assets, [str(shen), str(fu)]
+
+
+def test_panel_prompt_carries_no_character_name_glyphs(tmp_path):
+    """Qwen letters Chinese prompt text onto the art: c0001-p0000-g0002 drew
+    少年 in the corner. Names become neutral labels bound to image slots."""
+    assets, refs = _two_cast_with_refs(tmp_path)
+    plan = _plan("沈知意 pours tea for 福贵", ["沈知意", "福贵"])
+    prompt = render_page_panel_prompt(
+        plan,
+        plan.panels[0],
+        characters_by_name=assets,
+        settings_by_name={},
+        style_guide="",
+        reference_images=refs,
+    )
+    assert not _CJK.search(prompt), prompt
+    assert "the person in image 1 pours tea for the person in image 2" in prompt
+    assert "Exactly 2 characters in this panel" in prompt
+    assert_positive_image_prompt(prompt)
+
+
+def test_panel_prompt_binds_each_description_to_its_image(tmp_path):
+    """Two identity lines run together ('adult woman, ..., young boy, ...')
+    leave the model to guess which face wears which clothes."""
+    assets, refs = _two_cast_with_refs(tmp_path)
+    plan = _plan("沈知意 pours tea for 福贵", ["沈知意", "福贵"])
+    prompt = render_page_panel_prompt(
+        plan,
+        plan.panels[0],
+        characters_by_name=assets,
+        settings_by_name={},
+        style_guide="",
+        reference_images=refs,
+    )
+    assert "the person in image 1: a shy young woman" in prompt
+    assert "the person in image 2: an old farmer" in prompt
+
+
+def test_panel_prompt_without_references_uses_numbered_people():
+    assets = _assets()
+    assets["福贵"] = CharacterAsset(name="福贵", l1_prompt="an old farmer")
+    plan = _plan("沈知意 pours tea for 福贵", ["沈知意", "福贵"])
+    prompt = render_page_panel_prompt(
+        plan, plan.panels[0], characters_by_name=assets, settings_by_name={}, style_guide=""
+    )
+    assert not _CJK.search(prompt), prompt
+    assert "person 1: a shy young woman" in prompt
+    assert "person 1 pours tea for person 2" in prompt
+
+
+def test_panel_prompt_metaphor_name_needs_no_nickname_explanation():
+    """With the 虎 glyph out of the prompt there is no tiger to explain away,
+    and 'Chinese nickname' only invites lettering."""
+    assets = {"虎妞": CharacterAsset(name="虎妞", l1_prompt="sturdy woman in a padded jacket")}
+    plan = _plan("虎妞 stands in the courtyard", ["虎妞"])
+    prompt = render_page_panel_prompt(
+        plan, plan.panels[0], characters_by_name=assets, settings_by_name={}, style_guide=""
+    )
+    assert not _CJK.search(prompt), prompt
+    assert "nickname" not in prompt.lower()
+    assert "sturdy woman in a padded jacket" in prompt
+
+
+def test_panel_identity_line_carries_no_held_prop():
+    """comic_out: 少年's palette note 'worn wood brown on the old guitar' sat in
+    every panel's identity line, so he held a guitar in every panel. A prop
+    belongs to the action; the identity line keeps face, hair, and clothes."""
+    assets = {
+        "少年": CharacterAsset(
+            name="少年",
+            l1_prompt="young boy, tousled hair, worn wood brown on the old guitar, travel clothes",
+        )
+    }
+    plan = _plan("少年 looks out over the river", ["少年"])
+    prompt = render_page_panel_prompt(
+        plan, plan.panels[0], characters_by_name=assets, settings_by_name={}, style_guide=""
+    )
+    assert "guitar" not in prompt.lower()
+    assert "tousled hair" in prompt and "travel clothes" in prompt
+
+    staged = _plan("少年 strums the guitar", ["少年"])
+    prompt = render_page_panel_prompt(
+        staged, staged.panels[0], characters_by_name=assets, settings_by_name={}, style_guide=""
+    )
+    assert "strums the guitar" in prompt

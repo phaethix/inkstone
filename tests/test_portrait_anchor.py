@@ -244,3 +244,75 @@ def test_soft_invalidation_keeps_portraits_as_identity_anchors():
 
     assert state.characters["福贵"].portrait_local == "/a.png"
     assert state.generated.portraits == {"福贵": "/a.png"}
+
+
+@patch("core.comic.export.ExportEngine.export_pdf", _fake_export_pdf)
+def test_redraw_portrait_command_redraws_on_the_old_face(tmp_path, monkeypatch, capsys):
+    """A frozen portrait with a baked-in prop (少年's guitar) needs an explicit
+    redraw. It must be i2i on the old face, or the fix costs the identity."""
+    from core import cli
+
+    monkeypatch.setenv("INKSTONE_RENDER_MODE", "finished_page")
+    asyncio.run(
+        creative_comic(
+            SOURCE, output_dir=str(tmp_path), chat=_TwoChapterChat(), image=_DistinctImage()
+        )
+    )
+    old_face = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["characters"][
+        "福贵"
+    ]["portrait_local"]
+    before = len(_portrait_intents(tmp_path))
+
+    args = cli._build_parser().parse_args(
+        ["identity", "--redraw-portrait", "福贵", "--out", str(tmp_path)]
+    )
+    assert cli._run_identity(args) == 0
+    assert "福贵" in capsys.readouterr().out
+
+    second = _DistinctImage()
+    asyncio.run(
+        creative_comic(SOURCE, output_dir=str(tmp_path), chat=_TwoChapterChat(), image=second)
+    )
+
+    redrawn = _portrait_intents(tmp_path)[before:]
+    assert redrawn == ["福贵"], redrawn
+    portrait_refs = [refs for prompt, refs in second.calls if "single front view" in prompt]
+    assert portrait_refs == [[old_face]], portrait_refs
+    # i2i copies the whole reference, prop included, unless the prompt reads
+    # as an edit: same person, a new prop-free pose (positive wording only).
+    portrait_prompt = next(p for p, _ in second.calls if "single front view" in p)
+    assert portrait_prompt.startswith("the same person as the reference image")
+    assert "empty open hands" in portrait_prompt
+
+
+def test_redraw_portrait_rejects_an_unknown_character(tmp_path, capsys):
+    from core import cli
+
+    ProjectState(project_id="p").save(tmp_path / "state.json")
+    args = cli._build_parser().parse_args(
+        ["identity", "--redraw-portrait", "无名", "--out", str(tmp_path)]
+    )
+    assert cli._run_identity(args) == 1
+
+
+def test_redraw_portrait_marks_only_the_row_that_owns_the_file(tmp_path):
+    """少年@teen reuses 少年's file. Marking it too would draw a second,
+    diverging image; redrawing 少年 in place already updates the shared file."""
+    from core import cli
+
+    state = ProjectState(
+        project_id="p",
+        characters={
+            "少年": CharacterAsset(name="少年", portrait_local="/p/boy.png"),
+            "少年@teen": CharacterAsset(name="少年@teen", portrait_local="/p/boy.png"),
+            "少年@adult": CharacterAsset(name="少年@adult", portrait_local="/p/man.png"),
+        },
+    )
+    state.save(tmp_path / "state.json")
+    args = cli._build_parser().parse_args(
+        ["identity", "--redraw-portrait", "少年", "--out", str(tmp_path)]
+    )
+    assert cli._run_identity(args) == 0
+
+    marked = ProjectState.load(tmp_path / "state.json").portrait_anchors
+    assert sorted(marked) == ["少年", "少年@adult"]

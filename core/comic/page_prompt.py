@@ -12,6 +12,7 @@ from core.comic.identity import (
     harden_human_identity_prompt,
     metaphor_identity_lock_line,
     metaphor_names_on_page,
+    strip_held_props,
 )
 from core.comic.key_beats import covers_beats_prompt_line
 from core.comic.layout_diversity import POSITIVE_LAYOUT_VARIETY_LINE
@@ -674,6 +675,7 @@ def render_page_panel_prompt(
     """
     scene = _page_scene(plan, settings_by_name)
     cast_names = [parse_stage_ref(name)[0] for name in panel.characters if name]
+    labels = _panel_cast_labels(panel, characters_by_name, reference_images, visual_bible)
     descs: list[str] = []
     age_locks: list[str] = []
     for name in panel.characters:
@@ -683,25 +685,28 @@ def render_page_panel_prompt(
             if fallback is not None:
                 asset = fallback
         if asset is not None:
-            descs.append(_character_desc_for_prompt(name, asset, visual_bible))
-            age_locks.append(_age_lock_line(name))
-    descs = [_strip_source_quotes(desc) for desc in descs]
-    # Character descriptions carry the bible's per-character palette notes,
-    # and those are written as scenery ("mist tones drawn from the river
-    # light in the distance"): the same chapter-1 leak as the style guide.
-    # A clause naming scenery the panel's scene never mentions goes too.
-    descs = [_strip_scene_palette(desc, scene) for desc in descs]
+            desc = _character_desc_for_prompt(name, asset, visual_bible)
+            desc = _strip_scene_palette(_strip_source_quotes(desc), scene)
+            # Character descriptions carry the bible's per-character palette
+            # notes, written as scenery ("mist tones drawn from the river
+            # light") or as props ("worn wood brown on the old guitar"): the
+            # scenery leaks chapter 1 into chapter 2, and the prop put the
+            # guitar in 少年's hands in every panel. Props belong to the action.
+            desc = _drop_nickname_clauses(strip_held_props(desc))
+            descs.append(f"{labels[name]}: {_relabel(desc, labels, characters_by_name)}")
+            age_locks.append(_age_lock_line(labels[name]))
+    cast_labels = [labels[name] for name in panel.characters if name]
     count = len(cast_names)
     if count == 0:
         count_line = "Pure scenery fills the frame; scenery only"
     elif count == 1:
         count_line = (
-            f"Exactly 1 character in this panel: {cast_names[0]} — "
-            f"draw {cast_names[0]} only once as the ONLY people in the image, "
+            f"Exactly 1 character in this panel: {cast_labels[0]} — "
+            f"draw {cast_labels[0]} only once as the ONLY people in the image, "
             "with the remaining frame filled by scenery"
         )
     else:
-        joined = ", ".join(cast_names)
+        joined = ", ".join(cast_labels)
         count_line = (
             f"Exactly {count} characters in this panel: {joined} — "
             "each drawn exactly once, each character rendered only once, "
@@ -711,6 +716,7 @@ def render_page_panel_prompt(
     action = _image_safe(_strip_setting_people(panel.action or "", cast_names))
     action = _strip_narrative_metaphors(action)
     action = _rewrite_foreground_occlusion(action)
+    action = _relabel(action, labels, characters_by_name)
     # The planner writes poetry; the image model paints it literally.
     # c0001 p0 drew a glowing note at the boy's lips from "his lips part
     # between notes" and a waist-high flame from "the lantern flame leans
@@ -730,14 +736,17 @@ def render_page_panel_prompt(
         # (page_c0001_p0002-g0000): the model added a child-sized extra
         # figure although the reference shows one person. Spell out both
         # sizes it invents.
-        ban = f"{ban}; {cast_names[0]} is the only person at any size or age"
+        ban = f"{ban}; {cast_labels[0]} is the only person at any size or age"
     if reference_images:
         bindings = _reference_bindings(
             list(panel.characters), characters_by_name, reference_images, visual_bible
         )
-        owners = ", ".join(f"reference image {index} is {name}" for index, name in bindings)
-        if owners:
-            ban = f"{ban}; {owners}"
+        if bindings:
+            # The label already names the image slot; say what the slot gives.
+            ban = (
+                f"{ban}; each person has exactly the face, hair, and clothes "
+                "shown in their own image"
+            )
         # The i2i reference pins the pose too: repro 3/3 copied the portrait's
         # scarf-adjusting pose while the action said "chin on palm". State
         # where the pose comes from.
@@ -773,10 +782,82 @@ def render_page_panel_prompt(
         )
         if p
     ]
-    return _positive_image_prompt(", ".join(parts), locks=panel_locks)
+    return _positive_image_prompt(_drop_cjk(", ".join(parts)), locks=panel_locks)
 
 
-# Narrative devices the planner writes but a camera cannot photograph. Each
+# Qwen's text encoder reads Chinese and letters it onto the art: a panel
+# prompt naming 少年 drew 少年 in the corner (comic_out c0001-p0000-g0002).
+# Every glyph that survives relabeling is dropped before the prompt is sent.
+_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]+")
+
+
+def _drop_cjk(text: str) -> str:
+    cleaned = _CJK_RUN_RE.sub("", text or "")
+    cleaned = re.sub(r"\s+([,;:.])", r"\1", cleaned)
+    cleaned = re.sub(r"([,;])(\s*[,;])+", r"\1", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip(" ,;")
+
+
+def _panel_cast_labels(
+    panel: PagePanelSpec,
+    characters_by_name: dict[str, CharacterAsset],
+    reference_images: list[str] | None,
+    visual_bible: VisualBible | None,
+) -> dict[str, str]:
+    """Neutral, glyph-free label per cast member of one panel.
+
+    A member with a reference image is ``the person in image N`` — Qwen
+    Image Edit's own phrasing for multi-image input, so the label is also the
+    binding. A member without one is ``person N`` by cast position. ``person``
+    carries no gender or age: the identity line states both.
+    """
+    bound = {
+        owner: index
+        for index, owner in _reference_bindings(
+            list(panel.characters), characters_by_name, reference_images, visual_bible
+        )
+    }
+    labels: dict[str, str] = {}
+    for position, name in enumerate(panel.characters, start=1):
+        if not name or name in labels:
+            continue
+        index = bound.get(name)
+        labels[name] = f"the person in image {index}" if index else f"person {position}"
+    return labels
+
+
+def _relabel(
+    text: str, labels: dict[str, str], characters_by_name: dict[str, CharacterAsset]
+) -> str:
+    """Replace each cast member's name (base, stage ref, aliases) with its label."""
+    if not text:
+        return ""
+    spellings: dict[str, str] = {}
+    for name, label in labels.items():
+        base = parse_stage_ref(name)[0]
+        asset = characters_by_name.get(name) or characters_by_name.get(base)
+        for spelling in (name, base, *(asset.aliases if asset is not None else [])):
+            if spelling:
+                spellings.setdefault(spelling, label)
+    for spelling in sorted(spellings, key=len, reverse=True):
+        text = text.replace(spelling, spellings[spelling])
+    return text
+
+
+def _drop_nickname_clauses(desc: str) -> str:
+    """Drop the 'X is a metaphorical Chinese nickname' lead.
+
+    With the animal glyph out of the prompt there is nothing to explain away,
+    and naming a Chinese nickname only invites lettering. The human-figure
+    lock that follows the lead stays.
+    """
+    return ", ".join(
+        clause.strip()
+        for clause in re.split(r"[,;]", desc)
+        if clause.strip() and "nickname" not in clause.lower()
+    )
+
+
 # pattern removes one clause; what remains is the literal staging.
 _METAPHOR_CLAUSE_RE = re.compile(
     r"(?i)[,;]?\s*(?:his|her|its|their)?\s*(?:lips?|mouth|flame|candle|fire|smoke|shadow|reflection"

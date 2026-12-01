@@ -27,7 +27,7 @@ from core.comic.reader import chapter_pages, write_reader
 from core.comic.structure_report import chapter_validated, structural_report, write_structure_report
 from core.density import DensityEstimate, estimate
 from core.dotenv import load_dotenv
-from core.schemas import ProjectState
+from core.schemas import PORTRAIT_REDRAW_REQUESTED, ProjectState
 
 
 def _add_model_flags(parser: argparse.ArgumentParser) -> None:
@@ -467,6 +467,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         help="Confirm only these positional page keys (repeatable)",
+    )
+    p_id.add_argument(
+        "--redraw-portrait",
+        default=None,
+        help=(
+            "Redraw a character's frozen portrait on the next generate run, "
+            "i2i on its current face (e.g. to drop a baked-in prop)"
+        ),
     )
     p_id.add_argument(
         "--out",
@@ -916,6 +924,35 @@ def _run_identity(args: argparse.Namespace) -> int:
         print(f"state.json 未找到：{args.out}（请先运行 generate 或指定 --out）")
         return 1
     state = ProjectState.load(state_path)
+
+    redraw = getattr(args, "redraw_portrait", None)
+    if redraw:
+        # A portrait is frozen against prompt drift (its anchor ignores all
+        # prompt text). Marking the anchor stale makes the next run redraw it,
+        # and the portrait stage sends the current face as the i2i reference.
+        rows = [name for name in state.characters if name.split("@", 1)[0] == redraw]
+        # Base row first; a variant that reuses the base file is not marked —
+        # the base is redrawn in place, so the shared file updates for both.
+        rows.sort(key=lambda name: "@" in name)
+        drawn: list[str] = []
+        claimed: set[str] = set()
+        for name in rows:
+            path = state.characters[name].portrait_local
+            if path and path not in claimed:
+                claimed.add(path)
+                drawn.append(name)
+        if not drawn:
+            print(f"未找到角色 {redraw} 的肖像：无法标记重画。")
+            return 1
+        for name in drawn:
+            state.portrait_anchors[name] = PORTRAIT_REDRAW_REQUESTED
+        state.save(state_path)
+        print(
+            f"已标记 {redraw} 的肖像重画（{len(drawn)} 行）：下次 generate 将以现有肖像为参考"
+            "重画，并重绘引用它的分格。"
+        )
+        return 0
+
     ledger = ConsistencyLedger.load_or_rebuild(out / "consistency.json", state)
 
     if args.confirm:

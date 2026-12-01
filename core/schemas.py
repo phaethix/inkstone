@@ -1706,6 +1706,11 @@ class ProjectCaches(BaseModel):
     adaptation_plans: dict[str, AdaptationPlan] = Field(default_factory=dict)
 
 
+# ``ProjectState.portrait_anchors`` value that no real anchor (a sha256 digest)
+# can equal: the next run redraws that portrait, i2i on its current face.
+PORTRAIT_REDRAW_REQUESTED = "redraw-requested"
+
+
 class ProjectState(BaseModel):
     """Resumable project state persisted between stages.
 

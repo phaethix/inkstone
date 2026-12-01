@@ -54,6 +54,30 @@ EYE_IDENTITY_LOCK = (
     "painted in the center of its own eye, pose follows the action"
 )
 
+# Held props belong to a panel's action, not to a character's identity: when
+# "抱着一把旧吉他" was baked into the boy's portrait prompt, the model also drew
+# a guitar in Shen Zhiyi's portrait; when his palette note named "the old
+# guitar", he held it in every panel. Props are stripped clause-wise so an
+# identity cue like "red scarf" survives.
+HELD_PROP_CLAUSE_RE = re.compile(
+    r"(?i)(吉他|guitars?|acoustic|抱在臂弯|抱着|手持|holding|holds?|"
+    r"carr(?:y|ies|ying)|抱着一把|strumming|plucking|琴|乐器|instrument)"
+)
+
+
+def strip_held_props(prompt: str) -> str:
+    """Drop held-prop clauses from an identity line; keep face/hair/outfit."""
+    if not prompt or not HELD_PROP_CLAUSE_RE.search(prompt):
+        return prompt
+    kept: list[str] = []
+    for clause in re.split(r"(?<=[,;，；。])\s+", prompt):
+        if HELD_PROP_CLAUSE_RE.search(clause):
+            continue
+        kept.append(clause)
+    cleaned = " ".join(kept).strip(" ,;，；")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned or prompt
+
 
 def page_state_key(chunk_index: int, page_index: int) -> str:
     """Return the positional identity for one finished-page position.

@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import shutil
 import time
 from collections.abc import Callable
@@ -76,6 +75,7 @@ from core.comic.export import (
 from core.comic.fonts import resolve_font
 from core.comic.gate import SAMPLE_GATE_SIZE, GatePaused, GateSession
 from core.comic.identity import (
+    HELD_PROP_CLAUSE_RE,
     apply_recorded_merges,
     elements_with_recorded_merges,
     ensure_character_l1,
@@ -84,6 +84,7 @@ from core.comic.identity import (
     offer_alias_suggestion,
     page_state_key,
     sanitize_portrait_prompt,
+    strip_held_props,
     suggestion_from_alias,
 )
 from core.comic.key_beats import (
@@ -563,28 +564,20 @@ def _placement_stage_src(
 
 
 # A reusable identity portrait must lock FACE / HAIR / OUTFIT only. Held props
-# belong to a panel's action, not to the character: when "抱着一把旧吉他" was
-# baked into the boy's portrait prompt, the model also drew a guitar in Shen
-# Zhiyi's portrait, and the finished pages showed the WRONG person holding it.
-# Props are stripped clause-wise so an identity cue like "red scarf" survives.
-_PROP_CLAUSE_RE = re.compile(
-    r"(?i)(吉他|guitars?|acoustic|抱在臂弯|抱着|手持|holding|holds?|"
-    r"carr(?:y|ies|ying)|抱着一把|strumming|plucking|琴|乐器|instrument)"
+# belong to a panel's action, not to the character. The clause stripper lives
+# in ``core.comic.identity`` so panel identity lines share it.
+_PROP_CLAUSE_RE = HELD_PROP_CLAUSE_RE
+_strip_portrait_props = strip_held_props
+
+# Lead for a portrait redrawn i2i on its own previous image. Verified on
+# comic_out (2026-12-01): without it the redraw kept 少年's guitar and strap;
+# with it the same face, hair, and sweater came back with empty hands.
+SELF_REDRAW_PORTRAIT_LEAD = (
+    "the same person as the reference image with the identical face, hairstyle, "
+    "and clothes, now standing alone facing forward, both arms relaxed at the "
+    "sides with both empty open hands visible, the whole front of the clothes "
+    "plain and fully visible from shoulders to waist"
 )
-
-
-def _strip_portrait_props(prompt: str) -> str:
-    """Drop held-prop clauses from a portrait prompt; keep identity intact."""
-    if not prompt or not _PROP_CLAUSE_RE.search(prompt):
-        return prompt
-    kept: list[str] = []
-    for clause in re.split(r"(?<=[,;，；。])\s+", prompt):
-        if _PROP_CLAUSE_RE.search(clause):
-            continue
-        kept.append(clause)
-    cleaned = " ".join(kept).strip(" ,;，；")
-    cleaned = re.sub(r"\s{2,}", " ", cleaned)
-    return cleaned or prompt
 
 
 def _page_portrait_refs(plan, characters_by_name, *, max_refs: int = 3) -> list[str]:
@@ -2562,8 +2555,13 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                 if base_ref and _is_within(base_ref, output_dir) and Path(base_ref).is_file():
                     refs = [base_ref]
                 elif own and _is_within(own, output_dir) and Path(own).is_file():
-                    # An image-model change redraws on the old face, never a new t2i face.
+                    # A requested redraw or an image-model change redraws on the
+                    # old face, never a new t2i face. i2i copies the whole
+                    # reference, held prop included (少年's guitar survived a
+                    # plain redraw), so the prompt reads as an edit: same person,
+                    # new prop-free pose, in positive wording only.
                     refs = [own]
+                    sent = f"{SELF_REDRAW_PORTRAIT_LEAD}, {sent}"
                 async with image_semaphore:
                     _charge("portrait", name)
                     image_intent(
