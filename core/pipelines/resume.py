@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 from core.comic.artifact_projection import drop_page_artifact
@@ -40,7 +41,7 @@ from core.comic.visual_bible import (
 )
 from core.comic.voice import sanitize_plan_voice
 from core.pipelines.reconcile import is_within
-from core.schemas import ComicPagePlan, ComicPagePlanSet, ProjectState
+from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec, ProjectState
 
 
 def plan_json(plan: ComicPagePlan) -> str:
@@ -114,12 +115,19 @@ def panel_page_chunk_complete(
     pageset: ComicPagePlanSet,
     output_dir: Path,
     chunk_index: int,
+    *,
+    panel_refs: Callable[[PagePanelSpec], list[str]] | None = None,
 ) -> bool:
     """True when every planned page's panels are generated or policy-skipped.
 
     panel_compose pages are recomposed locally on every run: a complete chunk
     needs its panel images on disk, not a letter-key hit. Stale wins over done
     — a redraw request must not be swallowed by the chunk-complete shortcut.
+
+    ``panel_refs`` returns the identity references this build would send for a
+    panel. A panel painted with a different reference set is not complete:
+    a character whose portrait was missing when the panel was painted must be
+    redrawn once the portrait is available, or the stranger stays on the page.
     """
     for page_index, plan in enumerate(pageset.pages):
         page_key = page_state_key(chunk_index, page_index)
@@ -146,6 +154,10 @@ def panel_page_chunk_complete(
             if gen is None or panel_key not in state.panels_done:
                 return False
             if not _reference_hashes_current(gen.reference_hashes, output_dir):
+                return False
+            if panel_refs is not None and set(gen.reference_hashes) != set(
+                panel_refs(plan.panels[panel_index])
+            ):
                 return False
             if not is_within(gen.local, output_dir) or not Path(gen.local).exists():
                 return False

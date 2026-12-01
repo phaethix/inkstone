@@ -36,3 +36,19 @@ def test_ensure_character_l1_hardens_metaphor_name():
     assert asset.l1_prompt.lower().startswith("human character")
     assert "human face" in asset.l1_prompt.lower()
     assert_positive_image_prompt(asset.l1_prompt)
+
+
+def test_ensure_character_l1_portrait_prompt_is_idempotent():
+    """The stored portrait prompt must not depend on how many times a run
+    normalised it: a resume that calls this once fewer than the first run
+    left ``;`` where the first run stored ``,``."""
+    from core.comic.identity import ensure_character_l1
+
+    for name in ("福贵", "虎妞"):
+        asset = CharacterAsset(
+            name=name, portrait_prompt="a middle-aged farmer, simple farmer clothes"
+        )
+        ensure_character_l1(asset)
+        once = asset.portrait_prompt
+        ensure_character_l1(asset)
+        assert asset.portrait_prompt == once

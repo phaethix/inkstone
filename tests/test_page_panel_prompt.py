@@ -325,6 +325,63 @@ def test_page_panel_refs_keep_clean_reference_as_is(tmp_path):
     )
 
 
+def _one_dark_block_portrait(path, background):
+    """A portrait the fixed-band eye heuristic flags as asymmetric.
+
+    Real portraits hit this too: the heuristic samples a fixed band at
+    18.5-25.5% height, and a face whose eyes sit lower (36% for the 少年
+    portrait) puts asymmetric bangs in the band instead of the eyes.
+    """
+    from PIL import Image
+
+    img = Image.new("RGB", (200, 300), background)
+    pixels = img.load()
+    for y in range(60, 85):
+        for x in range(45, 70):
+            pixels[x, y] = (20, 20, 20)
+    img.save(path)
+    return path
+
+
+def test_eye_heuristic_never_drops_a_scene_backdrop_reference(tmp_path):
+    """A cast member must keep its identity reference even when the eye
+    heuristic flags it: without one, i2i draws a stranger in every panel."""
+    from core.pipelines.creative_comic import _page_panel_reference_paths
+
+    portrait = _one_dark_block_portrait(tmp_path / "boy.png", (90, 110, 130))
+    assets = {"少年": CharacterAsset(name="少年", l1_prompt="x", portrait_local=str(portrait))}
+    panel = PagePanelSpec(panel_id="1", characters=["少年"])
+
+    refs = _page_panel_reference_paths(panel, assets, None, {}, tmp_path)
+
+    assert len(refs) == 1 and Path(refs[0]).is_file()
+
+
+def test_eye_heuristic_never_drops_a_studio_backdrop_reference(tmp_path):
+    from core.pipelines.creative_comic import _page_panel_reference_paths
+
+    portrait = _one_dark_block_portrait(tmp_path / "boy.png", (238, 238, 238))
+    assets = {"少年": CharacterAsset(name="少年", l1_prompt="x", portrait_local=str(portrait))}
+    panel = PagePanelSpec(panel_id="1", characters=["少年"])
+
+    refs = _page_panel_reference_paths(panel, assets, None, {}, tmp_path)
+
+    assert len(refs) == 1 and Path(refs[0]).is_file()
+
+
+def test_cast_member_without_reference_is_reported(tmp_path, caplog):
+    from core.pipelines.creative_comic import _page_panel_reference_paths
+
+    assets = {"少年": CharacterAsset(name="少年", l1_prompt="x", portrait_local=None)}
+    panel = PagePanelSpec(panel_id="1", characters=["少年"])
+
+    with caplog.at_level("WARNING", logger="core.pipelines.creative_comic"):
+        refs = _page_panel_reference_paths(panel, assets, None, {}, tmp_path)
+
+    assert refs == []
+    assert any("少年" in rec.getMessage() for rec in caplog.records)
+
+
 def test_panel_prompt_falls_back_to_stage_variant_identity():
     """A bare-name asset whose L1 is a Chinese-only placeholder gives the image
     model no identity: the same 少年 rendered as a small child in one panel and

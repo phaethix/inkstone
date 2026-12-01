@@ -1801,6 +1801,12 @@ class ProjectState(BaseModel):
     # action key. A later run with the same chunk stamps the key and does not
     # call the provider again.
     bible_action_keys: dict[str, str] = Field(default_factory=dict)
+    # Per character row: the identity anchor its on-disk portrait was drawn
+    # under (name + image model). Prompt and style text never enter it, so a
+    # drawn face is kept across chunks. Lives here, not on
+    # ``CharacterAsset``, because character rows are serialized into chat
+    # requests and runtime bookkeeping must not change those bytes.
+    portrait_anchors: dict[str, str] = Field(default_factory=dict)
     errors: str = "logs/errors.jsonl"
     active_elapsed_seconds: float = 0.0
 

@@ -656,19 +656,36 @@ def _portrait_key_material(name: str, asset, style: str) -> str:
     return "\n".join([name, portrait, l1, style or "", DEFAULT_PORTRAIT_STYLE])
 
 
-def _portrait_state_current(state: ProjectState, style: str, image_model: str) -> bool:
-    """True when stored portrait stamps match the bytes this build would send."""
+def _portrait_anchor_key(name: str, image_model: str) -> str:
+    """What a drawn portrait's identity depends on: who, and which image model.
+
+    All prompt text is deliberately absent — ``l1_prompt`` / ``portrait_prompt``
+    and the style alike. The bible rewrites the identity text chunk after
+    chunk, and with an empty bible style the portrait style is each chunk's
+    extract wording. Keying the portrait on any of it redrew the cast four
+    times in one comic_out run, each a new face. Only a different image model
+    redraws a portrait, and that redraw is i2i on the old face.
+    """
+    material = "\n".join([name, image_model or ""])
+    return "sha256:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _portrait_is_anchored(state: ProjectState, name: str, anchor: str) -> bool:
+    """True when ``name``'s on-disk portrait is still this character's face.
+
+    A portrait drawn before anchors existed has no stamp and is adopted.
+    """
+    recorded = state.portrait_anchors.get(name, "")
+    return not recorded or recorded == anchor
+
+
+def _portrait_state_current(state: ProjectState, image_model: str) -> bool:
+    """True when every portrait exists and is anchored to this image model."""
     for name, asset in state.characters.items():
-        expected = portrait_action_key(
-            name=name,
-            material=_portrait_key_material(name, asset, style),
-            env=image_model,
-            stage_src=_PORTRAIT_STAGE_SRC,
-        )
-        if asset.portrait_action_key != expected:
-            return False
         path = asset.portrait_local
         if not path or not Path(path).is_file():
+            return False
+        if not _portrait_is_anchored(state, name, _portrait_anchor_key(name, image_model)):
             return False
     return True
 
@@ -949,6 +966,15 @@ def _dilate_mask(mask, radius: int):
     return out
 
 
+def _warn_if_eyes_flagged(rgb, loc: str) -> None:
+    """Log a reference the eye heuristic flags; the reference is still sent."""
+    if not _reference_eyes_are_symmetric(rgb):
+        logger.warning(
+            "eye heuristic flagged reference %s; keeping it as the identity reference",
+            loc,
+        )
+
+
 def _neutral_reference_path(loc: str) -> str:
     """Scene-free, chrome-free portrait path; ``loc`` if already neutral.
 
@@ -963,6 +989,13 @@ def _neutral_reference_path(loc: str) -> str:
     vocabulary. Inside the ellipse a self-painted speech bubble is inpainted
     away first (``_erase_reference_bubble``) so no chrome reaches the panels.
     The file is a sidecar; the original portrait stays untouched.
+
+    The eye heuristic is advisory only. It samples a fixed band of the frame
+    and cannot locate a face, so on comic_out it flagged 3 of 4 portraits whose
+    two eyes are clearly open (the 少年 eyes sit at 36% height, the band holds
+    his bangs). Dropping the reference removed the character's identity from
+    every panel, and i2i drew a different person each time — far worse than
+    any eye defect it could carry. A flagged reference is logged and kept.
     """
     import numpy as np
     from PIL import Image
@@ -972,12 +1005,10 @@ def _neutral_reference_path(loc: str) -> str:
         with Image.open(src) as img:
             rgb = img.convert("RGB")
             if _reference_border_is_neutral(rgb):
-                if _reference_eyes_are_symmetric(rgb):
-                    return loc
-                return ""
+                _warn_if_eyes_flagged(rgb, loc)
+                return loc
             rgb = _erase_reference_bubble(rgb)
-            if not _reference_eyes_are_symmetric(rgb):
-                return ""
+            _warn_if_eyes_flagged(rgb, loc)
             w, h = rgb.size
             arr = np.asarray(rgb).astype(float)
             yy, xx = np.mgrid[0:h, 0:w]
@@ -997,6 +1028,17 @@ def _neutral_reference_path(loc: str) -> str:
     return str(sidecar)
 
 
+def _ledger_reference_paths(state: ProjectState, ledger: ConsistencyLedger) -> dict[str, str]:
+    """Authoritative on-disk reference per character (panel_compose fallback)."""
+    if state.visual_bible is None:
+        return {}
+    return {
+        name: entry.reference.path
+        for name, entry in ledger.characters.items()
+        if entry.reference.path and Path(entry.reference.path).is_file()
+    }
+
+
 def _page_panel_reference_paths(
     panel,
     characters_by_name: dict,
@@ -1009,7 +1051,9 @@ def _page_panel_reference_paths(
     panel_compose sends each panel only the portraits of the characters that
     panel names, so the model cannot borrow a face the cast lock does not
     declare. Paths outside ``output_dir`` or missing on disk are dropped —
-    a stale state entry must not resurrect a deleted file.
+    a stale state entry must not resurrect a deleted file. A cast member left
+    without any reference is logged: i2i then has no identity for that person
+    and draws a stranger.
     """
     paths: list[str] = []
     seen: set[str] = set()
@@ -1021,12 +1065,16 @@ def _page_panel_reference_paths(
             if visual_bible is not None:
                 base = resolve_canonical_name(base, visual_bible)
             loc = ledger_refs.get(base) or ledger_refs.get(name)
-        if loc and loc not in seen and _is_within(loc, output_dir) and Path(loc).is_file():
+        if loc and loc in seen:
+            continue
+        if loc and _is_within(loc, output_dir) and Path(loc).is_file():
             seen.add(loc)
             neutral = _neutral_reference_path(loc)
             trimmed = _trimmed_reference_path(neutral)
             if trimmed and Path(trimmed).is_file():
                 paths.append(trimmed)
+                continue
+        logger.warning("panel cast member %s has no identity reference image", name)
     return paths
 
 
@@ -2015,12 +2063,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
         state.render_fingerprint = _render_for_bible(state.visual_bible)
         state.save(state_path)
 
-    portrait_style = (
-        state.visual_bible.style_guide
-        if state.visual_bible is not None and state.visual_bible.style_guide
-        else style_guide
-    )
-    if not _portrait_state_current(state, portrait_style or "", snapshot.t2i):
+    if not _portrait_state_current(state, snapshot.t2i):
         _soft_invalidate_render(state)
         state.chunks_done = []
         state.render_fingerprint = _render_for_bible(state.visual_bible)
@@ -2223,12 +2266,23 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
             # across every resume.
             if mode in ("finished_page", "panel_compose"):
                 if mode == "panel_compose":
+                    shortcut_ledger_refs = _ledger_reference_paths(state, ledger)
+
+                    def _current_panel_refs(
+                        spec, _refs=shortcut_ledger_refs, _state: ProjectState = state
+                    ) -> list[str]:
+                        return _page_panel_reference_paths(
+                            spec, _state.characters, _state.visual_bible, _refs, output_dir
+                        )
+
                     chunk_complete = (
                         pageset is not None
                         and elements is not None
                         and cacheable_beats(state.beat_cache.get(key)) is not None
                         and key in set(state.chunks_done)
-                        and _panel_page_chunk_complete(state, pageset, output_dir, ci)
+                        and _panel_page_chunk_complete(
+                            state, pageset, output_dir, ci, panel_refs=_current_panel_refs
+                        )
                         and panel_key_filter is None
                     )
                 else:
@@ -2504,8 +2558,12 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                 sent = _portrait_sent_prompt(name, style=style, _state=_state, _chunk=_chunk)
                 refs: list[str] = []
                 base_ref = canonical_portrait_ref(name, _state.characters, _state.visual_bible)
+                own = _state.characters[name].portrait_local if name in _state.characters else None
                 if base_ref and _is_within(base_ref, output_dir) and Path(base_ref).is_file():
                     refs = [base_ref]
+                elif own and _is_within(own, output_dir) and Path(own).is_file():
+                    # An image-model change redraws on the old face, never a new t2i face.
+                    refs = [own]
                 async with image_semaphore:
                     _charge("portrait", name)
                     image_intent(
@@ -2560,6 +2618,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
 
             portrait_names = []
             portrait_keys: dict[str, str] = {}
+            portrait_anchors: dict[str, str] = {}
             for name, asset in state.characters.items():
                 # The key must be computed from the same material ``_render_portrait``
                 # will stamp, and that function normalises the prompt first
@@ -2576,10 +2635,14 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                     stage_src=_PORTRAIT_STAGE_SRC,
                 )
                 portrait_keys[name] = key_for_portrait
-                if _portrait_file_ok(asset) and asset.portrait_action_key == key_for_portrait:
-                    continue
-                if _portrait_file_ok(asset) and not asset.portrait_action_key:
+                anchor = _portrait_anchor_key(name, snapshot.t2i)
+                portrait_anchors[name] = anchor
+                # A drawn portrait is the character's identity anchor: prompt
+                # and style drift restamp it instead of painting a new face.
+                # Only an image-model change redraws it, on the old face (i2i).
+                if _portrait_file_ok(asset) and _portrait_is_anchored(state, name, anchor):
                     asset.portrait_action_key = key_for_portrait
+                    state.portrait_anchors[name] = anchor
                     continue
                 portrait_names.append(name)
 
@@ -2644,6 +2707,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                         # fail the resume check on the next chunk (its own key
                         # computes differently) and get drawn a second time.
                         state.characters[member].portrait_action_key = portrait_keys[member]
+                        state.portrait_anchors[member] = portrait_anchors[member]
                     # Phase 0d (§12 consequence 1): record the authoritative
                     # reference. A first-ever portrait establishes the version
                     # without flagging pages we cannot yet enumerate; a
@@ -2978,15 +3042,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                         return
                     negative_prompt = render_finished_page_negative_prompt()
                     panel_images: list[Image.Image] = []
-                    ledger_refs = (
-                        {
-                            name: entry.reference.path
-                            for name, entry in ledger.characters.items()
-                            if entry.reference.path and Path(entry.reference.path).is_file()
-                        }
-                        if _state.visual_bible is not None
-                        else {}
-                    )
+                    ledger_refs = _ledger_reference_paths(_state, ledger)
                     for panel_index, spec in enumerate(plan.panels):
                         p_key = _page_panel_state_key(_chunk_index, page_index, panel_index)
                         if p_key in _state.skipped:

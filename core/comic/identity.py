@@ -227,9 +227,18 @@ def ensure_character_l1(
     elif not (char.l1_prompt or "").strip() and derived:
         char.l1_prompt = derived
     if char.portrait_prompt:
-        char.portrait_prompt = harden_human_identity_prompt(
-            char.name, sanitize_portrait_prompt(char.portrait_prompt, name=char.name)
-        )
+        # One pass is not a fixed point: it appends the eye lock with "; ",
+        # and the next pass splits that and rejoins it with ", ". Normalise to
+        # the fixed point so the stored text does not depend on call count.
+        portrait = char.portrait_prompt
+        for _ in range(3):
+            normalized = harden_human_identity_prompt(
+                char.name, sanitize_portrait_prompt(portrait, name=char.name)
+            )
+            if normalized == portrait:
+                break
+            portrait = normalized
+        char.portrait_prompt = portrait
     if char.l1_prompt:
         char.l1_prompt = harden_human_identity_prompt(char.name, char.l1_prompt)
 

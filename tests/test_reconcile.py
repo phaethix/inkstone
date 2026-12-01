@@ -135,8 +135,9 @@ def test_soft_invalidation_drops_render_work_and_keeps_plans(tmp_path):
     assert state.generated.pages == {}
     assert state.pages_done == []
     assert state.panels_done == []
-    assert state.generated.portraits == {}
-    assert state.characters["A"].portrait_local is None
+    # Portraits are identity anchors, not render output (test_portrait_anchor.py).
+    assert state.generated.portraits["A"].local == "/a.png"
+    assert state.characters["A"].portrait_local == "/a.png"
     # A policy rejection is not re-attempted: the source did not change.
     assert state.skipped_pages == ["c0000-p0009"]
 

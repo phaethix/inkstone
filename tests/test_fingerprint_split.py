@@ -130,8 +130,9 @@ def test_soft_invalidate_render_clears_panels_keeps_chunk_cache():
     # Content-policy skips must survive render invalidation (style/model change).
     assert state.skipped == ["c0000-p0002"]
     assert state.generated.panels == {}
-    assert state.generated.portraits == {}
-    assert state.characters["方鸿渐"].portrait_local is None
+    # Portraits are identity anchors, not render output (test_portrait_anchor.py).
+    assert state.generated.portraits == {"方鸿渐": "/tmp/portrait.png"}
+    assert state.characters["方鸿渐"].portrait_local == "/tmp/portrait.png"
     assert state.chunks_done == ["0"]
     assert "0" in state.chunk_cache
 

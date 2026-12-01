@@ -85,6 +85,23 @@ def test_panel_page_chunk_complete_false_when_panel_stale(tmp_path):
     assert not panel_page_chunk_complete(state, pageset, tmp_path, 0)
 
 
+def test_panel_page_chunk_complete_false_when_the_reference_set_changed(tmp_path):
+    """comic_out c0001: 少年's panels were painted with no reference (the eye
+    heuristic dropped his portrait). Once his portrait is sent again, the
+    stored panels are stale: their recorded reference set no longer matches
+    the set this build would send, even though no recorded file changed."""
+    plan = ComicPagePlan(page_id="p1", panels=[PagePanelSpec(panel_id="1", characters=["少年"])])
+    pageset = ComicPagePlanSet(pages=[plan])
+    state = _state_with(pageset, tmp_path, panels_done=True, pages_done=True)
+    portrait = tmp_path / "boy.png"
+    Image.new("RGB", (4, 4)).save(portrait)
+
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0, panel_refs=lambda spec: [])
+    assert not panel_page_chunk_complete(
+        state, pageset, tmp_path, 0, panel_refs=lambda spec: [str(portrait)]
+    )
+
+
 def test_panel_page_chunk_complete_false_after_a_lettering_change(tmp_path):
     plan = ComicPagePlan(page_id="p1", panels=[PagePanelSpec(panel_id="1")])
     pageset = ComicPagePlanSet(pages=[plan])

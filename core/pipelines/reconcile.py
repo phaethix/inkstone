@@ -45,16 +45,18 @@ def soft_invalidate_render(state: ProjectState) -> None:
     Preserves ``chunk_cache`` (extract/storyboard) and ``page_cache`` (finished
     page plans). Content-policy ``skipped`` / ``skipped_pages`` are kept: the
     source text did not change, so re-attempting those assets only burns quota.
+
+    Character portraits are kept too: they are identity anchors, not render
+    output. Wiping them made the next chunk redraw every face by t2i with no
+    reference, so a character looked different from one chapter to the next.
+    The portrait stage decides whether a portrait must be redrawn.
     """
     state.panels_done = []
     state.stale_panels = []
     state.generated.panels = {}
-    state.generated.portraits = {}
     state.pages_done = []
     state.stale_pages = []
     state.generated.pages = {}
-    for asset in state.characters.values():
-        asset.portrait_local = None
 
 
 def is_unsupported_image_size_error(exc: Exception) -> bool:
