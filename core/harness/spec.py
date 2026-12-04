@@ -35,6 +35,91 @@ FORBIDDEN_MARKERS = (
     "gate.json",
 )
 
+# Closed vocabularies the planner must see. Narrative guidance stays in the
+# stage and genre markdown; these lines are the structural contract.
+PAGE_PLAN_ROLES = (
+    "establishing",
+    "action",
+    "reaction",
+    "dialogue",
+    "detail",
+    "transition",
+)
+PAGE_PLAN_SHAPES = ("wide", "tall", "square", "rect", "inset")
+PAGE_PLAN_SHOTS = (
+    "extreme_wide",
+    "wide",
+    "medium",
+    "close",
+    "extreme_close",
+    "over_shoulder",
+    "low_angle",
+    "high_angle",
+    "dutch",
+)
+PAGE_PLAN_LETTERING_KINDS = ("caption", "dialogue", "sfx")
+
+
+def page_plan_structural_text() -> str:
+    """Hard page-plan constraints appended to every rendered stage template."""
+    roles = ", ".join(f"`{token}`" for token in PAGE_PLAN_ROLES)
+    shapes = ", ".join(f"`{token}`" for token in PAGE_PLAN_SHAPES)
+    shots = ", ".join(f"`{token}`" for token in PAGE_PLAN_SHOTS)
+    kinds = ", ".join(f"`{token}`" for token in PAGE_PLAN_LETTERING_KINDS)
+    return (
+        "Structural constraints:\n"
+        f"- `role` is one of: {roles}.\n"
+        f"- `shape_hint` is one of: {shapes}.\n"
+        f"- `shot` is one of: {shots}. Combine two with a comma.\n"
+        "- `role` and `shape_hint` take only the values listed.\n"
+        "- Lettering text must be a contiguous span of the source excerpt. "
+        "Paraphrase, joined clauses, added explanation, and translation are dropped.\n"
+        f"- Lettering kinds are {kinds}. `caption` leaves `speaker` empty. "
+        "`dialogue` sets `speaker` to the character's name. "
+        "`sfx` is the sound itself.\n"
+        "- An inset memory panel sets `timeline` to `past`.\n"
+        "- A page that stages a key beat lists its id in `covers_beats`.\n"
+        "- Each page has `purpose`, `layout_intent`, `panels`, and `lettering_boxes`."
+    )
+
+
+WUXIA_STRUCTURAL_TEXT = (
+    "Hard constraints:\n"
+    "- Do not swap a weapon's shape, grip, or carry position between panels.\n"
+    "- Do not repeat the same composition or camera position across three consecutive pages.\n"
+    "- A technique name may appear in sfx and never replaces the action.\n"
+    "- No modern objects."
+)
+
+
+def _appended_prompt_text() -> tuple[tuple[str, str], ...]:
+    """Model-facing strings appended at render time, outside the markdown files."""
+    return (
+        ("page_plan structural block", page_plan_structural_text()),
+        ("wuxia structural block", WUXIA_STRUCTURAL_TEXT),
+    )
+
+
+def _prompt_text_problems(label: str, body: str) -> list[str]:
+    """CJK and measurement-marker checks for one piece of prompt text."""
+    problems: list[str] = []
+    low = body.lower()
+    for marker in FORBIDDEN_MARKERS:
+        if marker in low:
+            problems.append(
+                f"{label}: contains measurement marker {marker!r}; "
+                "a prompt describes the work, not its measurement"
+            )
+    dialect = cjk_characters(body)
+    if dialect:
+        problems.append(
+            f"{label}: contains CJK characters {''.join(dialect)[:20]!r}; "
+            "harness components are written in English, and source-language "
+            "text belongs in a slot, not in the template"
+        )
+    return problems
+
+
 # Harness components are instructions to the model, so they stay in one
 # language. CJK ideographs and full-width punctuation are rejected: the
 # source-language rule lives in ``system.md`` as an instruction, and quoted
@@ -175,6 +260,8 @@ class Harness:
         body = self._bodies[component.id].strip()
         if not body:
             raise HarnessError(f"genre {name!r} is empty")
+        if name == "wuxia":
+            body = f"{body}\n\n{WUXIA_STRUCTURAL_TEXT}"
         return f"\n\nDomain notes for this genre ({name}):\n{body}"
 
     def _stage_component(self, stage: str) -> Component:
@@ -211,7 +298,10 @@ class Harness:
             if unused:
                 problems.append("unused values: " + ", ".join(unused))
             raise HarnessError(f"{stage}: template slot mismatch ({'; '.join(problems)})")
-        return _SLOT.sub(lambda match: str(values[match.group(1)]), template).strip()
+        rendered = _SLOT.sub(lambda match: str(values[match.group(1)]), template).strip()
+        if stage == "page_plan":
+            rendered = f"{rendered}\n\n{page_plan_structural_text()}"
+        return rendered
 
     def digest(self) -> str:
         """A digest of the manifest and every component body."""
@@ -222,6 +312,11 @@ class Harness:
             h.update(component.id.encode("utf-8"))
             h.update(b"\0")
             h.update(self._bodies[component.id].encode("utf-8"))
+            h.update(b"\0")
+        for label, body in _appended_prompt_text():
+            h.update(label.encode("utf-8"))
+            h.update(b"\0")
+            h.update(body.encode("utf-8"))
             h.update(b"\0")
         return "sha256:" + h.hexdigest()
 
@@ -248,20 +343,7 @@ class Harness:
                 problems.append(
                     f"{component.id}: {len(body)} chars exceeds the {component.max_chars} cap"
                 )
-            low = body.lower()
-            for marker in FORBIDDEN_MARKERS:
-                if marker in low:
-                    problems.append(
-                        f"{component.id}: contains measurement marker {marker!r}; "
-                        "a prompt describes the work, not its measurement"
-                    )
-            dialect = cjk_characters(body)
-            if dialect:
-                problems.append(
-                    f"{component.id}: contains CJK characters {''.join(dialect)[:20]!r}; "
-                    "harness components are written in English, and source-language "
-                    "text belongs in a slot, not in the template"
-                )
+            problems.extend(_prompt_text_problems(component.id, body))
             if component.id.startswith("stage."):
                 used = tuple(dict.fromkeys(_SLOT.findall(body)))
                 if used != component.slots:
@@ -276,6 +358,10 @@ class Harness:
         for stage in STAGES:
             if f"stage.{stage}" not in component_ids:
                 problems.append(f"harness has no stage.{stage} component")
+        # Rendered after the template. A marker here never appears in the
+        # component file, so the file scan above cannot see it.
+        for label, body in _appended_prompt_text():
+            problems.extend(_prompt_text_problems(label, body))
         return problems
 
 

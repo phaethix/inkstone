@@ -77,6 +77,37 @@ def test_unknown_genre_is_an_actionable_error():
         spec.genre_block("steampunk")
 
 
+def test_validator_rejects_structural_text_the_template_scan_cannot_see(monkeypatch):
+    """Appended blocks are not component files. A marker there used to pass validate()."""
+    monkeypatch.setattr(
+        spec,
+        "page_plan_structural_text",
+        lambda: "先画全景 and raise the acceptance rate",
+    )
+    monkeypatch.setattr(
+        spec,
+        "WUXIA_STRUCTURAL_TEXT",
+        "No modern objects.",
+    )
+    problems = spec.validate()
+    assert any(
+        "page_plan structural block" in problem and "acceptance rate" in problem
+        for problem in problems
+    )
+    assert any(
+        "page_plan structural block" in problem and "CJK characters" in problem
+        for problem in problems
+    )
+
+
+def test_structural_prompt_text_changes_the_harness_digest(monkeypatch):
+    before = spec.harness_digest()
+    monkeypatch.setattr(spec, "WUXIA_STRUCTURAL_TEXT", spec.WUXIA_STRUCTURAL_TEXT + "\nextra")
+    spec.harness_digest.cache_clear()
+    after = spec.builtin_harness().digest()
+    assert before != after
+
+
 def test_the_validator_rejects_a_measurement_marker(tmp_path, monkeypatch):
     bad = tmp_path / "bad.md"
     bad.write_text("Use the acceptance rate to pick a page.", encoding="utf-8")
@@ -155,14 +186,69 @@ def test_page_plan_names_the_panel_fields_that_reach_the_image_prompt():
 def test_page_plan_says_lettering_is_dropped_unless_it_is_a_verbatim_span():
     """retain_source_lettering drops invented text, leaving an empty bubble.
     The planner has to know that before it paraphrases."""
-    body = spec.builtin_harness().component_text("stage.page_plan")
+    body = spec.page_plan_structural_text()
     assert "contiguous span" in body
     assert "dropped" in body
+    for kind in spec.PAGE_PLAN_LETTERING_KINDS:
+        assert f"`{kind}`" in body, kind
+    assert "Paraphrase" in body
+    assert "translation are dropped" in body
+    assert "`speaker` empty" in body
+    assert "`covers_beats`" in body
+    assert "`timeline` to `past`" in body
 
 
 def test_page_plan_closes_the_role_and_shape_vocabularies():
-    """Both are free-form strings in the schema, so the template is the only
-    thing stopping a planner from answering ``climax`` or ``diagonal_splash``.
-    A run without the sentence produced exactly those values."""
-    body = spec.builtin_harness().component_text("stage.page_plan")
+    """role and shape_hint are free-form strings in the schema. The structural
+    block is the closed list; a run without it answered ``climax``."""
+    body = spec.page_plan_structural_text()
     assert "take only the values listed" in body
+    for token in spec.PAGE_PLAN_ROLES:
+        assert f"`{token}`" in body, token
+    for token in spec.PAGE_PLAN_SHAPES:
+        assert f"`{token}`" in body, token
+    for token in spec.PAGE_PLAN_SHOTS:
+        assert f"`{token}`" in body, token
+    for field in ("`purpose`", "`layout_intent`", "`panels`", "`lettering_boxes`"):
+        assert field in body, field
+
+
+def test_page_plan_narrative_does_not_restate_the_closed_lists():
+    """Usage guidance stays in the template. The closed lists live in the
+    structural block the renderer appends."""
+    body = spec.builtin_harness().component_text("stage.page_plan")
+    assert "is a closed list" not in body
+    assert "take only the values listed" not in body
+    assert "contiguous span" not in body
+
+
+def test_rendered_page_plan_includes_the_structural_block():
+    text = spec.render_stage(
+        "page_plan",
+        {
+            "source_chunk": "x",
+            "elements_json": "{}",
+            "beats_blob": "",
+            "craft_notes": "",
+            "budget_sentence": "",
+            "diversity": "",
+            "voice": "",
+            "lang_reminder": "",
+            "note": "",
+            "domain": "",
+        },
+    )
+    assert spec.page_plan_structural_text() in text
+
+
+def test_wuxia_hard_constraints_are_appended_not_left_in_the_essay():
+    essay = spec.builtin_harness().component_text("genre.wuxia")
+    assert "no modern objects" not in essay.lower()
+    assert "three consecutive" not in essay
+    assert "never replaces the action" not in essay
+    block = spec.genre_block("wuxia")
+    assert "No modern objects." in block
+    assert "three consecutive pages" in block
+    assert "never replaces the action" in block
+    assert "Do not swap a weapon's shape" in block
+    assert spec.cjk_characters(block) == []
