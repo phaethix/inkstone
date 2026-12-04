@@ -1,0 +1,3 @@
+# Manifests are the record
+
+A billable stage writes an `ok` manifest at its action key. A later run that finds that manifest, with every CAS byte verified, reuses the body and does not call the provider. `cache.json` is a hot copy of the planning bodies (`chunk_cache`, `page_cache`, `beat_cache`, `visual_bible`); a full save writes it before `state.json`, so a crash can leave the cache ahead of the checkpoint and the next run still hits. `state.json` keeps human decisions, identity, and light progress. Page identity is the position `c{chunk}-p{index}`, never a model-written page id, so a replan cannot orphan finished pages. The scheduler graph is rebuilt from that state on each run and is not a second store.

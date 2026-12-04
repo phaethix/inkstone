@@ -119,13 +119,11 @@ _POSITIVE_LOCKS = (
 _SCENERY_POSITIVE_LOCKS = tuple(lock for lock in _POSITIVE_LOCKS if lock != "stable age")
 
 
-def _positive_image_prompt(text: str, *, locks: tuple[str, ...] = _POSITIVE_LOCKS) -> str:
-    """Return model-ready prompt text with audit quotes and negative wording removed.
+def finalize_image_prompt(text: str, *, locks: tuple[str, ...] = _POSITIVE_LOCKS) -> str:
+    """Return the image-model string for ``text``.
 
-    Agnes i2i drops ``negative_prompt`` and its text encoder reads every noun in
-    the positive prompt literally. A final scrub keeps planner-authored strings,
-    style guides, and imported helper lines from smuggling forbidden objects or
-    dialogue words back into the image.
+    Clauses that name lettering, chrome, or a prohibition are removed. A fixed
+    positive lock list is appended. Call this at the return of every image prompt.
     """
     if not text:
         return ""
@@ -160,6 +158,10 @@ def _positive_image_prompt(text: str, *, locks: tuple[str, ...] = _POSITIVE_LOCK
     if kept_lines:
         return "\n".join([*kept_lines, positive_locks]).strip()
     return positive_locks
+
+
+def _positive_image_prompt(text: str, *, locks: tuple[str, ...] = _POSITIVE_LOCKS) -> str:
+    return finalize_image_prompt(text, locks=locks)
 
 
 def _strip_source_quotes(text: str) -> str:
