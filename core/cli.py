@@ -124,6 +124,7 @@ Commands by purpose:
   gate / identity        sample-gate decisions and the character ledger
   read / structure / coverage     reader, stored-structure checks, legacy PageScript report
   verify / migrate / rebuild / prune / gc    project maintenance and asset reclaim
+  agent                  director loop: the model chooses read, draw, review, redraw, export
   prompt / harness / lesson / experiment / stages    prompt & harness inspection and A/B probes
 
 Colors: `generate` prints a single-color thin-line banner on a truecolor TTY.
@@ -670,6 +671,44 @@ def _build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--host", default=None, help="Bind host (default 127.0.0.1)")
     p_web.add_argument("--port", type=int, default=None, help="Bind port (default 8000)")
     _add_model_flags(p_web)
+
+    p_agent = sub.add_parser(
+        "agent",
+        help="Direct a comic with a model that chooses each step (read, draw, review, export)",
+    )
+    p_agent.add_argument(
+        "--book",
+        default=None,
+        help="Novel text file (default: examples/scene1.txt)",
+    )
+    p_agent.add_argument(
+        "--out",
+        default="comic_out/agent",
+        help="Run directory (default comic_out/agent). Resume uses agent_state.json there.",
+    )
+    p_agent.add_argument(
+        "--image-budget",
+        type=int,
+        default=4,
+        help="Maximum panel image calls for the whole run (default 4)",
+    )
+    p_agent.add_argument(
+        "--max-turns",
+        type=int,
+        default=16,
+        help="Maximum director decisions before the run pauses (default 16)",
+    )
+    p_agent.add_argument(
+        "--answer",
+        default=None,
+        help="Reply to a question the director asked, then continue the run",
+    )
+    p_agent.add_argument(
+        "--fresh",
+        action="store_true",
+        help="Discard agent_state.json in --out and start from the book again",
+    )
+    _add_model_flags(p_agent)
 
     return parser
 
@@ -1826,6 +1865,7 @@ def main() -> None:
         "lesson",
         "experiment",
         "web",
+        "agent",
         "-h",
         "--help",
     ):
@@ -1875,6 +1915,10 @@ def main() -> None:
         sys.exit(_run_experiment(args))
     elif args.command == "web":
         sys.exit(_run_web(args))
+    elif args.command == "agent":
+        from core.agent.cli import run_agent_command
+
+        sys.exit(run_agent_command(args))
 
 
 if __name__ == "__main__":
