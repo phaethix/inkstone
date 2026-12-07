@@ -1,4 +1,10 @@
-"""``inkstone agent`` — run the director against a local novel file."""
+"""``inkstone agent`` — run the director against a local novel file.
+
+The command is a thin operator shell around the loop: it loads or creates the
+checkpoint, applies the CLI's budget/gate flags, and prints what the director
+did. ``--status`` reads the checkpoint without a model call, so a human can
+inspect a paused run before paying for another turn.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +12,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-from core.agent.loop import fresh_state, run_comic_agent
+from core.agent.loop import fresh_state, run_comic_agent, status_text
 from core.agent.state import AgentState
 from core.api import get_chat_provider, get_image_provider
 from core.cli_generate import _default_scene, _missing_credentials_message, _providers_configured
@@ -16,22 +22,78 @@ def _state_path(out_dir: Path) -> Path:
     return out_dir / "agent_state.json"
 
 
+def _apply_cli_policy(state: AgentState, args) -> None:
+    """Apply explicit operator flags to a resumed checkpoint.
+
+    A flag that was not passed keeps the stored value; the parser's defaults
+    are ``None`` for the caps so "resume" never silently lowers a budget an
+    earlier run raised.
+    """
+    if getattr(args, "require_review", False):
+        state.gates.require_review = True
+    if getattr(args, "no_require_review", False):
+        state.gates.require_review = False
+    coverage = getattr(args, "min_review_coverage", None)
+    if coverage is not None:
+        state.gates.min_review_coverage = min(1.0, max(0.0, coverage))
+    if getattr(args, "knowledge", True) is False:
+        state.knowledge_enabled = False
+    if args.chat_budget is not None:
+        state.chat_budget = args.chat_budget
+    if args.deadline_minutes is not None:
+        state.deadline_minutes = args.deadline_minutes
+    if args.image_budget is not None:
+        state.image_budget = args.image_budget
+    if args.max_turns is not None:
+        state.max_turns = args.max_turns
+    state.max_redraws = args.max_redraws
+
+
+def _validate(args) -> str:
+    if args.image_budget is not None and args.image_budget < 0:
+        return "image budget must be >= 0"
+    if args.max_turns is not None and args.max_turns < 1:
+        return "max turns must be >= 1"
+    if args.chat_budget is not None and args.chat_budget < 0:
+        return "chat budget must be >= 0 (0 means unlimited)"
+    if args.deadline_minutes is not None and args.deadline_minutes < 0:
+        return "deadline must be >= 0 minutes (0 means no deadline)"
+    coverage = args.min_review_coverage
+    if coverage is not None and not 0.0 <= coverage <= 1.0:
+        return "min review coverage must be between 0 and 1"
+    if args.max_redraws < 0:
+        return "max redraws must be >= 0"
+    if args.fresh and args.answer:
+        return "pass either --fresh or --answer, not both"
+    if args.fresh and args.status:
+        return "pass either --fresh or --status, not both"
+    return ""
+
+
 def run_agent_command(args) -> int:
     """Load or create a run, then let the director call tools until it stops."""
-    if args.fresh and args.answer:
-        print("pass either --fresh or --answer, not both", file=sys.stderr)
-        return 2
-    if args.image_budget < 0 or args.max_turns < 1:
-        print("image budget must be >= 0 and max turns must be >= 1", file=sys.stderr)
+    problem = _validate(args)
+    if problem:
+        print(problem, file=sys.stderr)
         return 2
 
     out_dir = Path(args.out)
     path = _state_path(out_dir)
+
+    if args.status:
+        if not path.is_file():
+            print(f"no agent checkpoint at {path}", file=sys.stderr)
+            return 1
+        print(status_text(AgentState.load(path)))
+        return 0
+
     if args.fresh and path.is_file():
         path.unlink()
 
     if path.is_file() and not args.fresh:
         state = AgentState.load(path)
+        state.schema_version = 2
+        _apply_cli_policy(state, args)
     else:
         source = args.book
         if source is None:
@@ -48,8 +110,17 @@ def run_agent_command(args) -> int:
             book.read_text(encoding="utf-8"),
             source_path=str(book),
             out_dir=str(out_dir),
-            image_budget=args.image_budget,
-            max_turns=args.max_turns,
+            image_budget=args.image_budget if args.image_budget is not None else 4,
+            max_turns=args.max_turns if args.max_turns is not None else 16,
+            chat_budget=args.chat_budget or 0,
+            deadline_minutes=args.deadline_minutes or 0,
+            stop_file=args.stop_file or "",
+            knowledge_enabled=args.knowledge,
+            require_review=args.require_review,
+            min_review_coverage=(
+                args.min_review_coverage if args.min_review_coverage is not None else 1.0
+            ),
+            max_redraws=args.max_redraws,
         )
         state.save(path)
 
@@ -58,12 +129,13 @@ def run_agent_command(args) -> int:
         return 2
     if state.status == "paused":
         state.status = "running"
+        state.stop_reason = ""
     if state.status == "completed" and not args.answer:
         print(f"already completed: {state.export_path or path}")
         return 0
     if state.status == "awaiting_user" and not args.answer:
         print(state.pending_question)
-        print(f"resume: inkstone agent --out {out_dir} --answer \"...\"")
+        print(f'resume: inkstone agent --out {out_dir} --answer "..."')
         return 0
     if state.status == "error" and not args.fresh:
         print(state.error or "previous run failed", file=sys.stderr)
@@ -84,6 +156,7 @@ def run_agent_command(args) -> int:
             state_path=path,
             answer=args.answer,
             on_event=_print,
+            stop_file=args.stop_file,
         )
     )
     if state.status == "error":
@@ -93,6 +166,10 @@ def run_agent_command(args) -> int:
         print(state.pending_question)
         return 0
     if state.export_path:
-        print(f"wrote {state.export_path}")
+        print(f"wrote {state.export_path} ({state.export_format})")
+    if state.stop_reason:
+        print(f"stopped: {state.stop_reason}")
     print(f"status: {state.status}")
+    if state.summary:
+        print(f"summary: {state.summary}")
     return 0

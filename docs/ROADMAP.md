@@ -56,6 +56,11 @@ When completing a change:
 | Content-addressed store and governance | Local on `main` | `cas/` objects and `index/` manifests, `inkstone verify` / `migrate` / `gc` / `prune`, quota budget (`--budget`), sample gate, consistency ledger, stage catalog (`inkstone stages`). See the P0 content-addressed migration checklist below |
 | Prompt harness and A/B experiments | Local on `main` | External harness tree, `inkstone harness` / `prompt` / `experiment` / `lesson`, Web A/B tab, `INKSTONE_HARNESS=0` fallback |
 | CBZ, chapter reader, identity CLI | Prototype on `main` | `--format cbz`, `inkstone read`, the web Read pages link, and `identity --view` are in tree. They are not a validated-chapter gate |
+| Agent director loop | Prototype on `main` | `inkstone agent` in `core/agent/` lets a model choose one production step per turn (read, cast, plan, draw, review, redraw, export) against a resumable `agent_state.json`, with an image budget and `ask_user`. **Local (2026-12-08, uncommitted):** pipeline-shared bible and lettering stages, alias review, structure self-check, scene-knowledge retrieval, chat budget, wall-clock deadline, operator stop file, review/alias export gates, append-only `agent_trace.jsonl`, and `inkstone agent --status` |
+| Comic-scene knowledge store | Local prototype (2026-12-08, uncommitted) | `core/knowledge/` + `docs/knowledge/` + `inkstone knowledge list/search/index/add`. Keyword retrieval by default; embeddings are explicit and opt-in (callable seam, cached vectors), never claimed as vector RAG. The director retrieves documents and injects them through the new `{{scene_notes}}` page-plan slot. A different corpus from `core/lessons.py` (human-approved, cue-keyword lessons) |
+| App-local evaluation | Local prototype (2026-12-08, uncommitted) | `core/eval/` + `inkstone eval --run DIR [--strict]`: panel completion, review coverage, model redraw rate, lettering span fidelity, completion under budget, structure evidence, trace completeness; project runs read `state.json` / `runs.jsonl` / review packets. A metric with nothing to read is `absent`, never a pass. Offline CI workflow |
+| MCP surface and Agent Skill | Local prototype (2026-12-08, uncommitted) | `inkstone mcp` serves five MCP tools over stdio (agent status, structure, eval, knowledge search, agent answer); standard library only, no auth because it is local stdio. `skills/inkstone-comic/SKILL.md` packages the comic workflow as an Agent Skill. Both are surfaces over the existing commands, not a second product |
+| Harness scene-knowledge slot and candidate | Local prototype (2026-12-08, uncommitted) | `{{scene_notes}}` joins `{{craft_notes}}` on the page-plan stage, so retrieved scene knowledge lands in the harness instead of a side prompt; `examples/harness_candidates/beat_coverage` is a validated A/B candidate for the experiment command |
 
 ### Prototype guardrail (D1/D2 on `main`)
 
@@ -67,6 +72,31 @@ Do **not** present the current D1/D2 code as a completed quality feature:
 - policy-rejected pages must not be excluded from a final completeness denominator.
 
 Keep these prototypes only as migration material until they conform to the target architecture.
+
+### Agent surfaces (2026-12-08, local working tree)
+
+These surfaces were added together because they practice one product, not a
+second demo: every one of them reads or writes the comic run.
+
+What is deliberately **not** done, so it is not mistaken for shipped:
+
+- **No multi-agent role split.** The director is one loop with one checkpoint.
+  The stages it calls are already role-separated model calls (bible reconcile,
+  page plan, vision review), and an extra planner/artist/letterer layer would
+  duplicate the fixed pipeline without improving a page. Splitting roles is
+  left open for when a stage needs a different model, budget, or human gate.
+- **The agent is not on the content-addressed store.** Its artifacts live under
+  `agent_panels/`, `agent_pages/`, `agent_export/`, not under `cas/` +
+  `index/` manifests, and it does not write a `review/` packet. That is the
+  main convergence gap against `generate`.
+- **Scene knowledge sits next to craft lessons, not inside them.** `core/lessons.py`
+  stays human-approved and cue-keyword based; `core/knowledge/` is authored
+  reference (style/cast/craft). Neither is a vector index by default.
+- **Embeddings are a seam, not a shipped feature.** `KnowledgeStore.search(embed=...)`
+  is tested with a fake embedder; no provider embedding route is wired.
+- **The Web UI has no agent tab.** The director is CLI-first; the local UI keeps
+  the A/B and generate surfaces it already had.
+- **No training or GPU work.** Nothing here changes the free, no-GPU default.
 
 ## Next approved work
 
@@ -1070,6 +1100,19 @@ ledger enters no `action_key` or fingerprint (guarded by a test).
   trailing ellipsis stays only when the text before it is in the source. The
   stored blank is lettered again and the image provider is not called. The
   drawings stay in `comic_out/` and are not committed.
+- [ ] Converge the agent and the fixed pipeline, then commit the agent surfaces.
+  - The director's artifacts (`agent_panels/`, `agent_pages/`, `agent_export/`)
+    are outside the content-addressed store: no `index/` manifest, no
+    `review/` packet, no `stage_source_hash` identity. A panel the director
+    draws cannot be reused by `generate`, and a review packet cannot explain
+    it. The convergence work is the price of calling the agent a production
+    surface rather than a probe.
+  - `agent_state.json` is schema 2. Older checkpoints load because unknown keys
+    are ignored, but there is no migration step and no schema gate; a field
+    rename would be silent. Add a `schema_version` check before the next field
+    rename.
+  - The new surfaces are in the local working tree only. They are not Released
+    until committed and CI is green, including the new `eval` workflow.
 
 ### P2 — Delivery experience and proof
 

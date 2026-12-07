@@ -1,0 +1,190 @@
+{
+  "schema_version": 2,
+  "status": "completed",
+  "source_path": "examples/scene1.txt",
+  "source_text": "第一章\n叶文洁望着雷达峰的天线。\n",
+  "out_dir": "tests/fixtures/agent_run",
+  "image_budget": 8,
+  "image_calls": 4,
+  "chat_budget": 32,
+  "chat_calls": 23,
+  "max_turns": 20,
+  "turns": 16,
+  "max_redraws": 2,
+  "deadline_minutes": 0,
+  "started_at": "2026-01-05T09:00:00+00:00",
+  "stop_reason": "",
+  "pending_question": "",
+  "trace_path": "tests/fixtures/agent_run/agent_trace.jsonl",
+  "style_guide": "clean black ink line art, soft cel shading, flat colors, cinematic comic panel",
+  "chapters": [
+    {
+      "index": 0,
+      "heading": "第一章",
+      "chars": 15,
+      "read": true,
+      "text": "第一章\n叶文洁望着雷达峰的天线。\n"
+    }
+  ],
+  "gates": {
+    "require_review": true,
+    "min_review_coverage": 1.0,
+    "review_coverage": 1.0,
+    "export_blocked": false,
+    "alias_pending": 0,
+    "blocked_reason": ""
+  },
+  "bible": {
+    "叶文洁": {
+      "name": "叶文洁",
+      "identity_line": "a woman with short black hair and a grey field jacket",
+      "face_lock": "short black hair, dark eyes, calm face",
+      "hair_lock": "short black hair",
+      "outfit_lock": "grey field jacket",
+      "role": "protagonist",
+      "gender": "female",
+      "aliases": [],
+      "source": "reconcile"
+    }
+  },
+  "pages": {
+    "pages": [
+      {
+        "page_id": "page1",
+        "purpose": "arrival",
+        "panels": [
+          {
+            "panel_id": "p1",
+            "action": "叶文洁 looks up at the antenna",
+            "characters": ["叶文洁"],
+            "setting_ref": "雷达峰"
+          },
+          {
+            "panel_id": "p2",
+            "action": "the radar dish turns against the sky",
+            "characters": [],
+            "setting_ref": "雷达峰"
+          }
+        ]
+      },
+      {
+        "page_id": "page2",
+        "purpose": "signal",
+        "panels": [
+          {
+            "panel_id": "p3",
+            "action": "a green light blinks on the console",
+            "characters": [],
+            "setting_ref": "雷达峰"
+          },
+          {
+            "panel_id": "p4",
+            "action": "she takes off her headset",
+            "characters": ["叶文洁"],
+            "setting_ref": "雷达峰"
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "panel_id": "p1",
+      "page_id": "page1",
+      "prompt": "clean black ink line art. 叶文洁: a woman with short black hair and a grey field jacket. 雷达峰. 叶文洁 looks up at the antenna. single comic panel, no speech balloons, no captions, no letters",
+      "path": "tests/fixtures/agent_run/agent_panels/p1.png",
+      "consistent": true,
+      "redraw_requested": false,
+      "redraws": 0,
+      "issues": [],
+      "review_note": "matches the cast"
+    },
+    {
+      "panel_id": "p2",
+      "page_id": "page1",
+      "prompt": "clean black ink line art. 雷达峰. the radar dish turns against the sky. single comic panel, no speech balloons, no captions, no letters",
+      "path": "tests/fixtures/agent_run/agent_panels/p2.png",
+      "consistent": true,
+      "redraw_requested": false,
+      "redraws": 0,
+      "issues": [],
+      "review_note": "matches the cast"
+    },
+    {
+      "panel_id": "p3",
+      "page_id": "page2",
+      "prompt": "clean black ink line art. 雷达峰. a green light blinks on the console. single comic panel, no speech balloons, no captions, no letters",
+      "path": "tests/fixtures/agent_run/agent_panels/p3.png",
+      "consistent": true,
+      "redraw_requested": false,
+      "redraws": 0,
+      "issues": [],
+      "review_note": "matches the cast"
+    },
+    {
+      "panel_id": "p4",
+      "page_id": "page2",
+      "prompt": "clean black ink line art. 叶文洁: a woman with short black hair and a grey field jacket. 雷达峰. she takes off her headset. single comic panel, no speech balloons, no captions, no letters",
+      "path": "tests/fixtures/agent_run/agent_panels/p4.png",
+      "consistent": true,
+      "redraw_requested": false,
+      "redraws": 0,
+      "issues": [],
+      "review_note": "matches the cast"
+    }
+  ],
+  "lettering": [
+    {
+      "page_id": "page1",
+      "boxes": 3,
+      "valid_spans": 3,
+      "invalid_spans": 0,
+      "blank_path": "tests/fixtures/agent_run/agent_pages/blank_01.png",
+      "lettered_path": "tests/fixtures/agent_run/agent_pages/lettered_01.png",
+      "issues": []
+    },
+    {
+      "page_id": "page2",
+      "boxes": 3,
+      "valid_spans": 3,
+      "invalid_spans": 0,
+      "blank_path": "tests/fixtures/agent_run/agent_pages/blank_02.png",
+      "lettered_path": "tests/fixtures/agent_run/agent_pages/lettered_02.png",
+      "issues": []
+    }
+  ],
+  "structure": {
+    "ok": true,
+    "checks": [
+      {"name": "pages_planned", "status": "pass", "detail": "4 panel(s) planned"},
+      {"name": "panels_drawn", "status": "pass", "detail": "4/4 planned panel(s) drawn"},
+      {"name": "panels_reviewed", "status": "pass", "detail": "4/4 drawn panel(s) reviewed"},
+      {"name": "lettering_fidelity", "status": "pass", "detail": "6/6 lettering span(s) faithful"},
+      {"name": "alias_gate", "status": "pass", "detail": "0 alias pair(s) pending"},
+      {"name": "exported", "status": "pass", "detail": "tests/fixtures/agent_run/comic.pdf"}
+    ],
+    "checked_at": "2026-01-05T09:02:08+00:00"
+  },
+  "export_path": "tests/fixtures/agent_run/comic.pdf",
+  "export_format": "pdf",
+  "error": "",
+  "observations": [
+    "read_chapter: read chapter 0. 第一章: 叶文洁望着雷达峰的天线。",
+    "extract_cast: cast: 叶文洁",
+    "build_bible: bible: 1 row(s), 0 alias pair(s) pending",
+    "plan_pages: planned panels: p1, p2, p3, p4",
+    "render_panel: drew p1 (7 image calls left)",
+    "review_panel: p1: keep. matches the cast",
+    "render_panel: drew p2 (6 image calls left)",
+    "review_panel: p2: keep. matches the cast",
+    "render_panel: drew p3 (5 image calls left)",
+    "review_panel: p3: keep. matches the cast",
+    "render_panel: drew p4 (4 image calls left)",
+    "review_panel: p4: keep. matches the cast",
+    "letter_pages: lettered 2/2 page(s); 6/6 box(es) source-faithful",
+    "export: exported 2 page(s) as pdf to tests/fixtures/agent_run/comic.pdf",
+    "check_structure: structure: ok (6/6 pass)",
+    "finish: two pages, four panels, exported"
+  ],
+  "summary": "two pages, four panels, exported"
+}

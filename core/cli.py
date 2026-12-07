@@ -125,6 +125,7 @@ Commands by purpose:
   read / structure / coverage     reader, stored-structure checks, legacy PageScript report
   verify / migrate / rebuild / prune / gc    project maintenance and asset reclaim
   agent                  director loop: the model chooses read, draw, review, redraw, export
+  knowledge / eval / mcp optional Agent surfaces: scene knowledge, run metrics, MCP stdio
   prompt / harness / lesson / experiment / stages    prompt & harness inspection and A/B probes
 
 Colors: `generate` prints a single-color thin-line banner on a truecolor TTY.
@@ -689,14 +690,62 @@ def _build_parser() -> argparse.ArgumentParser:
     p_agent.add_argument(
         "--image-budget",
         type=int,
-        default=4,
-        help="Maximum panel image calls for the whole run (default 4)",
+        default=None,
+        help="Maximum panel image calls for the whole run (default 4; on resume, "
+        "overrides the stored cap when passed)",
+    )
+    p_agent.add_argument(
+        "--chat-budget",
+        type=int,
+        default=None,
+        help="Maximum chat calls (decide, extract, plan, bible, review); 0 means unlimited",
     )
     p_agent.add_argument(
         "--max-turns",
         type=int,
-        default=16,
-        help="Maximum director decisions before the run pauses (default 16)",
+        default=None,
+        help="Maximum director decisions before the run pauses (default 16; on "
+        "resume, overrides the stored cap when passed)",
+    )
+    p_agent.add_argument(
+        "--deadline-minutes",
+        type=int,
+        default=None,
+        help="Pause this many minutes after the run started; resumes keep the "
+        "original start (0 means no deadline)",
+    )
+    p_agent.add_argument(
+        "--stop-file",
+        default=None,
+        help="Pause cleanly at the next turn boundary when this file exists",
+    )
+    p_agent.add_argument(
+        "--require-review",
+        action="store_true",
+        help="Refuse export until every drawn panel has been reviewed",
+    )
+    p_agent.add_argument(
+        "--no-require-review",
+        action="store_true",
+        help="Clear a review gate stored by an earlier run",
+    )
+    p_agent.add_argument(
+        "--min-review-coverage",
+        type=float,
+        default=None,
+        help="Coverage the review gate needs, 0..1 (default 1.0 when the gate is on)",
+    )
+    p_agent.add_argument(
+        "--max-redraws",
+        type=int,
+        default=2,
+        help="Maximum redraws per panel (default 2)",
+    )
+    p_agent.add_argument(
+        "--no-knowledge",
+        dest="knowledge",
+        action="store_false",
+        help="Do not retrieve scene knowledge documents for this run",
     )
     p_agent.add_argument(
         "--answer",
@@ -704,11 +753,26 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reply to a question the director asked, then continue the run",
     )
     p_agent.add_argument(
+        "--status",
+        action="store_true",
+        help="Print the stored checkpoint status without calling a model",
+    )
+    p_agent.add_argument(
         "--fresh",
         action="store_true",
         help="Discard agent_state.json in --out and start from the book again",
     )
     _add_model_flags(p_agent)
+
+    # Optional Agent surfaces over the same comic commands. Each module owns
+    # its own parser and handler so this list stays a wiring table.
+    from core.eval.cli import add_parser as _add_eval_parser
+    from core.knowledge.cli import add_parser as _add_knowledge_parser
+    from core.mcp.cli import add_parser as _add_mcp_parser
+
+    _add_knowledge_parser(sub)
+    _add_eval_parser(sub)
+    _add_mcp_parser(sub)
 
     return parser
 
@@ -1866,6 +1930,9 @@ def main() -> None:
         "experiment",
         "web",
         "agent",
+        "knowledge",
+        "eval",
+        "mcp",
         "-h",
         "--help",
     ):
@@ -1919,6 +1986,18 @@ def main() -> None:
         from core.agent.cli import run_agent_command
 
         sys.exit(run_agent_command(args))
+    elif args.command == "knowledge":
+        from core.knowledge.cli import run as run_knowledge
+
+        sys.exit(run_knowledge(args))
+    elif args.command == "eval":
+        from core.eval.cli import run as run_eval
+
+        sys.exit(run_eval(args))
+    elif args.command == "mcp":
+        from core.mcp.cli import run as run_mcp
+
+        sys.exit(run_mcp(args))
 
 
 if __name__ == "__main__":

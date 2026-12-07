@@ -3,45 +3,89 @@
 Each tool mutates ``AgentState`` and returns a short observation. A refused
 call is an observation too, so the director can pick a legal action next turn.
 Layout, lettering and PDF binding stay in the existing engines.
+
+The tools cover the production stages the fixed pipeline runs, not a parallel
+toy path: ``build_bible`` calls the same Visual Bible stage, ``plan_pages``
+calls the same page planner, ``letter_pages`` composes through the same
+deferred-lettering compositor, and ``export`` binds with the same export
+engine. The agent decides the order; the stage implementations are shared.
 """
 
 from __future__ import annotations
 
 import base64
 import io
+import re
+import shutil
+import unicodedata
 from pathlib import Path
 from typing import Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.agent.state import AgentState, PanelArt
+from core.agent.budget import charge_image
+from core.agent.gates import (
+    apply_merge,
+    bible_row,
+    find_alias_candidates,
+    merge_alias_candidates,
+    refresh_gates,
+    resolve_alias,
+)
+from core.agent.state import (
+    AgentState,
+    AliasCandidate,
+    AliasDecision,
+    BibleCharacter,
+    KnowledgeRef,
+    PageLettering,
+    PanelArt,
+    StructureCheck,
+    StructureEvidence,
+    now_iso,
+)
 from core.comic.export import ExportEngine
+from core.comic.lettering_lang import retain_source_lettering
 from core.comic.page_compose import compose_page_panels
-from core.comic.segmentation import source_units
+from core.comic.visual_bible import (
+    deterministic_outfit_lock,
+    format_identity_line,
+    infer_gender,
+    infer_narrative_function,
+    normalize_face_lock,
+)
 from core.schemas import (
+    CharacterAsset,
+    CharacterCanon,
     ComicPagePlan,
+    ComicPagePlanSet,
     PagePanelSpec,
     StoryElements,
     to_tool_schema,
 )
-from core.screenwriter import extract_story_elements, plan_comic_pages
+from core.screenwriter import extract_story_elements, plan_comic_pages, reconcile_visual_bible
 
 ActionName = Literal[
     "read_chapter",
     "extract_cast",
+    "build_bible",
     "plan_pages",
     "render_panel",
     "review_panel",
     "redraw_panel",
+    "resolve_alias",
+    "letter_pages",
+    "check_structure",
+    "retrieve_knowledge",
     "ask_user",
     "export",
     "finish",
 ]
 
-MAX_REDRAWS = 2
 EXCERPT_CHARS = 2000
 PANEL_BUDGET = 4
+EXPORT_FORMATS = ("pdf", "cbz", "png")
 
 
 class Decision(BaseModel):
@@ -55,6 +99,12 @@ class Decision(BaseModel):
     note: str = ""
     question: str = ""
     summary: str = ""
+    alias: str = ""
+    canonical: str = ""
+    alias_decision: str = ""
+    knowledge_query: str = ""
+    knowledge_kind: str = ""
+    export_format: str = ""
 
 
 class PanelReview(BaseModel):
@@ -88,28 +138,64 @@ Choose from the state you are shown. Do not repeat a step the state already fini
 Actions:
 - read_chapter: read one unread chapter before using it. chapter_index is 0-based.
 - extract_cast: extract characters and settings from chapters that have been read.
-- plan_pages: plan comic pages from the cast and the read text.
+- build_bible: lock each character's face, hair and outfit into the Visual Bible from
+  the read text. Costs one chat call. Run it after the cast and before planning pages.
+- plan_pages: plan readable pages (panels and lettering) from the cast and read text.
+  Costs one chat call. It uses the locked bible rows and any scene knowledge retrieved.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: look at a rendered panel and record whether it matches the cast.
 - redraw_panel: draw a panel again when its review requested a redraw,
-  or when note says why. Costs one image call. At most 2 redraws per panel.
-- ask_user: pause and ask one question when a name or a style choice is ambiguous.
-- export: compose rendered panels into a PDF. Panels that were never drawn are skipped.
+  or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
+- resolve_alias: settle a cast-name pair. Pass alias, canonical, and
+  alias_decision ("merge" or "keep"). Export is refused while a pair is undecided.
+- letter_pages: compose the planned lettering onto the drawn pages, then report
+  which captions/dialogue/sfx were a contiguous span of the source.
+- check_structure: run the run's structural self-check and record the evidence.
+- retrieve_knowledge: retrieve comic craft/style/cast reference documents into the
+  run. Pass knowledge_query (what you are about to draw). Retrieved notes are
+  injected into the next plan_pages call.
+- ask_user: pause and ask one question when a name, an alias, or a style choice is
+  ambiguous, or when a gate needs a human decision.
+- export: compose and bind the pages as pdf, cbz, or png. Gate-blocked export is
+  refused with the reason; fix the reason first.
 - finish: stop after a successful export. Put a one-line summary in summary.
 
-When image_calls_remaining is 0, do not render or redraw.
-Export what exists, or finish if it is already exported.
-Use only panel_id values that appear in the state.
+Rules:
+- When image_calls_remaining is 0, do not render or redraw. Letter, check, export,
+  or finish what exists.
+- A planned panel that was never drawn blocks export. Do not plan pages you cannot draw.
+- Use only panel_id values that appear in the state.
+- Do not claim quality you did not check. review_panel is the evidence for one panel,
+  check_structure is the evidence for the run, and letter_pages reports source fidelity.
+- If a budget or a gate stops you, say so with ask_user or finish. Never invent completion.
 """
 
 
 def _elements(state: AgentState) -> StoryElements:
+    """The cast as the planner sees it: bible identity lines first, then L1."""
+    characters: list[CharacterAsset] = []
+    for character in state.characters:
+        row = bible_row(state, character.name)
+        prompt = _locked_l1(character, row)
+        characters.append(character.model_copy(update={"l1_prompt": prompt}))
     return StoryElements(
-        characters=list(state.characters),
+        characters=characters,
         settings=list(state.settings),
         style_guide=state.style_guide,
     )
+
+
+def _locked_l1(character: CharacterAsset, row: BibleCharacter | None) -> str:
+    if row is None:
+        return character.l1_prompt.strip()
+    parts = [row.identity_line, row.face_lock, row.outfit_lock, character.l1_prompt]
+    out: list[str] = []
+    for part in parts:
+        text = (part or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return ", ".join(out)
 
 
 def _find_spec(state: AgentState, panel_id: str) -> tuple[ComicPagePlan, PagePanelSpec] | None:
@@ -141,7 +227,7 @@ def _unreviewed_panel_id(state: AgentState) -> str:
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
-    """L1 appearance text plus the panel action. No reference image is invented."""
+    """Style + locked identity + setting + action. No reference image is invented."""
     parts: list[str] = []
     style = state.style_guide.strip() or (
         "clean black ink line art, soft cel shading, flat colors, cinematic comic panel"
@@ -150,6 +236,14 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     known = {character.name: character for character in state.characters}
     for name in spec.characters:
         character = known.get(name)
+        row = bible_row(state, name)
+        if row is not None:
+            if row.identity_line.strip():
+                parts.append(row.identity_line.strip())
+            if row.face_lock.strip():
+                parts.append(f"{name}: {row.face_lock.strip()}")
+            if row.outfit_lock.strip():
+                parts.append(f"outfit: {row.outfit_lock.strip()}")
         if character is not None and character.l1_prompt.strip():
             parts.append(f"{name}: {character.l1_prompt.strip()}")
     if spec.setting_ref.strip():
@@ -206,6 +300,10 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
         return "image budget is spent; export the panels already drawn, or finish"
     prompt = panel_prompt(state, spec, note)
     try:
+        charge_image(state)
+    except Exception as exc:  # noqa: BLE001 — a refusal is an observation
+        return str(exc)
+    try:
         output = await image.generate_single_image(prompt)
     except Exception as exc:  # noqa: BLE001 — the director must see a failed draw
         return f"render failed: {type(exc).__name__}: {exc}"
@@ -219,7 +317,8 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
     art.redraw_requested = False
     art.issues = []
     art.review_note = ""
-    state.image_calls += 1
+    # A new draw invalidates any letters composed for that page.
+    state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
     return f"drew {spec.panel_id} ({state.remaining_images()} image calls left)"
 
 
@@ -230,6 +329,8 @@ def _read_chapter(state: AgentState, index: int) -> str:
         return f"no chapter {index}; valid indexes are 0..{last}"
     if chapter.read:
         return f"chapter {index} was already read ({chapter.chars} chars)"
+    from core.comic.segmentation import source_units
+
     units = source_units(state.source_text)
     if index >= len(units):
         return f"no chapter {index}"
@@ -252,6 +353,11 @@ def _merge_cast(state: AgentState, elements: StoryElements) -> None:
     state.settings = list(by_setting.values())
     if elements.style_guide.strip():
         state.style_guide = elements.style_guide.strip()
+    names = [character.name for character in state.characters]
+    state.alias_candidates = merge_alias_candidates(
+        state.alias_candidates, find_alias_candidates(names)
+    )
+    refresh_gates(state)
 
 
 async def _extract_cast(state: AgentState, chat) -> str:
@@ -261,7 +367,136 @@ async def _extract_cast(state: AgentState, chat) -> str:
     elements = await extract_story_elements(text, chat=chat)
     _merge_cast(state, elements)
     names = ", ".join(character.name for character in state.characters) or "none"
-    return f"cast: {names}"
+    pending = len(state.pending_alias_candidates())
+    extra = f"; {pending} alias pair(s) need resolve_alias" if pending else ""
+    return f"cast: {names}{extra}"
+
+
+def _derive_bible_rows(
+    state: AgentState,
+    *,
+    aliases: dict[str, list[str]] | None = None,
+    source: Literal["reconcile", "derived"] = "derived",
+) -> None:
+    """Build one identity row per extracted character, preserving old locks.
+
+    A ``face_lock`` that already exists is never silently replaced: redrawing a
+    face is a human decision, not a side effect of re-running the bible stage.
+    """
+    aliases = aliases or {}
+    rows: dict[str, BibleCharacter] = {}
+    for character in state.characters:
+        l1 = character.l1_prompt.strip()
+        gender = infer_gender(name=character.name, role=character.role, face_lock=l1)
+        function = infer_narrative_function(name=character.name, role=character.role)
+        face = normalize_face_lock(l1) or l1
+        canon = CharacterCanon(
+            canonical_name=character.name,
+            face_lock=face,
+            role=character.role,
+            gender=gender,
+            narrative_function=function,
+        )
+        row = BibleCharacter(
+            name=character.name,
+            identity_line=format_identity_line(character.name, canon),
+            face_lock=face,
+            outfit_lock=deterministic_outfit_lock(character.name, gender),
+            role=character.role,
+            gender=gender,
+            aliases=list(aliases.get(character.name, [])),
+            source=source,
+        )
+        previous = state.bible.get(character.name)
+        if previous is not None:
+            row.face_lock = previous.face_lock or row.face_lock
+            row.outfit_lock = previous.outfit_lock or row.outfit_lock
+            row.hair_lock = previous.hair_lock
+            row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases]))
+        rows[character.name] = row
+    state.bible = rows
+
+
+async def _build_bible(state: AgentState, chat) -> str:
+    text = state.read_text()
+    if not state.characters:
+        return "extract the cast before building the bible"
+    if not text.strip():
+        return "read a chapter before building the bible"
+    state_characters = {character.name: character for character in state.characters}
+    try:
+        recon = await reconcile_visual_bible(
+            text,
+            state_characters,
+            None,
+            preferred_style=state.style_guide,
+            chat=chat,
+        )
+    except Exception as exc:  # noqa: BLE001 — the director must see a failed stage
+        return f"bible stage failed: {type(exc).__name__}: {exc}"
+
+    auto_merged: list[str] = []
+    for merge in recon.merges:
+        if merge.confidence != "high":
+            continue
+        if apply_merge(state, merge.alias, merge.canonical):
+            state.alias_decisions.append(
+                _alias_decision(merge.alias, merge.canonical, "merge", merge.reason)
+            )
+            auto_merged.append(f"{merge.alias}->{merge.canonical}")
+    if recon.era.strip():
+        state.era = recon.era.strip()
+    if recon.style_guide.strip():
+        state.style_guide = recon.style_guide.strip()
+
+    aliases: dict[str, list[str]] = {}
+    for merge in recon.merges:
+        if merge.confidence == "high":
+            continue
+        aliases.setdefault(merge.canonical, []).append(merge.alias)
+    _derive_bible_rows(state, aliases=aliases, source="reconcile")
+
+    pending = [
+        f"{merge.alias}/{merge.canonical}" for merge in recon.merges if merge.confidence != "high"
+    ]
+    if pending:
+        state.alias_candidates = merge_alias_candidates(
+            state.alias_candidates,
+            [
+                _low_confidence_candidate(merge)
+                for merge in recon.merges
+                if merge.confidence != "high"
+            ],
+        )
+    refresh_gates(state)
+    rows = len(state.bible)
+    detail = f"bible: {rows} row(s)"
+    if state.era:
+        detail += f", era {state.era}"
+    if auto_merged:
+        detail += f"; merged {', '.join(auto_merged)}"
+    if pending:
+        detail += f"; resolve_alias needed for {', '.join(pending)}"
+    return detail
+
+
+def _alias_decision(alias: str, canonical: str, decision: str, reason: str) -> AliasDecision:
+    return AliasDecision(
+        alias=alias,
+        canonical=canonical,
+        decision=decision,  # type: ignore[arg-type]
+        reason=reason,
+        at=now_iso(),
+    )
+
+
+def _low_confidence_candidate(merge) -> AliasCandidate:
+    return AliasCandidate(
+        alias=merge.alias,
+        canonical=merge.canonical,
+        reason=merge.reason or "the bible stage suggested this merge with low confidence",
+        confidence="low",
+    )
 
 
 async def _plan_pages(state: AgentState, chat) -> str:
@@ -274,17 +509,30 @@ async def _plan_pages(state: AgentState, chat) -> str:
         text,
         _elements(state),
         chat=chat,
-        lettering=False,
+        lettering=True,
         panel_budget=PANEL_BUDGET,
         enforce_budget=True,
+        extra_user_note=state.knowledge_notes,
     )
     if not pages.pages or not any(page.panels for page in pages.pages):
         return "planner returned no panels"
-    state.pages = pages
-    known = {spec.panel_id for page in pages.pages for spec in page.panels}
-    state.panels = [art for art in state.panels if art.panel_id in known]
+    _keep_existing_plans(state, pages)
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
-    return "planned panels: " + ", ".join(ids)
+    plan = "planned panels: " + ", ".join(ids)
+    if state.knowledge_refs:
+        titles = ", ".join(ref.title for ref in state.knowledge_refs)
+        plan += f" (scene knowledge injected: {titles})"
+    return plan
+
+
+def _keep_existing_plans(state: AgentState, pages: ComicPagePlanSet) -> None:
+    """Keep the art already drawn for panels that survived the new plan."""
+    known = {spec.panel_id for page in pages.pages for spec in page.panels}
+    state.pages = pages
+    state.panels = [art for art in state.panels if art.panel_id in known]
+    # A new plan re-stages the page, so any earlier lettered projection is stale.
+    state.lettering = []
+    state.structure = None
 
 
 async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw: bool) -> str:
@@ -305,8 +553,8 @@ async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw:
     if redraw:
         if not art.path:
             return f"{panel_id} has not been drawn yet"
-        if art.redraws >= MAX_REDRAWS:
-            return f"{panel_id} already used {MAX_REDRAWS} redraws"
+        if art.redraws >= state.max_redraws:
+            return f"{panel_id} already used {state.max_redraws} redraws"
         if not art.redraw_requested and not note.strip():
             return f"{panel_id} was not flagged for redraw; pass note to explain why"
     elif art.path:
@@ -334,22 +582,58 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
     art.redraw_requested = review.redraw
     art.issues = list(review.issues)
     art.review_note = review.note
+    refresh_gates(state)
     flag = "redraw" if review.redraw else "keep"
     issues = "; ".join(review.issues)
     detail = f" ({issues})" if issues else ""
     return f"{art.panel_id}: {flag}{detail}. {review.note}".strip()
 
 
-def _export(state: AgentState) -> str:
+def _resolve_alias(state: AgentState, decision: Decision) -> str:
+    if not decision.alias.strip() or not decision.canonical.strip():
+        return "resolve_alias needs alias and canonical"
+    return resolve_alias(
+        state,
+        alias=decision.alias.strip(),
+        canonical=decision.canonical.strip(),
+        decision=decision.alias_decision.strip().lower(),
+        reason=decision.note.strip(),
+    )
+
+
+def _source_span_ok(text: str, source: str) -> bool:
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False
+    if retain_source_lettering(cleaned, source) is not None:
+        return True
+    compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", cleaned))
+    compact_source = re.sub(r"\s+", "", unicodedata.normalize("NFKC", source))
+    return bool(compact) and compact in compact_source
+
+
+def _lettering_texts(spec: PagePanelSpec) -> list[str]:
+    return [
+        text.strip()
+        for text in (spec.caption, spec.dialogue, spec.sfx)
+        if isinstance(text, str) and text.strip()
+    ]
+
+
+def _letter_pages(state: AgentState) -> str:
     if state.pages is None:
-        return "plan pages before exporting"
+        return "plan pages before lettering"
+    source = state.read_text()
+    if not source.strip():
+        return "read a chapter before lettering"
     page_dir = Path(state.out_dir) / "agent_pages"
     page_dir.mkdir(parents=True, exist_ok=True)
-    for old in page_dir.glob("page_*.png"):
-        old.unlink()
     written = 0
-    skipped: list[str] = []
-    for page in state.pages.pages:
+    boxes = 0
+    valid = 0
+    issues: list[str] = []
+    state.lettering = []
+    for index, page in enumerate(state.pages.pages, start=1):
         images: list[Image.Image] = []
         missing = False
         try:
@@ -357,7 +641,206 @@ def _export(state: AgentState) -> str:
                 art = state.panel(spec.panel_id)
                 if art is None or not art.path or not Path(art.path).is_file():
                     missing = True
-                    skipped.append(spec.panel_id)
+                    break
+                images.append(Image.open(art.path).convert("RGB"))
+            if missing or not images:
+                continue
+            blank_path = page_dir / f"page_{index:02d}.png"
+            lettered_path = page_dir / f"lettered_{index:02d}.png"
+            compose_page_panels(
+                page,
+                images,
+                blank_path,
+                lettered_path,
+                lettering=True,
+            )
+            page_boxes = 0
+            page_valid = 0
+            page_issues: list[str] = []
+            for spec in page.panels:
+                for text in _lettering_texts(spec):
+                    page_boxes += 1
+                    if _source_span_ok(text, source):
+                        page_valid += 1
+                    else:
+                        page_issues.append(f"{spec.panel_id}: not a source span: {text[:40]}")
+            state.lettering.append(
+                PageLettering(
+                    page_id=page.page_id,
+                    boxes=page_boxes,
+                    valid_spans=page_valid,
+                    invalid_spans=page_boxes - page_valid,
+                    blank_path=str(blank_path),
+                    lettered_path=str(lettered_path),
+                    issues=page_issues,
+                )
+            )
+            boxes += page_boxes
+            valid += page_valid
+            issues.extend(page_issues)
+            written += 1
+        finally:
+            for image in images:
+                image.close()
+    if written == 0:
+        return "no page has every panel drawn; draw the missing panels before lettering"
+    detail = f"lettered {written} page(s): {valid}/{boxes} lettering text(s) are source spans"
+    if issues:
+        detail += f"; first issue: {issues[0]}"
+    refresh_gates(state)
+    return detail
+
+
+def _planned_ids(state: AgentState) -> tuple[int, int, int]:
+    planned = len(state.planned_panel_ids())
+    rendered = len(state.rendered_panel_ids())
+    reviewed = len(state.reviewed_panel_ids())
+    return planned, rendered, reviewed
+
+
+def _check_structure(state: AgentState) -> str:
+    planned, rendered, reviewed = _planned_ids(state)
+    checks: list[StructureCheck] = []
+    checks.append(
+        _check(
+            "pages_planned",
+            "pass" if planned else "fail",
+            f"{planned} panel(s) planned" if planned else "no page has been planned",
+        )
+    )
+    if planned:
+        checks.append(
+            _check(
+                "panels_drawn",
+                "pass" if rendered == planned else "fail",
+                f"{rendered}/{planned} planned panel(s) drawn",
+            )
+        )
+    else:
+        checks.append(_check("panels_drawn", "absent", "no plan"))
+    checks.append(
+        _check(
+            "panels_reviewed",
+            (
+                "pass"
+                if rendered and reviewed == rendered
+                else ("fail" if state.gates.require_review else "warn")
+            ),
+            f"{reviewed}/{rendered} drawn panel(s) reviewed",
+        )
+    )
+    boxes = sum(entry.boxes for entry in state.lettering)
+    valid = sum(entry.valid_spans for entry in state.lettering)
+    if not state.lettering:
+        checks.append(_check("lettering_fidelity", "absent", "letter_pages has not run"))
+    else:
+        status = "pass" if boxes and valid == boxes else "fail"
+        checks.append(
+            _check("lettering_fidelity", status, f"{valid}/{boxes} lettering span(s) faithful")
+        )
+    checks.append(
+        _check(
+            "alias_gate",
+            "pass" if not state.pending_alias_candidates() else "fail",
+            f"{len(state.pending_alias_candidates())} alias pair(s) pending",
+        )
+    )
+    checks.append(
+        _check(
+            "exported",
+            "pass" if state.export_path else "warn",
+            state.export_path or "not exported yet",
+        )
+    )
+    ok = all(check.status != "fail" for check in checks)
+    state.structure = StructureEvidence(ok=ok, checks=checks, checked_at=now_iso())
+    refresh_gates(state)
+    failing = [check.name for check in checks if check.status == "fail"]
+    passing = len([check for check in checks if check.status == "pass"])
+    if failing:
+        return f"structure: not ok ({passing}/{len(checks)} pass); failing: {', '.join(failing)}"
+    return f"structure: ok ({passing}/{len(checks)} pass)"
+
+
+def _check(name: str, status: str, detail: str) -> StructureCheck:
+    return StructureCheck(name=name, status=status, detail=detail)  # type: ignore[arg-type]
+
+
+def _knowledge_genre() -> str:
+    try:
+        from core.config import genre as config_genre
+
+        return config_genre()
+    except Exception:  # noqa: BLE001 — an unknown genre must not block retrieval
+        return "general"
+
+
+def _knowledge_query(state: AgentState) -> str:
+    if state.pages is not None:
+        actions = " ".join(
+            spec.action for page in state.pages.pages for spec in page.panels if spec.action
+        )
+        if actions.strip():
+            return actions
+    return state.read_text()[:2000]
+
+
+def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
+    query = decision.knowledge_query.strip() or _knowledge_query(state)
+    if not query.strip():
+        return "pass knowledge_query, or read a chapter so one can be derived"
+    if not state.knowledge_enabled:
+        return "scene knowledge retrieval is disabled for this run"
+    try:
+        from core.knowledge import default_store, format_scene_notes
+    except ImportError:
+        return "the knowledge package is not installed in this build"
+    kind = decision.knowledge_kind.strip() or None
+    try:
+        hits = default_store().search(query, genre=_knowledge_genre(), kind=kind, limit=3)
+    except Exception as exc:  # noqa: BLE001 — retrieval must not kill the run
+        return f"knowledge search failed: {type(exc).__name__}: {exc}"
+    state.knowledge_refs = [
+        KnowledgeRef(
+            doc_id=hit.doc.id,
+            title=hit.doc.title,
+            kind=hit.doc.kind,
+            score=round(float(hit.score), 4),
+            matched=list(hit.matched),
+            retrieval=hit.retrieval,
+        )
+        for hit in hits
+    ]
+    state.knowledge_notes = format_scene_notes(hits)
+    if not hits:
+        return "no scene knowledge matched the query; nothing will be injected"
+    titles = ", ".join(hit.doc.title for hit in hits)
+    return f"retrieved {len(hits)} document(s): {titles}; plan_pages will receive them"
+
+
+def _export_page_dir(state: AgentState) -> tuple[Path, int, int]:
+    """Compose the bindable page directory; return (dir, pages, art_only_pages)."""
+    assert state.pages is not None
+    page_dir = Path(state.out_dir) / "agent_export"
+    page_dir.mkdir(parents=True, exist_ok=True)
+    for old in page_dir.glob("page_*.png"):
+        old.unlink()
+    written = 0
+    art_only = 0
+    for page in state.pages.pages:
+        entry = state.page_lettering(page.page_id)
+        if entry is not None and entry.lettered_path and Path(entry.lettered_path).is_file():
+            number = written + 1
+            shutil.copyfile(entry.lettered_path, page_dir / f"page_{number:02d}.png")
+            written += 1
+            continue
+        images: list[Image.Image] = []
+        missing = False
+        try:
+            for spec in page.panels:
+                art = state.panel(spec.panel_id)
+                if art is None or not art.path or not Path(art.path).is_file():
+                    missing = True
                     break
                 images.append(Image.open(art.path).convert("RGB"))
             if missing or not images:
@@ -367,20 +850,72 @@ def _export(state: AgentState) -> str:
                 page,
                 images,
                 page_dir / f"page_{number:02d}.png",
-                page_dir / f"lettered_{number:02d}.png",
+                page_dir / f"page_{number:02d}.png",
                 lettering=False,
             )
+            art_only += 1
             written += 1
         finally:
             for image in images:
                 image.close()
+    return page_dir, written, art_only
+
+
+def _export(state: AgentState, decision: Decision) -> str:
+    if state.pages is None:
+        return "plan pages before exporting"
+    reason = refresh_gates(state)
+    if reason:
+        return f"export refused: {reason}"
+    fmt = (decision.export_format or state.export_format or "pdf").strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        return f"unknown export format {fmt!r}; use one of {', '.join(EXPORT_FORMATS)}"
+    page_dir, written, art_only = _export_page_dir(state)
     if written == 0:
         return "no rendered page to export"
-    pdf = str(Path(state.out_dir) / "comic.pdf")
-    ExportEngine().export_pdf(page_dir, pdf)
-    state.export_path = pdf
-    extra = f"; skipped {', '.join(skipped)}" if skipped else ""
-    return f"exported {written} page(s) to {pdf}{extra}"
+    out_dir = Path(state.out_dir)
+    if fmt == "pdf":
+        target = str(out_dir / "comic.pdf")
+        ExportEngine().export_pdf(page_dir, target)
+    elif fmt == "cbz":
+        target = str(out_dir / "comic.cbz")
+        ExportEngine().export_cbz(page_dir, target)
+    else:
+        png_dir = out_dir / "agent_png"
+        if png_dir.is_dir():
+            shutil.rmtree(png_dir)
+        png_dir.mkdir(parents=True, exist_ok=True)
+        for page in sorted(page_dir.glob("page_*.png")):
+            shutil.copyfile(page, png_dir / page.name)
+        target = str(png_dir)
+    state.export_path = target
+    state.export_format = fmt
+    refresh_gates(state)
+    extra = f"; {art_only} page(s) exported art-only (run letter_pages first)" if art_only else ""
+    return f"exported {written} page(s) as {fmt} to {target}{extra}"
+
+
+def _finish(state: AgentState, decision: Decision) -> str:
+    if not state.export_path:
+        return "export the comic before finish"
+    reason = refresh_gates(state)
+    if reason:
+        return f"cannot finish: {reason}"
+    state.status = "completed"
+    state.stop_reason = ""
+    from core.agent.trace import summarize
+
+    state.summary = decision.summary.strip() or summarize(state)
+    return state.summary
+
+
+def _ask_user(state: AgentState, decision: Decision) -> str:
+    question = decision.question.strip()
+    if not question:
+        return "ask_user needs a question"
+    state.pending_question = question
+    state.status = "awaiting_user"
+    return f"paused for the user: {question}"
 
 
 async def execute(state: AgentState, decision: Decision, chat, image) -> str:
@@ -390,6 +925,8 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         return _read_chapter(state, decision.chapter_index)
     if action == "extract_cast":
         return await _extract_cast(state, chat)
+    if action == "build_bible":
+        return await _build_bible(state, chat)
     if action == "plan_pages":
         return await _plan_pages(state, chat)
     if action == "render_panel":
@@ -398,19 +935,18 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         return await _review(state, chat, decision.panel_id)
     if action == "redraw_panel":
         return await _render(state, image, decision.panel_id, decision.note, redraw=True)
+    if action == "resolve_alias":
+        return _resolve_alias(state, decision)
+    if action == "letter_pages":
+        return _letter_pages(state)
+    if action == "check_structure":
+        return _check_structure(state)
+    if action == "retrieve_knowledge":
+        return _retrieve_knowledge(state, decision)
     if action == "ask_user":
-        question = decision.question.strip()
-        if not question:
-            return "ask_user needs a question"
-        state.pending_question = question
-        state.status = "awaiting_user"
-        return f"paused for the user: {question}"
+        return _ask_user(state, decision)
     if action == "export":
-        return _export(state)
+        return _export(state, decision)
     if action == "finish":
-        if not state.export_path:
-            return "export the comic before finish"
-        state.status = "completed"
-        summary = decision.summary.strip() or "comic ready"
-        return summary
+        return _finish(state, decision)
     return f"unknown action {action}"

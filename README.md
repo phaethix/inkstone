@@ -145,6 +145,54 @@ the identical interface.
 
 The long-form sample is the public-domain excerpt `examples/showcase/journey-west-ch1/source.txt`. `inkstone plan` on that file is an estimate. After pages are stored under `comic_out/journey-west-ch1`, `inkstone structure --out comic_out/journey-west-ch1` is the check. Lettering is kept only when the whole string is a contiguous span of the source. The page images and PDF stay in `comic_out/` and are not part of the repository. A local run of that excerpt passes the five checks and has 8 pages.
 
+## Agent director loop
+
+`inkstone agent` is the experimental second control surface: instead of one
+fixed pass through the pipeline, a model chooses one production step per turn
+from the run's own checkpoint. The stages it calls are the same ones
+`generate` uses (extract, Visual Bible reconcile, page plan, deferred
+lettering, export engine); the model chooses the order and when to stop.
+
+```bash
+# One run. Image calls are the expensive unit; 4 is a cheap first look.
+uv run inkstone agent --book examples/scene1.txt --out comic_out/agent \
+  --image-budget 4 --chat-budget 20 --max-turns 16
+
+# The director paused for a human decision. Read it without paying for a turn.
+uv run inkstone agent --out comic_out/agent --status
+uv run inkstone agent --out comic_out/agent --answer "keep 祥子 and 骆驼祥子 separate"
+
+# A wall-clock deadline, or a clean stop from another shell.
+uv run inkstone agent --out comic_out/agent --deadline-minutes 30 --stop-file comic_out/agent/STOP
+```
+
+What the loop owns (not the model): `--image-budget`, `--chat-budget`,
+`--max-turns`, `--deadline-minutes`, the stop file, the human gates, and the
+atomic checkpoint `agent_state.json`. Three gates can refuse `export`: an
+undecided alias pair (`resolve_alias`), a planned panel that was never drawn,
+and — with `--require-review` — a drawn panel nobody reviewed. Every turn is
+appended to `agent_trace.jsonl`, and a stop is also written to `runs.jsonl`
+with `source: "agent"`, so a resumed run has one audit trail.
+
+The director may also call `retrieve_knowledge`; the retrieved documents are
+injected into the next page plan through the harness `{{scene_notes}}` slot.
+The corpus is Markdown under `docs/knowledge/` (or `$INKSTONE_KNOWLEDGE_DIR`),
+searched by keyword: `uv run inkstone knowledge search "ink wash duel"`.
+
+`uv run inkstone eval --run comic_out/agent` reports comic-native metrics over
+that run (panel completion, review coverage, model redraw rate, lettering span
+fidelity, completion under budget, structure evidence). Absent evidence is
+reported as `absent`, never as a pass.
+
+`uv run inkstone mcp` serves the same commands as MCP tools over stdio for a
+host agent; `skills/inkstone-comic/SKILL.md` packages the workflow as an Agent
+Skill. Both are optional surfaces, not a second product.
+
+> **Status:** the director loop, scene knowledge, eval, and MCP surfaces are a
+> local prototype. They are not released, the director's artifacts are not yet
+> in the content-addressed store, and the Web UI has no agent tab. See the
+> [Roadmap](docs/ROADMAP.md#agent-surfaces-2026-12-08-local-working-tree).
+
 ## Harness A/B
 
 A harness is the editable prompt tree under `core/harness/data/` (system prompt,
@@ -236,6 +284,7 @@ per run with `--chat-model` / `--image-model` / `--provider` / `--base-url` on
 | `INKSTONE_HARNESS` | | `1` | One-release fallback. `0` forces the builtin tree, ignores the harness dir, forces `general` genre, and disables craft-lesson injection. The review manifest records `harness_fallback: true`. |
 | `INKSTONE_PAGE_SCRIPT` | | `0` | Write legacy PageScript metadata. Off. Not a quality gate. |
 | `INKSTONE_DATA_DIR` | | `~/.inkstone` | Shared quota, budget, and sample-gate files. |
+| `INKSTONE_KNOWLEDGE_DIR` | | `docs/knowledge` (source checkout) or `<INKSTONE_DATA_DIR>/knowledge` | Markdown corpus read by `inkstone knowledge` and the director's `retrieve_knowledge` tool. Keyword retrieval by default; see [docs/guides/agent-production.md](docs/guides/agent-production.md). |
 | `INKSTONE_RENDER_MODE` | | `panel_compose` | Default: page-plan → per-panel images → local page compose, text overlaid with real fonts. `finished_page` is the whole-page fallback (one image per page). `storyboard` runs the legacy storyboard → panel → layout grid path. |
 | `INKSTONE_PANEL_SIZE` | | `1024x1024` | Single-panel image size in panel-compose mode. |
 | `INKSTONE_PAGE_SIZE` | | `1024x1536` | Finished-page image size. If the provider rejects the size, Inkstone retries once with `1024x1024`. |

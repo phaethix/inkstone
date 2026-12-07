@@ -26,15 +26,19 @@ reference img2img. Optional L3 face overlay is **off** by default.
 ## Architecture layers
 
 ```
-CLI / Web UI
+CLI / Web UI / MCP stdio
     ↓
-run_until_complete   (unattended retries on 429/503; 24h wall-clock pause)
+run_until_complete            (unattended retries on 429/503; 24h wall-clock pause)
     ↓
-creative_comic       (orchestration + state.json resume)
+creative_comic                (orchestration + state.json resume)
     ↓
-screenwriter         (forced function calling)  +  comic/* (identity, lettering, export)
+screenwriter                  (forced function calling)  +  comic/* (identity, lettering, export)
+
+              agent loop      (model picks one stage per turn; agent_state.json)
+                  ↓
+          the same screenwriter / comic/* stages, budgeted and gated
     ↓
-ChatProvider / ImageProvider   (Agnes default; openai_compat optional)
+ChatProvider / ImageProvider  (Agnes default; openai_compat optional)
 ```
 
 | Layer | What belongs here | Key files |
@@ -49,6 +53,10 @@ ChatProvider / ImageProvider   (Agnes default; openai_compat optional)
 | Review evidence | Local `review/` packet: source, effective prompts, plans, structure report, decisions | `core/comic/review_packet.py` |
 | Lessons | Human-approved craft notes, retrieval, and `{{craft_notes}}` injection | `core/lessons.py` |
 | Experiments | External harness loading, candidate-level A/B probes, compose/merge, sequential recursion, human selection; Web A/B + sequence view | `core/experiment.py`, `web/server.py` |
+| Agent director | One model-chosen step per turn over a resumable checkpoint; budget/stop policy, human gates, trace, shared stage calls | `core/agent/` (`loop.py`, `tools.py`, `state.py`, `budget.py`, `gates.py`, `trace.py`, `cli.py`) |
+| Scene knowledge | Authored style/cast/craft documents; keyword retrieval by default, optional explicit embeddings | `core/knowledge/`, `docs/knowledge/` |
+| App-local eval | Comic-native metrics over a run's own artifacts; absent is never pass | `core/eval/` |
+| MCP + Agent Skill | Optional stdio surface over the same commands; prose operator skill | `core/mcp/`, `skills/` |
 | Surfaces | CLI, local web UI, examples, launch scripts | `core/cli.py`, `web/`, `examples/`, `scripts/` |
 | Config | Every env read | `core/config.py`, `.env.example` |
 
@@ -122,6 +130,39 @@ not a quality gate. `inkstone coverage` reports leftover PageScript fields
 share `comic_out/<project_id>/`. Cooperative cancel via `cancel_check`. Content
 policy skips are recorded (`skipped` / `skipped_pages`), not retried blindly.
 
+**Director loop (`inkstone agent`)** — the model chooses one action per turn
+(`read_chapter`, `extract_cast`, `build_bible`, `plan_pages`, `render_panel`,
+`review_panel`, `redraw_panel`, `resolve_alias`, `letter_pages`,
+`check_structure`, `retrieve_knowledge`, `ask_user`, `export`, `finish`). The
+loop owns what the model must not: the image/chat budgets, the wall-clock
+deadline, the operator stop file, the human gates, and the checkpoint
+(`agent_state.json`, schema 2). `agent_trace.jsonl` is the append-only audit
+(one line per turn, plus stop/answer lines) and `runs.jsonl` records the stop
+with `source: "agent"`. The stage tools call the same `screenwriter` / `comic/*`
+functions as the pipeline; the agent is a second control surface, not a second
+generator.
+
+**Gates and budgets** — three gates can refuse `export`: an undecided alias pair
+(`resolve_alias`), an undrawn planned panel, and (with `--require-review`) an
+unreviewed drawn panel. Budgets are independent: `--image-budget` refuses the
+next draw, `--chat-budget` pauses before the next forced call, `--max-turns`
+pauses between turns, `--deadline-minutes` pauses on wall clock. Every stop has
+a `stop_reason`, and a paused run resumes by re-running the same `--out`.
+
+**Scene knowledge vs craft lessons** — two different corpora, on purpose.
+`core/lessons.py` holds one human-approved lesson distilled from a gate/alias
+decision and retrieves it by cue keywords into `{{craft_notes}}`.
+`core/knowledge/` holds authored reference documents (style guide, cast bible,
+craft notes) and retrieves them by keyword into `{{scene_notes}}` through the
+director's `retrieve_knowledge` tool. Neither is a vector index by default;
+`KnowledgeStore.search(embed=...)` is an explicit optional seam.
+
+**App-local eval** — `inkstone eval --run DIR` reads a run's own artifacts and
+reports comic-native metrics (panel completion, review coverage, model redraw
+rate, lettering span fidelity, completion under budget, structure evidence,
+trace completeness). A metric with nothing to read is `absent`. No public
+benchmark lives in this repo.
+
 ## Guided tour
 
 Read in this order the first time you touch the repo.
@@ -146,6 +187,10 @@ Read in this order the first time you touch the repo.
 7. **Surfaces** — `core/cli.py` → `core/cli_generate.py` →
    `run_until_complete`; `web/server.py` routes (`/api/generate`, review, stop,
    regen).
+8. **Agent surfaces** — `core/agent/loop.py` (turn loop, budgets, stops) and
+   `core/agent/tools.py` (the production actions). Then `core/knowledge/`,
+   `core/eval/`, `core/mcp/`, and `skills/inkstone-comic/SKILL.md`. The operator
+   walkthrough is [`guides/agent-production.md`](guides/agent-production.md).
 
 ## File map
 
@@ -226,12 +271,30 @@ comic_out/<project_id>/
 
 | File | Role |
 |---|---|
-| `core/cli.py` | Unified `uv run inkstone` entry: `generate`, `web`, `plan`, `gate`, `identity`, `prune`, `gc`, `stages`, `migrate`, `verify`, `rebuild`, `structure`, `read`, `prompt`, `experiment`, `lesson`, `harness`; `coverage` is the PageScript prototype |
+| `core/cli.py` | Unified `uv run inkstone` entry: `generate`, `web`, `plan`, `gate`, `identity`, `prune`, `gc`, `stages`, `migrate`, `verify`, `rebuild`, `structure`, `read`, `prompt`, `experiment`, `lesson`, `harness`, `agent`, `knowledge`, `eval`, `mcp`; `coverage` is the PageScript prototype |
 | `core/dotenv.py` | Loads repo-root `.env` for every subcommand |
 | `core/cli_generate.py` | tqdm + credential checks; packaged entry (not `examples/`) |
 | `web/server.py` | Local UI backend (launched via `uv run inkstone web`); jobs in memory; artifacts on disk. `/files/<id>/reader.html` writes the reader when pages are stored |
 | `web/index.html` | Tailwind SPA; GitHub Pages demo mode if `/api/health` is absent |
 | `examples/generate_comic.py` | Thin wrapper around `cli_generate` |
+
+### Agent surfaces
+
+| File | Role |
+|---|---|
+| `core/agent/loop.py` | Turn loop, stop/budget enforcement, checkpoint, `status_text` |
+| `core/agent/tools.py` | The fourteen director actions; each mutates `AgentState` and returns an observation |
+| `core/agent/state.py` | `agent_state.json` schema 2: budgets, bible rows, panels, lettering, gates, knowledge refs, structure evidence |
+| `core/agent/budget.py` | Image/chat accounting, `CountingChat`, stop decisions, stop-file resolution |
+| `core/agent/gates.py` | Alias candidates, review/coverage/export gates |
+| `core/agent/trace.py` | `agent_trace.jsonl` writer/reader and the deterministic episode summary |
+| `core/agent/cli.py` | `inkstone agent` flags, `--status`, resume/answer handling |
+| `core/knowledge/` | Corpus loader, keyword retrieval, optional embeddings seam, `inkstone knowledge` |
+| `core/eval/` | Metrics, report, `inkstone eval` |
+| `core/mcp/` | stdio JSON-RPC server, tool table, `inkstone mcp` |
+| `skills/inkstone-comic/SKILL.md` | Agent Skill packaging the comic workflow as operator instructions |
+| `examples/harness_candidates/` | Validated A/B candidate harnesses (currently `beat_coverage`) |
+| `docs/knowledge/` | The shipped scene-knowledge corpus (Markdown + front matter) |
 
 ## Complexity hotspots
 
@@ -252,6 +315,11 @@ and identity logic.
 5. **`core/comic/identity.py`** — alias merge marks stale keys; metaphor-name
    (虎妞) must stay human. Tests: `tests/test_identity.py`,
    `tests/test_identity_metaphor.py`.
+6. **`core/agent/state.py`** — the checkpoint is a frozen contract shared by the
+   loop, the tools, and `core/eval`. Adding a field is safe; renaming or dropping
+   one breaks `inkstone eval` and a resumed run silently. Tests:
+   `tests/test_agent_loop.py`, `tests/test_agent_production.py`,
+   `tests/test_eval.py`.
 
 ## Development workflow
 
@@ -278,6 +346,13 @@ M1–M4 have shipped (providers, comic pipeline, long-form resume, OSS release).
 Narrative-fidelity phases A–D (stage lock, layout diversity, voice/timeline,
 key beats) are in tree. Source-fidelity evidence (`EvidenceQuote`) and
 non-overwritable `face_lock` are on the consistency/fidelity line of work.
+
+The agent surfaces (`core/agent/`, `core/knowledge/`, `core/eval/`, `core/mcp/`,
+`skills/`, the `{{scene_notes}}` slot and the `beat_coverage` candidate) are a
+**local working tree, not released**: they are not committed and the new
+`eval` workflow has not run on CI. The director's artifacts are outside the
+content-addressed store and it writes no review packet; that convergence is the
+next P1 item in [`ROADMAP.md`](ROADMAP.md).
 
 **Next approved product work** (see roadmap):
 

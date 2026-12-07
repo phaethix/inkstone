@@ -1,14 +1,34 @@
-"""Director loop. The model picks one tool per turn; the loop does not order the stages."""
+"""Director loop. The model picks one tool per turn; the loop does not order the stages.
+
+What the loop owns (not the model): the budget caps, the operator stop file,
+the wall-clock deadline, the human gates, and the checkpoint. What the model
+owns: the order of production. That split is the point of this surface — the
+same checkpoint can be resumed by a human, a later run, or a different model
+without losing the decisions already made.
+"""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from core.agent.state import AgentState, ChapterRef
+from core.agent.budget import (
+    ChatBudgetExceeded,
+    CountingChat,
+    StopDecision,
+    record_stop,
+    resolve_stop_file,
+    stop_before_turn,
+    touch_started,
+)
+from core.agent.gates import refresh_gates
+from core.agent.state import AgentState, ChapterRef, now_iso
 from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, DIRECTOR_PROMPT, Decision, execute
+from core.agent.trace import append_answer, append_stop, append_turn, summarize
+from core.comic.runs import append_run
 from core.comic.segmentation import source_units
 
 Observer = Callable[[str, str], None]
@@ -21,6 +41,13 @@ def fresh_state(
     out_dir: str,
     image_budget: int,
     max_turns: int,
+    chat_budget: int = 0,
+    deadline_minutes: int = 0,
+    stop_file: str = "",
+    knowledge_enabled: bool = True,
+    require_review: bool = False,
+    min_review_coverage: float = 1.0,
+    max_redraws: int = 2,
 ) -> AgentState:
     """A run that has not read any chapter yet."""
     units = source_units(source_text)
@@ -30,14 +57,23 @@ def fresh_state(
     ]
     if not chapters and source_text.strip():
         chapters = [ChapterRef(index=0, heading="", chars=len(source_text))]
-    return AgentState(
+    state = AgentState(
         source_path=source_path,
         source_text=source_text,
         out_dir=out_dir,
         image_budget=image_budget,
         max_turns=max_turns,
+        chat_budget=chat_budget,
+        deadline_minutes=deadline_minutes,
+        stop_file=stop_file,
+        knowledge_enabled=knowledge_enabled,
+        max_redraws=max_redraws,
         chapters=chapters,
+        started_at=now_iso(),
     )
+    state.gates.require_review = require_review
+    state.gates.min_review_coverage = min(1.0, max(0.0, min_review_coverage))
+    return state
 
 
 async def run_comic_agent(
@@ -48,53 +84,84 @@ async def run_comic_agent(
     state_path: Path | None = None,
     answer: str | None = None,
     on_event: Observer | None = None,
+    stop_file: str | None = None,
 ) -> AgentState:
-    """Continue ``state`` until the director finishes, asks the user, or hits the turn limit.
+    """Continue ``state`` until the director finishes or a stop rule fires.
 
     ``answer`` is the user's reply to a previous ``ask_user``. It is recorded
     and the loop continues. The director sees that reply in the next state view.
     """
+    touch_started(state)
+    stop_path = resolve_stop_file(state, stop_file)
+    counted = CountingChat(chat, state)
+
     if answer is not None:
         if state.status != "awaiting_user":
             state.error = "an answer only resumes a run that is waiting for the user"
             state.status = "error"
+            state.stop_reason = "error"
             _persist(state, state_path)
             return state
         state.observations.append(f"user: {answer.strip()}")
+        append_answer(state, answer)
         state.pending_question = ""
         state.status = "running"
+        state.stop_reason = ""
+        _persist(state, state_path)
 
-    while state.status == "running" and state.turns < state.max_turns:
+    while state.status == "running":
+        stop = stop_before_turn(state, stop_file=stop_path)
+        if stop is not None:
+            _finish_stop(state, stop, state_path)
+            break
+        started = time.monotonic()
         try:
-            decision = await _decide(chat, state)
+            decision = await _decide(counted, state)
+        except ChatBudgetExceeded as exc:
+            _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
+            break
         except Exception as exc:  # noqa: BLE001 — surface provider failures on the state
-            state.status = "error"
-            state.error = f"{type(exc).__name__}: {exc}"
-            state.observations.append(f"error: {state.error}")
+            _finish_error(state, exc, state_path)
             break
         try:
-            observation = await execute(state, decision, chat, image)
-        except Exception as exc:  # noqa: BLE001 — a tool bug should not drop the checkpoint
+            observation = await execute(state, decision, counted, image)
+        except ChatBudgetExceeded as exc:
+            _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
+            break
+        except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
             observation = f"error: {type(exc).__name__}: {exc}"
-        line = f"{decision.action}: {observation}"
-        state.observations.append(line)
+        state.observations.append(f"{decision.action}: {observation}")
         state.turns += 1
+        refresh_gates(state)
+        append_turn(
+            state,
+            action=decision.action,
+            observation=observation,
+            duration_ms=int((time.monotonic() - started) * 1000),
+        )
         if on_event is not None:
             on_event(decision.action, observation)
         _persist(state, state_path)
         if state.status != "running":
             break
 
-    if state.status == "running" and state.turns >= state.max_turns:
-        state.status = "paused"
-        state.observations.append("paused: turn limit reached")
-        _persist(state, state_path)
+    if state.status == "running":
+        # Only reachable when the loop body never ran: keep the old contract.
+        stop = stop_before_turn(state, stop_file=stop_path)
+        _finish_stop(
+            state,
+            stop or StopDecision("turn_limit", f"turn limit reached ({state.max_turns})"),
+            state_path,
+        )
     return state
 
 
 async def _decide(chat, state: AgentState) -> Decision:
     messages = [
-        {"role": "system", "content": DIRECTOR_PROMPT},
+        {
+            "role": "system",
+            "content": DIRECTOR_PROMPT.format(max_redraws=state.max_redraws),
+        },
         {"role": "user", "content": state.prompt_view()},
     ]
     raw = await chat.chat_function_call(messages, [DECIDE_TOOL], DECIDE_CHOICE)
@@ -104,6 +171,68 @@ async def _decide(chat, state: AgentState) -> Decision:
         raise RuntimeError(f"invalid decide payload: {exc}") from exc
 
 
+def _finish_stop(state: AgentState, stop: StopDecision, state_path: Path | None) -> None:
+    record_stop(state, stop)
+    state.summary = summarize(state)
+    append_stop(state, reason=stop.reason, detail=stop.detail)
+    _audit_stop(state, reason=stop.reason, detail=stop.detail)
+    _persist(state, state_path)
+
+
+def _finish_error(state: AgentState, exc: Exception, state_path: Path | None) -> None:
+    state.status = "error"
+    state.stop_reason = "error"
+    state.error = f"{type(exc).__name__}: {exc}"
+    state.observations.append(f"error: {state.error}")
+    state.summary = summarize(state)
+    append_stop(state, reason="error", detail=state.error)
+    _audit_stop(state, reason="error", detail=state.error)
+    _persist(state, state_path)
+
+
+def _audit_stop(state: AgentState, *, reason: str, detail: str) -> None:
+    """Record the stop in ``runs.jsonl`` too, so the project audit sees it."""
+    try:
+        append_run(
+            Path(state.out_dir),
+            {
+                "kind": "stop",
+                "source": "agent",
+                "reason": reason,
+                "detail": detail[:400],
+                "turn": state.turns,
+                "image_calls": state.image_calls,
+                "chat_calls": state.chat_calls,
+                "ts": now_iso(),
+            },
+        )
+    except OSError:
+        # The checkpoint already carries the stop; an audit-write failure must
+        # not turn a clean stop into an error.
+        pass
+
+
 def _persist(state: AgentState, path: Path | None) -> None:
     if path is not None:
         state.save(path)
+
+
+def status_text(state: AgentState) -> str:
+    """One-screen status for ``inkstone agent --status`` (no model call)."""
+    planned, rendered = len(state.planned_panel_ids()), len(state.rendered_panel_ids())
+    lines = [
+        f"status: {state.status}",
+        f"spent: {state.spent_summary()}",
+        f"chapters: {sum(1 for chapter in state.chapters if chapter.read)}/{len(state.chapters)}",
+        f"cast: {len(state.characters)}  bible: {len(state.bible)}",
+        f"panels: {rendered}/{planned} drawn, {len(state.reviewed_panel_ids())} reviewed",
+        f"lettered pages: {len(state.lettering)}",
+        f"gates: export_blocked={state.gates.export_blocked}"
+        + (f" ({state.gates.blocked_reason})" if state.gates.blocked_reason else ""),
+        f"pending question: {state.pending_question or '-'}",
+        f"stop reason: {state.stop_reason or '-'}",
+        f"export: {state.export_path or '-'}",
+    ]
+    if state.summary:
+        lines.append(f"summary: {state.summary}")
+    return "\n".join(lines)

@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Agent practice surfaces over the comic product.** `inkstone agent` now runs
+  pipeline-shared production stages — Visual Bible reconcile (`build_bible`),
+  deferred lettering (`letter_pages`), an alias review gate (`resolve_alias`), a
+  structural self-check (`check_structure`), and scene-knowledge retrieval
+  (`retrieve_knowledge`) — on top of the previous read/plan/draw/review/redraw/
+  export loop. The loop owns the budget and stop policy (`--chat-budget`,
+  `--deadline-minutes`, `--stop-file`, existing `--image-budget` / `--max-turns`),
+  the review/completeness/alias export gates (`--require-review`,
+  `--min-review-coverage`), an atomic `agent_state.json` schema 2, an append-only
+  `agent_trace.jsonl`, a `runs.jsonl` stop record, and `inkstone agent --status`.
+- **`core/knowledge/` + `docs/knowledge/` + `inkstone knowledge`.** Authored
+  comic-scene documents (style, cast bible, craft) retrieved by keyword and
+  injected into the page plan through the new harness `{{scene_notes}}` slot.
+  Embeddings are an explicit optional seam, not a default, and the corpus is
+  separate from the human-approved craft lessons.
+- **`core/eval/` + `inkstone eval`.** Comic-native metrics over a run's own
+  artifacts: panel completion, review coverage, model redraw rate, lettering
+  span fidelity, completion under budget, structure evidence, trace
+  completeness; plus project-run metrics from `state.json` / `runs.jsonl` /
+  review packets. Absent evidence is reported absent, never pass. A new offline
+  `.github/workflows/eval.yml` evaluates the committed fixture run.
+- **`inkstone mcp` and `skills/inkstone-comic`.** An optional stdlib-only MCP
+  stdio server exposes five existing commands as tools, and an Agent Skill
+  package teaches a host agent the real comic workflow. Both are surfaces over
+  the current tools, not a second product.
+- **Harness `{{scene_notes}}` slot and an A/B candidate.** The page-plan stage
+  gains a scene-knowledge slot next to `{{craft_notes}}`;
+  `examples/harness_candidates/beat_coverage` is a validated candidate that adds
+  a beat self-check pass for `inkstone experiment`.
+
+### Upgrade notes — page-plan scene slot
+- **The page-plan stage gained a `{{scene_notes}}` slot**, so the harness digest
+  changes and the first run after upgrading re-plans each chat stage once. The
+  slot renders empty unless `retrieve_knowledge` filled it, so a run without
+  scene knowledge produces the same plan it did before this change. Projects
+  that rely on the old cache can run `inkstone migrate --check` to see the
+  billable re-plan before spending it.
+
 ### Security
 - The Web UI no longer treats a matching `Host` and `Origin` as proof of
   same-origin. A loopback bind accepts only loopback names, and `/files/`

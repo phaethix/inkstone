@@ -230,6 +230,7 @@ def test_rendered_page_plan_includes_the_structural_block():
             "elements_json": "{}",
             "beats_blob": "",
             "craft_notes": "",
+            "scene_notes": "",
             "budget_sentence": "",
             "diversity": "",
             "voice": "",
@@ -252,3 +253,45 @@ def test_wuxia_hard_constraints_are_appended_not_left_in_the_essay():
     assert "never replaces the action" in block
     assert "Do not swap a weapon's shape" in block
     assert spec.cjk_characters(block) == []
+
+
+def test_page_plan_has_a_scene_knowledge_slot_separate_from_craft_notes():
+    """Scene knowledge and human-approved craft lessons are different evidence."""
+    body = spec.builtin_harness().component_text("stage.page_plan")
+    assert "{{scene_notes}}" in body
+    assert "scene" in body.lower()
+    assert spec.stage_slots("page_plan").count("scene_notes") == 1
+
+
+def test_scene_notes_render_into_the_page_plan_request_only_when_present():
+    from core.schemas import StoryElements
+    from core.screenwriter import build_page_plan_request
+
+    plain = build_page_plan_request("第一回", StoryElements(), model="m")
+    noted = build_page_plan_request(
+        "第一回",
+        StoryElements(),
+        scene_notes="Scene knowledge (comic craft reference):\n- keep ink washes flat",
+        model="m",
+    )
+    assert "keep ink washes flat" not in plain.messages[-1]["content"]
+    assert "keep ink washes flat" in noted.messages[-1]["content"]
+    assert plain.digest() != noted.digest()
+
+
+def test_the_beat_self_check_candidate_is_a_valid_harness_that_differs():
+    from pathlib import Path
+
+    root = Path("examples/harness_candidates/beat_coverage")
+    candidate = spec.harness_from_dir(root)
+    assert candidate.validate() == []
+    assert candidate.digest() != spec.builtin_harness().digest()
+    body = candidate.component_text("stage.page_plan")
+    assert "Before you answer" in body
+    # The candidate is a page-plan experiment, not a fork of the whole harness.
+    for stage in spec.STAGES:
+        assert (
+            candidate.component_text(f"stage.{stage}")
+            == spec.builtin_harness().component_text(f"stage.{stage}")
+            or stage == "page_plan"
+        )

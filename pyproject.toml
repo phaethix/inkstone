@@ -37,7 +37,19 @@ Repository = "https://github.com/phaethix/inkstone"
 "Bug Tracker" = "https://github.com/phaethix/inkstone/issues"
 
 [tool.setuptools]
-packages = ["core", "core.agent", "core.api", "core.comic", "core.harness", "core.pipelines", "utils", "web"]
+packages = [
+    "core",
+    "core.agent",
+    "core.api",
+    "core.comic",
+    "core.eval",
+    "core.harness",
+    "core.knowledge",
+    "core.mcp",
+    "core.pipelines",
+    "utils",
+    "web",
+]
 
 [tool.ruff]
 line-length = 100

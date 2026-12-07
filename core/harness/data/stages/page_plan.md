@@ -3,7 +3,7 @@
 Known elements:
 {{elements_json}}
 
-{{beats_blob}}{{craft_notes}}Plan finished readable pages, not a flat collage. {{budget_sentence}}{{diversity}}{{voice}}{{lang_reminder}}{{note}}{{domain}}
+{{beats_blob}}{{craft_notes}}{{scene_notes}}Plan finished readable pages, not a flat collage. {{budget_sentence}}{{diversity}}{{voice}}{{lang_reminder}}{{note}}{{domain}}
 
 ## What a page is
 

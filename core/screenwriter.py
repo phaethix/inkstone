@@ -309,6 +309,7 @@ def build_page_plan_request(
     tier: str | None = None,
     genre: str | None = None,
     craft_notes: str = "",
+    scene_notes: str = "",
     harness: Harness | None = None,
     model: str = "",
     lettering: bool = True,
@@ -351,6 +352,7 @@ def build_page_plan_request(
         )
     note = f"\n\n{extra_user_note}" if extra_user_note else ""
     craft_block = f"{craft_notes.strip()}\n\n" if craft_notes.strip() else ""
+    scene_block = f"{scene_notes.strip()}\n\n" if scene_notes.strip() else ""
     values = {
         "source_chunk": sanitize_text(text),
         "elements_json": elements.model_dump_json(),
@@ -368,6 +370,7 @@ def build_page_plan_request(
         "note": note,
         "domain": domain,
         "craft_notes": craft_block,
+        "scene_notes": scene_block,
     }
     user = (
         harness.render_stage("page_plan", values)
