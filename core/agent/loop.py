@@ -93,9 +93,9 @@ async def run_comic_agent(
     and the loop continues. The director sees that reply in the next state view.
     """
     touch_started(state)
+    stop_path = resolve_stop_file(state, stop_file)
     artifacts = AgentArtifacts(state)
     artifacts.start()
-    stop_path = resolve_stop_file(state, stop_file)
     counted = CountingChat(chat, state)
 
     if answer is not None:
