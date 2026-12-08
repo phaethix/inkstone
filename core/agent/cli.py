@@ -167,6 +167,8 @@ def run_agent_command(args) -> int:
         return 0
     if state.export_path:
         print(f"wrote {state.export_path} ({state.export_format})")
+    if state.review_path:
+        print(f"review: {state.review_path}")
     if state.stop_reason:
         print(f"stopped: {state.stop_reason}")
     print(f"status: {state.status}")

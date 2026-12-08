@@ -238,6 +238,7 @@ def status_text(state: AgentState) -> str:
         f"pending question: {state.pending_question or '-'}",
         f"stop reason: {state.stop_reason or '-'}",
         f"export: {state.export_path or '-'}",
+        f"review: {state.review_path or '-'}",
     ]
     if state.summary:
         lines.append(f"summary: {state.summary}")
