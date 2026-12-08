@@ -120,5 +120,15 @@ map, pause/resume table, a 60-second recruiter script, and the evidence table.
 | Generic agent framework / multi-agent / observability | Out of scope, intentionally not started. |
 
 The report itself is a post-release documentation commit; the release tag points
-at `2414122` and does not move. CI for the report commit is expected to be docs-
-only but should still be green on `main`.
+at `2414122` and does not move.
+
+Final docs tip: `bd4b86e6ad670d95f81dd889c9fcc97689a4bec8`.
+
+| Workflow | Run | Result |
+|---|---|---|
+| CI | https://github.com/phaethix/inkstone/actions/runs/48027310600 | success |
+| Eval | https://github.com/phaethix/inkstone/actions/runs/48027310412 | success |
+| Pages | https://github.com/phaethix/inkstone/actions/runs/48027310732 | success |
+
+This report commit is documentation-only; if a later doc-only commit moves the
+tip, the release SHA above is still the tagged, verified subject.
