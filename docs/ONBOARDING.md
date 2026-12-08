@@ -139,7 +139,7 @@ policy skips are recorded (`skipped` / `skipped_pages`), not retried blindly.
 `check_structure`, `retrieve_knowledge`, `ask_user`, `export`, `finish`). The
 loop owns what the model must not: the image/chat budgets, the wall-clock
 deadline, the operator stop file, the human gates, and the checkpoint
-(`agent_state.json`, schema 2). `agent_trace.jsonl` is the append-only audit
+(`agent_state.json`, schema 3). `agent_trace.jsonl` is the append-only audit
 (one line per turn, plus stop/answer lines) and `runs.jsonl` records the stop
 with `source: "agent"`. The stage tools call the same `screenwriter` / `comic/*`
 functions as the pipeline; the agent is a second control surface, not a second

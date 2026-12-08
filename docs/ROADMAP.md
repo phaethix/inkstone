@@ -1139,7 +1139,7 @@ ledger enters no `action_key` or fingerprint (guarded by a test).
     draws cannot be reused by `generate`, and a review packet cannot explain
     it. The convergence work is the price of calling the agent a production
     surface rather than a probe.
-  - `agent_state.json` is schema 2. Older checkpoints load because unknown keys
+  - `agent_state.json` is schema 3. Older checkpoints load because unknown keys
     are ignored, but there is no migration step and no schema gate; a field
     rename would be silent. Add a `schema_version` check before the next field
     rename.
