@@ -181,6 +181,14 @@ def panel_page_chunk_complete(
     for page_index, plan in enumerate(pageset.pages):
         page_key = page_state_key(chunk_index, page_index)
         if page_key in state.skipped_pages:
+            # A skipped page is terminal only when the checkpoint records why:
+            # a page or panel tombstone. A bare skip with no reason is a
+            # half-cleared retry, not a finished page (issue #97).
+            has_reason = page_key in state.tombstones or any(
+                key.startswith(f"{page_key}-g") for key in state.skipped
+            )
+            if not has_reason:
+                return False
             continue
         if page_key in state.stale_pages:
             return False

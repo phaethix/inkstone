@@ -186,3 +186,22 @@ def test_changed_panel_art_recomposes_the_page(tmp_path):
 
     Image.new("RGB", (8, 8), (1, 2, 3)).save(paths[0])
     assert not panel_page_chunk_complete(state, pageset, tmp_path, 0, lettering=False)
+
+
+def test_a_skipped_page_without_a_reason_is_not_complete(tmp_path):
+    """Issue #97: a half-cleared retry left `skipped_pages` with no tombstone;
+    the chunk shortcut then called a file-less page finished."""
+    from core.schemas import Tombstone
+
+    plan = ComicPagePlan(page_id="p1", panels=[PagePanelSpec(panel_id="1")])
+    pageset = ComicPagePlanSet(pages=[plan])
+    state = ProjectState(project_id="p")
+    state.page_cache["0"] = pageset
+    state.skipped_pages = ["c0000-p0000"]
+
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0) is False
+
+    state.tombstones["c0000-p0000"] = Tombstone(
+        outcome="rejected", reason="content_policy", stage="render.page"
+    )
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0) is True
