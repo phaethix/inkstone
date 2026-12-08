@@ -76,6 +76,11 @@ def add_parser(sub) -> argparse.ArgumentParser:
     )
     p_search.add_argument("--limit", type=int, default=3, help="Keep at most N hits")
     p_search.add_argument(
+        "--embeddings",
+        action="store_true",
+        help="Use the configured optional embedding backend instead of keyword retrieval",
+    )
+    p_search.add_argument(
         "--include-draft", action="store_true", help="Also search unreviewed drafts"
     )
     p_search.add_argument(
@@ -137,6 +142,11 @@ def add_parser(sub) -> argparse.ArgumentParser:
 
     p_audit = k_sub.add_parser("audit", help="Show the append-only lifecycle log")
     _add_output_flags(p_audit)
+
+    p_backend = k_sub.add_parser(
+        "backend", help="Show whether optional embedding retrieval is configured"
+    )
+    _add_output_flags(p_backend)
     return parser
 
 
@@ -159,6 +169,8 @@ def run(args: argparse.Namespace) -> int:
             return _run_lifecycle(store, args, "expire")
         if command == "audit":
             return _run_audit(store, args)
+        if command == "backend":
+            return _run_backend(store, args)
     except (KnowledgeError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -217,6 +229,22 @@ def _run_list(store: KnowledgeStore, args: argparse.Namespace) -> int:
 
 def _run_search(store: KnowledgeStore, args: argparse.Namespace) -> int:
     query = " ".join(args.query)
+    embedder = None
+    if getattr(args, "embeddings", False):
+        from core.knowledge.embeddings import EmbeddingError, embedder_from_env
+
+        try:
+            embedder = embedder_from_env()
+        except EmbeddingError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if embedder is None:
+            print(
+                "embeddings are off; set INKSTONE_KNOWLEDGE_EMBEDDINGS=1, "
+                "INKSTONE_EMBEDDINGS_BASE_URL and INKSTONE_EMBEDDINGS_MODEL",
+                file=sys.stderr,
+            )
+            return 2
     hits = store.search(
         query,
         kind=args.kind,
@@ -224,6 +252,7 @@ def _run_search(store: KnowledgeStore, args: argparse.Namespace) -> int:
         limit=args.limit,
         include_draft=args.include_draft,
         include_expired=args.include_expired,
+        embed=embedder,
     )
     if args.format == "json":
         _print_json({"root": str(store.root), "hits": [_hit_json(hit) for hit in hits]})
@@ -242,6 +271,26 @@ def _run_index(store: KnowledgeStore, args: argparse.Namespace) -> int:
         _print_json({"root": str(store.root), "index": str(path), "count": count})
         return 0
     print(f"indexed {count} documents -> {path}")
+    return 0
+
+
+def _run_backend(store: KnowledgeStore, args: argparse.Namespace) -> int:
+    from core.knowledge.embeddings import backend_status
+
+    status = backend_status()
+    if args.format == "json":
+        _print_json({"root": str(store.root), "embedding_backend": status})
+        return 0
+    if not status.get("enabled"):
+        print("embedding backend: off (keyword retrieval is the default)")
+        return 0
+    if not status.get("configured"):
+        print(f"embedding backend: enabled but not configured: {status.get('error')}")
+        return 0
+    print(
+        "embedding backend: configured "
+        f"(model {status.get('model')}, base {status.get('base_url')})"
+    )
     return 0
 
 

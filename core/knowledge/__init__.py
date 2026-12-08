@@ -14,6 +14,18 @@ The director loop calls ``search_scene_notes`` for the scene it is about to
 draw, then ``format_scene_notes`` to render the hits as one bounded prompt block.
 """
 
+from core.knowledge.embeddings import (
+    ENV_API_KEY,
+    ENV_BASE_URL,
+    ENV_EMBEDDINGS,
+    ENV_MODEL,
+    EmbeddingError,
+    EmbeddingSettings,
+    OpenAICompatibleEmbedder,
+    backend_status,
+    embedder_from_env,
+    settings_from_env,
+)
 from core.knowledge.store import (
     DEFAULT_GENRE,
     DEFAULT_KIND,
@@ -35,6 +47,13 @@ __all__ = [
     "DEFAULT_GENRE",
     "DEFAULT_KIND",
     "DEFAULT_ROOT",
+    "ENV_API_KEY",
+    "ENV_BASE_URL",
+    "ENV_EMBEDDINGS",
+    "ENV_MODEL",
+    "EmbeddingError",
+    "EmbeddingSettings",
+    "OpenAICompatibleEmbedder",
     "ENV_KNOWLEDGE_DIR",
     "KINDS",
     "MAX_EXCERPT_CHARS",
@@ -43,7 +62,10 @@ __all__ = [
     "KnowledgeError",
     "KnowledgeHit",
     "KnowledgeStore",
+    "backend_status",
     "default_store",
+    "embedder_from_env",
     "format_scene_notes",
     "search_scene_notes",
+    "settings_from_env",
 ]

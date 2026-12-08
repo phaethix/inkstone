@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 from core.agent.loop import fresh_state, run_comic_agent, status_text
-from core.agent.state import AgentState
+from core.agent.state import SCHEMA_VERSION, AgentState
 from core.api import get_chat_provider, get_image_provider
 from core.cli_generate import _default_scene, _missing_credentials_message, _providers_configured
 
@@ -46,6 +46,14 @@ def _apply_cli_policy(state: AgentState, args) -> None:
         state.image_budget = args.image_budget
     if args.max_turns is not None:
         state.max_turns = args.max_turns
+    if getattr(args, "team", False):
+        state.team_enabled = True
+    if getattr(args, "no_team", False):
+        state.team_enabled = False
+    if getattr(args, "max_delegations", None) is not None:
+        state.max_delegations = args.max_delegations
+    if getattr(args, "max_worker_turns", None) is not None:
+        state.max_worker_turns = args.max_worker_turns
     state.max_redraws = args.max_redraws
 
 
@@ -63,6 +71,12 @@ def _validate(args) -> str:
         return "min review coverage must be between 0 and 1"
     if args.max_redraws < 0:
         return "max redraws must be >= 0"
+    if args.max_delegations is not None and args.max_delegations < 1:
+        return "max delegations must be >= 1"
+    if args.max_worker_turns is not None and args.max_worker_turns < 1:
+        return "max worker turns must be >= 1"
+    if getattr(args, "team", False) and getattr(args, "no_team", False):
+        return "pass either --team or --no-team, not both"
     if args.fresh and args.answer:
         return "pass either --fresh or --answer, not both"
     if args.fresh and args.status:
@@ -92,7 +106,7 @@ def run_agent_command(args) -> int:
 
     if path.is_file() and not args.fresh:
         state = AgentState.load(path)
-        state.schema_version = 2
+        state.schema_version = SCHEMA_VERSION
         _apply_cli_policy(state, args)
     else:
         source = args.book
@@ -121,6 +135,9 @@ def run_agent_command(args) -> int:
                 args.min_review_coverage if args.min_review_coverage is not None else 1.0
             ),
             max_redraws=args.max_redraws,
+            team_enabled=args.team,
+            max_delegations=(args.max_delegations if args.max_delegations is not None else 6),
+            max_worker_turns=(args.max_worker_turns if args.max_worker_turns is not None else 4),
         )
         state.save(path)
 

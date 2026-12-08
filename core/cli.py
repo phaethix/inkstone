@@ -120,6 +120,7 @@ Common agent flags:
   --max-turns N          cap on director decisions
   --deadline-minutes N   wall-clock cap; a resume keeps the original start
   --require-review       refuse export until every drawn panel was reviewed
+  --team                 opt in to fixed specialist workers (default: single director)
   --stop-file PATH       pause cleanly at the next turn boundary when PATH exists
   --answer TEXT          resume a run that is waiting for a human decision
 
@@ -768,6 +769,28 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=2,
         help="Maximum redraws per panel (default 2)",
+    )
+    p_agent.add_argument(
+        "--team",
+        action="store_true",
+        help="Opt in to bounded specialist workers (screenwriter, painter, letterer, reviewer)",
+    )
+    p_agent.add_argument(
+        "--no-team",
+        action="store_true",
+        help="Disable multi-agent delegation stored by an earlier run",
+    )
+    p_agent.add_argument(
+        "--max-delegations",
+        type=int,
+        default=None,
+        help="Maximum specialist delegations in the run (default 6; resume keeps the stored cap)",
+    )
+    p_agent.add_argument(
+        "--max-worker-turns",
+        type=int,
+        default=None,
+        help="Maximum worker turns per delegation (default 4)",
     )
     p_agent.add_argument(
         "--no-knowledge",

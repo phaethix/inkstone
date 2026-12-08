@@ -43,6 +43,7 @@ from core.agent.state import (
     AliasDecision,
     BibleCharacter,
     KnowledgeRef,
+    KnowledgeRound,
     PageLettering,
     PanelArt,
     StructureCheck,
@@ -87,6 +88,7 @@ ActionName = Literal[
     "ask_user",
     "export",
     "finish",
+    "delegate",
 ]
 
 logger = logging.getLogger(__name__)
@@ -113,6 +115,12 @@ class Decision(BaseModel):
     knowledge_query: str = ""
     knowledge_kind: str = ""
     export_format: str = ""
+    # Multi-agent fields. ``worker_role``/``task`` are the supervisor's
+    # delegation request; ``done`` is set by a worker to end its bounded run.
+    # The supervisor never sets ``done``.
+    worker_role: str = ""
+    task: str = ""
+    done: bool = False
 
 
 class PanelReview(BaseModel):
@@ -163,6 +171,12 @@ Actions:
 - retrieve_knowledge: retrieve comic craft/style/cast reference documents into the
   run. Pass knowledge_query (what you are about to draw). Retrieved notes are
   injected into the next plan_pages call.
+- delegate: opt-in multi-agent mode only. Hand one bounded task to a specialist
+  worker and receive its observations. Set worker_role and task. Available roles:
+{worker_roles}
+  The worker uses the same production state and tools; the supervisor keeps the
+  budgets, human gates, checkpoint and export. Do not delegate export, finish,
+  ask_user, alias decisions, or another delegation.
 - ask_user: pause and ask one question when a name, an alias, or a style choice is
   ambiguous, or when a gate needs a human decision.
 - export: compose and bind the pages as pdf, cbz, or png. Gate-blocked export is
@@ -177,6 +191,7 @@ Rules:
 - Do not claim quality you did not check. review_panel is the evidence for one panel,
   check_structure is the evidence for the run, and letter_pages reports source fidelity.
 - If a budget or a gate stops you, say so with ask_user or finish. Never invent completion.
+- Never set done=true. Only a delegated worker ends its own bounded run.
 """
 
 
@@ -826,6 +841,17 @@ def _knowledge_query(state: AgentState) -> str:
     return state.read_text()[:2000]
 
 
+def _knowledge_round_digest(hits) -> str:
+    digest = hashlib.sha256()
+    for hit in hits:
+        digest.update(f"{hit.doc.id}:{_digest_text(hit.doc)}".encode())
+    return "sha256:" + digest.hexdigest() if hits else ""
+
+
+def _digest_text(doc) -> str:
+    return "sha256:" + hashlib.sha256(getattr(doc, "text", "").encode("utf-8")).hexdigest()
+
+
 def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
     query = decision.knowledge_query.strip() or _knowledge_query(state)
     if not query.strip():
@@ -834,31 +860,70 @@ def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
         return "scene knowledge retrieval is disabled for this run"
     try:
         from core.knowledge import default_store, format_scene_notes
+        from core.knowledge.embeddings import EmbeddingError, embedder_from_env
     except ImportError:
         return "the knowledge package is not installed in this build"
     kind = decision.knowledge_kind.strip() or None
+    embedder = None
+    embedding_error = ""
     try:
-        hits = default_store().search(query, genre=_knowledge_genre(), kind=kind, limit=3)
+        embedder = embedder_from_env()
+    except EmbeddingError as exc:
+        embedding_error = str(exc)
+    try:
+        hits = default_store().search(
+            query,
+            genre=_knowledge_genre(),
+            kind=kind,
+            limit=3,
+            embed=embedder,
+        )
     except Exception as exc:  # noqa: BLE001 — retrieval must not kill the run
         return f"knowledge search failed: {type(exc).__name__}: {exc}"
-    state.knowledge_refs = [
-        KnowledgeRef(
-            doc_id=hit.doc.id,
-            title=hit.doc.title,
-            kind=hit.doc.kind,
-            score=round(float(hit.score), 4),
-            matched=list(hit.matched),
-            retrieval=hit.retrieval,
-            digest="sha256:"
-            + hashlib.sha256(getattr(hit.doc, "text", "").encode("utf-8")).hexdigest(),
+    retrieval = hits[0].retrieval if hits else ("embedding" if embedder else "keyword")
+    if embedding_error:
+        retrieval = "keyword_fallback"
+    if hits:
+        merged = {ref.doc_id: ref for ref in state.knowledge_refs}
+        for hit in hits:
+            merged[hit.doc.id] = KnowledgeRef(
+                doc_id=hit.doc.id,
+                title=hit.doc.title,
+                kind=hit.doc.kind,
+                score=round(float(hit.score), 4),
+                matched=list(hit.matched),
+                retrieval=retrieval if not embedding_error else hit.retrieval,
+                digest=_digest_text(hit.doc),
+            )
+        state.knowledge_refs = list(merged.values())
+        state.knowledge_notes = format_scene_notes(hits)
+        state.knowledge_mode = "embedding" if embedder else "keyword"
+    state.knowledge_rounds.append(
+        KnowledgeRound(
+            round=len(state.knowledge_rounds) + 1,
+            query=query,
+            kind=kind or "",
+            retrieval=retrieval,
+            doc_ids=[hit.doc.id for hit in hits],
+            digest=_knowledge_round_digest(hits),
+            error=embedding_error,
+            at=now_iso(),
         )
-        for hit in hits
-    ]
-    state.knowledge_notes = format_scene_notes(hits)
+    )
+    state.knowledge_rounds = state.knowledge_rounds[-12:]
+    prefix = (
+        f"embedding retrieval failed ({embedding_error}); keyword fallback. "
+        if embedding_error
+        else ""
+    )
     if not hits:
-        return "no scene knowledge matched the query; nothing will be injected"
+        return prefix + "no scene knowledge matched the query; nothing will be injected"
     titles = ", ".join(hit.doc.title for hit in hits)
-    return f"retrieved {len(hits)} document(s): {titles}; plan_pages will receive them"
+    mode = "embedding" if embedder and not embedding_error else "keyword"
+    return (
+        f"{prefix}retrieved {len(hits)} document(s) via {mode}: {titles}; "
+        "plan_pages will receive them"
+    )
 
 
 def _export_page_dir(state: AgentState) -> tuple[Path, int, int]:
@@ -986,6 +1051,21 @@ def _ask_user(state: AgentState, decision: Decision) -> str:
     return f"paused for the user: {question}"
 
 
+def export_checkpoint(state: AgentState, fmt: str = "pdf") -> str:
+    """Export an existing checkpoint without a model call; gates still apply."""
+    return _export(state, Decision(action="export", export_format=fmt))
+
+
+def letter_checkpoint(state: AgentState) -> str:
+    """Letter an existing checkpoint without a model call."""
+    return _letter_pages(state)
+
+
+def structure_checkpoint(state: AgentState) -> str:
+    """Run the structural self-check over an existing checkpoint."""
+    return _check_structure(state)
+
+
 async def execute(state: AgentState, decision: Decision, chat, image) -> str:
     """Run ``decision`` against ``state``. Refusals stay in the observation."""
     action = decision.action
@@ -1017,4 +1097,6 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         return _export(state, decision)
     if action == "finish":
         return _finish(state, decision)
+    if action == "delegate":
+        return "delegate is handled by the supervisor loop, not a tool"
     return f"unknown action {action}"

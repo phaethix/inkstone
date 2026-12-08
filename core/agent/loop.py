@@ -26,7 +26,9 @@ from core.agent.budget import (
     touch_started,
 )
 from core.agent.gates import refresh_gates
+from core.agent.roles import ROLE_NAMES, role_catalog_text, role_spec
 from core.agent.state import AgentState, ChapterRef, now_iso
+from core.agent.team import run_worker
 from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, DIRECTOR_PROMPT, Decision, execute
 from core.agent.trace import append_answer, append_stop, append_turn, summarize
 from core.comic.runs import append_run
@@ -49,6 +51,9 @@ def fresh_state(
     require_review: bool = False,
     min_review_coverage: float = 1.0,
     max_redraws: int = 2,
+    team_enabled: bool = False,
+    max_delegations: int = 6,
+    max_worker_turns: int = 4,
 ) -> AgentState:
     """A run that has not read any chapter yet."""
     units = source_units(source_text)
@@ -69,6 +74,9 @@ def fresh_state(
         stop_file=stop_file,
         knowledge_enabled=knowledge_enabled,
         max_redraws=max_redraws,
+        team_enabled=team_enabled,
+        max_delegations=max_delegations,
+        max_worker_turns=max_worker_turns,
         chapters=chapters,
         started_at=now_iso(),
     )
@@ -127,13 +135,17 @@ async def run_comic_agent(
         except Exception as exc:  # noqa: BLE001 — surface provider failures on the state
             _finish_error(state, exc, state_path)
             break
-        try:
-            observation = await execute(state, decision, counted, image)
-        except ChatBudgetExceeded as exc:
-            _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
-            break
-        except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
-            observation = f"error: {type(exc).__name__}: {exc}"
+        worker_stop: StopDecision | None = None
+        if decision.action == "delegate":
+            observation, worker_stop = await _delegate(state, decision, counted, image, stop_path)
+        else:
+            try:
+                observation = await execute(state, decision, counted, image)
+            except ChatBudgetExceeded as exc:
+                _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
+                break
+            except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
+                observation = f"error: {type(exc).__name__}: {exc}"
         state.observations.append(f"{decision.action}: {observation}")
         state.turns += 1
         refresh_gates(state)
@@ -147,6 +159,9 @@ async def run_comic_agent(
         if on_event is not None:
             on_event(decision.action, observation)
         _persist(state, state_path)
+        if worker_stop is not None:
+            _finish_stop(state, worker_stop, state_path)
+            break
         if state.status != "running":
             break
 
@@ -162,11 +177,56 @@ async def run_comic_agent(
     return state
 
 
+async def _delegate(
+    state: AgentState,
+    decision: Decision,
+    chat,
+    image,
+    stop_file: Path | None,
+) -> tuple[str, StopDecision | None]:
+    """Validate and run one specialist delegation; return (observation, stop).
+
+    The supervisor owns the delegation cap. A worker's own turn limit is not a
+    run-level stop; a worker that hits the operator stop file, deadline or chat
+    budget returns the stop so the supervisor writes the single stop record.
+    """
+    if not state.team_enabled:
+        return "multi-agent mode is off; restart with --team to delegate", None
+    if state.delegations >= state.max_delegations:
+        return (
+            f"delegation limit reached ({state.delegations}/{state.max_delegations}); "
+            "continue with your own tools",
+            None,
+        )
+    role = decision.worker_role.strip().lower()
+    spec = role_spec(role)
+    if spec is None:
+        return (
+            f"unknown worker role {decision.worker_role!r}; choose from {', '.join(ROLE_NAMES)}",
+            None,
+        )
+    if decision.done:
+        return "the supervisor cannot set done=true; delegate a bounded task instead", None
+    state.delegations += 1
+    outcome = await run_worker(
+        state,
+        role=spec.name,
+        task=decision.task or decision.note,
+        chat=chat,
+        image=image,
+        stop_file=stop_file,
+    )
+    return outcome.summary, outcome.stop
+
+
 async def _decide(chat, state: AgentState) -> Decision:
     messages = [
         {
             "role": "system",
-            "content": DIRECTOR_PROMPT.format(max_redraws=state.max_redraws),
+            "content": DIRECTOR_PROMPT.format(
+                max_redraws=state.max_redraws,
+                worker_roles=role_catalog_text(),
+            ),
         },
         {"role": "user", "content": state.prompt_view()},
     ]
@@ -239,6 +299,9 @@ def status_text(state: AgentState) -> str:
         f"stop reason: {state.stop_reason or '-'}",
         f"export: {state.export_path or '-'}",
         f"review: {state.review_path or '-'}",
+        f"team: {'on' if state.team_enabled else 'off'}"
+        f" ({state.delegations}/{state.max_delegations} delegation(s), "
+        f"{len(state.handoffs)} handoff(s))",
     ]
     if state.summary:
         lines.append(f"summary: {state.summary}")

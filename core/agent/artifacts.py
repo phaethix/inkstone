@@ -148,6 +148,13 @@ class AgentArtifacts:
                         "max_turns": self.state.max_turns,
                         "gates": self.state.gates.model_dump(),
                         "knowledge": self.knowledge_manifest(),
+                        "team": {
+                            "enabled": self.state.team_enabled,
+                            "delegations": self.state.delegations,
+                            "max_delegations": self.state.max_delegations,
+                            "max_worker_turns": self.state.max_worker_turns,
+                            "handoffs": [h.model_dump() for h in self.state.handoffs],
+                        },
                         "cas": self.cas_manifest(),
                     },
                     "export_path": self.state.export_path,
@@ -302,9 +309,11 @@ class AgentArtifacts:
             digest.update(f"{ref.doc_id}:{ref.digest}".encode())
         return {
             "enabled": self.state.knowledge_enabled,
+            "mode": self.state.knowledge_mode,
             "doc_ids": [ref.doc_id for ref in refs],
             "digest": "sha256:" + digest.hexdigest() if refs else "",
             "retrieval": sorted({ref.retrieval for ref in refs}),
+            "rounds": [entry.model_dump() for entry in self.state.knowledge_rounds[-6:]],
         }
 
     def cas_manifest(self) -> dict:

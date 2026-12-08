@@ -87,6 +87,28 @@ def stop_before_turn(
     return None
 
 
+def stop_before_worker_turn(
+    state: AgentState,
+    *,
+    stop_file: Path | None = None,
+    now: datetime | None = None,
+) -> StopDecision | None:
+    """Worker turns do not consume the director's turn cap, but share every cap.
+
+    The operator stop file, deadline, chat budget and image budget are still
+    authoritative while a specialist works. A worker stop is returned to the
+    supervisor, which writes the single stop record.
+    """
+    if operator_stop_requested(stop_file):
+        return _stop("operator_stop", f"stop file present: {stop_file}")
+    if state.deadline_reached(now):
+        return _stop("deadline", f"deadline reached at {state.deadline_at()}")
+    remaining = state.remaining_chats()
+    if remaining == 0:
+        return _stop("chat_budget", f"chat budget spent ({state.chat_budget} calls)")
+    return None
+
+
 def stop_before_action(
     state: AgentState,
     action: str,

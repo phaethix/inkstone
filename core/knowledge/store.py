@@ -895,7 +895,12 @@ def search_scene_notes(
     limit: int = 3,
     max_chars: int = 1500,
     store: KnowledgeStore | None = None,
+    embed: Embed | None = None,
 ) -> list[KnowledgeHit]:
-    """Retrieve scene knowledge for one scene from the default (or given) store."""
+    """Retrieve scene knowledge for one scene from the default (or given) store.
+
+    ``embed`` is the explicit optional vector path. Omitting it keeps keyword
+    retrieval and never touches a provider.
+    """
     target = store if store is not None else default_store()
-    return target.search(query, genre=genre, limit=limit, max_chars=max_chars)
+    return target.search(query, genre=genre, limit=limit, max_chars=max_chars, embed=embed)

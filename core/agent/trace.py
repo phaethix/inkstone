@@ -97,6 +97,98 @@ def append_turn(
     )
 
 
+def worker_turn_record(
+    state: AgentState,
+    *,
+    handoff_id: str,
+    role: str,
+    worker_turn: int,
+    action: str,
+    observation: str,
+    arguments: dict | None = None,
+    duration_ms: int = 0,
+) -> dict:
+    """One worker turn. Supervisor turns stay ``kind: turn``."""
+    record = {
+        "kind": "worker_turn",
+        "turn": state.turns,
+        "worker_turn": worker_turn,
+        "handoff_id": handoff_id,
+        "role": role,
+        "ts": now_iso(),
+        "action": action,
+        "observation": observation[:MAX_OBSERVATION_CHARS],
+        "status": state.status,
+        "image_calls": state.image_calls,
+        "chat_calls": state.chat_calls,
+        "duration_ms": int(duration_ms),
+    }
+    if arguments:
+        record["arguments"] = arguments
+    return record
+
+
+def append_worker_turn(
+    state: AgentState,
+    *,
+    handoff_id: str,
+    role: str,
+    worker_turn: int,
+    action: str,
+    observation: str,
+    arguments: dict | None = None,
+    duration_ms: int = 0,
+) -> Path:
+    return _append(
+        state.out_dir,
+        worker_turn_record(
+            state,
+            handoff_id=handoff_id,
+            role=role,
+            worker_turn=worker_turn,
+            action=action,
+            observation=observation,
+            arguments=arguments,
+            duration_ms=duration_ms,
+        ),
+    )
+
+
+def append_handoff(
+    state: AgentState,
+    *,
+    handoff_id: str,
+    role: str,
+    task: str,
+    status: str,
+    reason: str = "",
+    turns: int = 0,
+    actions: list[str] | None = None,
+    artifacts: list[str] | None = None,
+    page_ids: list[str] | None = None,
+) -> Path:
+    """Record one supervisor-to-worker handoff in the append-only episode log."""
+    return _append(
+        state.out_dir,
+        {
+            "kind": "handoff",
+            "turn": state.turns,
+            "handoff_id": handoff_id,
+            "ts": now_iso(),
+            "role": role,
+            "task": task[:MAX_OBSERVATION_CHARS],
+            "status": status,
+            "reason": reason[:MAX_OBSERVATION_CHARS],
+            "turns": turns,
+            "actions": list(actions or []),
+            "artifacts": list(artifacts or []),
+            "page_ids": list(page_ids or []),
+            "image_calls": state.image_calls,
+            "chat_calls": state.chat_calls,
+        },
+    )
+
+
 def append_stop(state: AgentState, *, reason: str, detail: str) -> Path:
     return _append(state.out_dir, stop_record(state, reason=reason, detail=detail))
 
@@ -152,6 +244,8 @@ def summarize(state: AgentState) -> str:
         f"{lettered} page(s) lettered",
         f"{valid}/{boxes} lettering span(s) source-faithful",
     ]
+    if state.team_enabled:
+        parts.append(f"{len(state.handoffs)} handoff(s)")
     if state.export_path:
         parts.append(f"exported {state.export_format or 'file'}")
     if state.stop_reason:

@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.comic.atomic import atomic_write_text
 from core.schemas import CharacterAsset, ComicPagePlanSet, Setting
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # The model view is a prompt, so it is bounded even when a long source adds
 # pages and cast faster than the budget would suggest.
 MAX_PROMPT_PAGES = 30
@@ -174,6 +174,46 @@ class StructureEvidence(BaseModel):
     checked_at: str = ""
 
 
+class KnowledgeRound(BaseModel):
+    """One retrieve call in the episode, so retrieve-again is inspectable."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    round: int
+    query: str = ""
+    kind: str = ""
+    retrieval: str = "keyword"
+    doc_ids: list[str] = Field(default_factory=list)
+    digest: str = ""
+    error: str = ""
+    at: str = ""
+
+
+class Handoff(BaseModel):
+    """One supervisor -> specialist worker delegation, written for inspection.
+
+    The handoff is not a message bus: it is a record of the role, the task,
+    the worker's bounded turns, and the artifacts it touched. The supervisor
+    still owns the checkpoint, budgets, gates and final export.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    handoff_id: str
+    role: str
+    task: str = ""
+    status: Literal["completed", "stopped", "error"] = "completed"
+    reason: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    turns: int = 0
+    actions: list[str] = Field(default_factory=list)
+    observations: list[str] = Field(default_factory=list)
+    artifacts: list[str] = Field(default_factory=list)
+    page_ids: list[str] = Field(default_factory=list)
+    stop_reason: str = ""
+
+
 class GateState(BaseModel):
     """Human-gate status. Gates block the product action, not the model's turn."""
 
@@ -227,6 +267,15 @@ class AgentState(BaseModel):
     knowledge_refs: list[KnowledgeRef] = Field(default_factory=list)
     knowledge_enabled: bool = True
     knowledge_notes: str = ""
+    knowledge_rounds: list[KnowledgeRound] = Field(default_factory=list)
+    knowledge_mode: str = "keyword"
+    # Opt-in vertical multi-agent mode. One supervisor still owns the
+    # checkpoint, budgets, gates and export; workers are role-bounded.
+    team_enabled: bool = False
+    handoffs: list[Handoff] = Field(default_factory=list)
+    delegations: int = 0
+    max_delegations: int = 6
+    max_worker_turns: int = 4
     gates: GateState = Field(default_factory=GateState)
     observations: list[str] = Field(default_factory=list)
     summary: str = ""
@@ -433,8 +482,23 @@ class AgentState(BaseModel):
             "settings": [setting.name for setting in self.settings],
             "style_guide": self.style_guide,
             "scene_knowledge": [
-                {"doc_id": ref.doc_id, "title": ref.title, "kind": ref.kind}
+                {
+                    "doc_id": ref.doc_id,
+                    "title": ref.title,
+                    "kind": ref.kind,
+                    "retrieval": ref.retrieval,
+                }
                 for ref in self.knowledge_refs
+            ],
+            "knowledge_mode": self.knowledge_mode,
+            "knowledge_rounds": [
+                {
+                    "round": entry.round,
+                    "query": entry.query[:120],
+                    "retrieval": entry.retrieval,
+                    "doc_ids": entry.doc_ids,
+                }
+                for entry in self.knowledge_rounds[-4:]
             ],
             "pages": pages,
             "structure": (
@@ -453,6 +517,16 @@ class AgentState(BaseModel):
             "export_format": self.export_format,
             "stop_reason": self.stop_reason,
             "summary": self.summary,
+            "team": {
+                "enabled": self.team_enabled,
+                "delegations": self.delegations,
+                "max_delegations": self.max_delegations,
+                "max_worker_turns": self.max_worker_turns,
+                "handoffs": [
+                    {"role": h.role, "status": h.status, "task": h.task[:160]}
+                    for h in self.handoffs[-6:]
+                ],
+            },
             "recent_observations": self.observations[-8:],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
