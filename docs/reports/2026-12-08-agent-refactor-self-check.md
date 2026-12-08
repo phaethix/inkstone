@@ -31,8 +31,13 @@ draft/approve/expire lifecycle, audit rows, and a provenance digest.
 | `101eba6` | CLI positioning + reproducible demo script/walkthrough |
 | `d61630f` | Phase 4: README/ROADMAP/ONBOARDING/agent guide repositioning |
 | `a83c56b` | Surface the review packet path in status/run output |
+| `c8b32ad` | Self-check report; design note marked implemented |
+| `73a124d` | Clear the page tombstone once the page is drawn again |
+| `3cb55c7` | `export_gate_clear` recomputes completeness and review gates |
+| `93d3f03` | Record the resolved stop file in the review manifest |
+| `c40face` | Roadmap separates open-source readiness from a tagged release |
 
-`git diff --stat ff4164f^..HEAD`: 73 files, +3,988 / −626.
+The code/docs diff spans 74 files before the final documentation commits.
 
 ## 3. Verification (run locally, in this workspace)
 
@@ -87,7 +92,7 @@ should be closed when these commits are pushed/merged, referencing `ff4164f`.
 |---|---|---|
 | Web Agent tab | **Open** (ROADMAP milestone F) | The CLI demo + recorded fixture is the permitted alternative; the browser surface does not exist yet. |
 | Multi-chapter planning | **Open** (milestone G) | `plan_pages` replaces the previous plan; a long book needs chapter-scoped replanning without panel loss. |
-| Tagged release / GitHub Release | **Open** (milestone H) | `pyproject.toml` says 0.1.0 but no tag exists; the README now says unreleased instead of showing a fake badge. |
+| Tagged release / GitHub Release | **Open** (milestone H) | `pyproject.toml` says 0.1.0 but no tag exists; the README says unreleased instead of showing a fake badge, and ROADMAP M4 is now “open-source readiness”, not a release. |
 | Density estimate, PageScript/coverage, chapter-complete adaptation | Existing prototypes | Unchanged by this refactor; still labelled prototype in ROADMAP/ONBOARDING. |
 | Embeddings | Seam only | `KnowledgeStore.search(embed=...)` is tested with a fake; no provider route is wired, and the docs say so. |
 | L3 face overlay, multi-agent roles, generic agent runtime | Out of scope | Optional/off or deliberately excluded; the tool set stays a fixed comic-stage allowlist. |
