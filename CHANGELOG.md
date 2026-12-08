@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The Agent is the product spine.** `inkstone agent` is documented and
+  positioned as the primary control surface; `inkstone generate` is the batch
+  shortcut over the same stages. A director run now writes the same evidence as
+  the batch path: every drawn panel, composed page and export is a content-
+  addressed object with an `index/` manifest, and `review/` carries the
+  manifest, exact prompts, plans, structure evidence, decisions, budgets,
+  gates, model snapshot, and knowledge provenance digest. `tests/test_agent_artifacts.py`
+  holds the parity contract.
+- **Eval as a release gate.** New metrics `export_gate_clear`,
+  `artifact_cas_coverage`, `review_packet`, and `knowledge_provenance`.
+  `inkstone eval --strict` runs in CI on a committed fixture, and
+  `tests/fixtures/agent_gate_blocked` asserts that a run exporting under an
+  unresolved human gate fails.
+- **Memory lifecycle.** Knowledge documents carry `draft` / `approved` /
+  `expired`, `reviewed_by`, `reviewed_at`, `expires_at`, and `supersedes`;
+  `inkstone knowledge approve|expire|audit` writes an append-only
+  `audit.jsonl`, and retrieval sees approved, unexpired documents by default.
+  Lessons gain `approved_by`, `expires_at`, a retire reason, and `lesson audit`.
+- **Reproducible demo.** `examples/agent_demo.sh` and `docs/guides/agent-demo.md`
+  show the live and offline paths; `docs/guides/agent-production.md` is the
+  architecture, tool, budget, gate, and eval guide.
+- **Panel-compose reliability (#96–#103).** Evidence quotes no longer reach
+  portrait prompts; retry/rebuild release page skips; a completed panel chunk
+  is recomposed when the plan, panel bytes, font, size, layout or prompt
+  changed (`LETTERING_VERSION` bumped); a rejected panel size falls back to
+  `1024x1024` once without a second charge; progress counts the page plan's
+  panels; the web grid sorts by page; `--fresh` refuses a symlinked `--out`.
 - **Agent practice surfaces over the comic product.** `inkstone agent` now runs
   pipeline-shared production stages — Visual Bible reconcile (`build_bible`),
   deferred lettering (`letter_pages`), an alias review gate (`resolve_alias`), a
@@ -16,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   export loop. The loop owns the budget and stop policy (`--chat-budget`,
   `--deadline-minutes`, `--stop-file`, existing `--image-budget` / `--max-turns`),
   the review/completeness/alias export gates (`--require-review`,
-  `--min-review-coverage`), an atomic `agent_state.json` schema 2, an append-only
+  `--min-review-coverage`), an atomic `agent_state.json` schema 3, an append-only
   `agent_trace.jsonl`, a `runs.jsonl` stop record, and `inkstone agent --status`.
 - **`core/knowledge/` + `docs/knowledge/` + `inkstone knowledge`.** Authored
   comic-scene documents (style, cast bible, craft) retrieved by keyword and
@@ -45,6 +72,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scene knowledge produces the same plan it did before this change. Projects
   that rely on the old cache can run `inkstone migrate --check` to see the
   billable re-plan before spending it.
+
+### Changed
+- **README/ROADMAP/ONBOARDING reposition the project around the Agent.** The
+  `v0.1.0` release badge is removed: there is no Git tag or GitHub Release yet,
+  and the status badge says unreleased until there is one. `v0.1.0` remains the
+  `pyproject.toml` package version.
 
 ### Security
 - The Web UI no longer treats a matching `Host` and `Origin` as proof of

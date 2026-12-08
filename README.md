@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/readme/hero.svg" width="100%" alt="Inkstone — novel to series comic generator" />
+  <img src="assets/readme/hero.svg" width="100%" alt="Inkstone — a comic-production Agent" />
 </p>
 
 <p align="center">
@@ -12,9 +12,14 @@
 
 > *"Grind your novel into comics."*
 
-**Inkstone** reads a local `txt` novel and, through the free **Agnes** multimodal API, produces comic pages with cross-panel character consistency — exported as **PDF / CBZ / PNG**. No GPU, no paid plan: just one free API key.
+**Inkstone is a comic-production Agent.** Give it a local `txt` novel and a free
+**Agnes** API key; a model-directed, budgeted, gated, recoverable director
+reads the book, locks a Visual Bible, plans pages, draws panels, reviews and
+redraws them, letters the pages, and exports **PDF / CBZ / PNG** — with the
+comic pipeline as its tools. No GPU, no paid plan.
 
----
+The **same stages** are available as a one-shot batch run: `inkstone generate`.
+The Agent is the primary surface; the batch command is the shortcut.
 
 <p align="center">
   <img src="assets/readme/section-gallery.svg" width="100%" alt="Gallery — see what Inkstone makes" />
@@ -26,39 +31,61 @@
   <img src="assets/samples/P07.png" width="32%" alt="Generated comic panel 7" />
 </p>
 
-These panels were generated from the bundled sample (`examples/scene1.txt`) with the default L1+L2 pipeline — no L3, straight from the model. Consistency here is "medium" by design: the honest ceiling of a free, no-GPU model. More samples, including the full webtoon strip, are at:
-
-<p align="center">
-  <b><a href="https://phaethix.github.io/inkstone/">phaethix.github.io/inkstone</a></b>
-</p>
+These panels were generated from `examples/scene1.txt` with the default L1+L2
+path — no L3, straight from the model. Consistency here is "medium" by design:
+the honest ceiling of a free, no-GPU model. More samples are at
+[phaethix.github.io/inkstone](https://phaethix.github.io/inkstone/).
 
 <p align="center">
   <img src="assets/readme/section-features.svg" width="100%" alt="What Inkstone does" />
 </p>
 
-- **Free & local-first** — one `AGNES_API_KEY`, no GPU, no paid plan.
-- **Agnes-native multimodal** — `agnes-3.0-flash` for scripting, `agnes-image-2.5-flash` for t2i and i2i consistency.
-- **Pluggable `ImageProvider`** — Agnes by default; `PROVIDER=openai_compat` for Agnes-protocol-compatible `/images/generations` gateways (i2i uses `extra_body.image`).
-- **Character consistency engine** — L1 prompt hard-description + L2 reference img2img, the robust path under no-GPU. An optional L3 PIL/OpenCV face overlay is **off by default** (opt-in via `INKSTONE_L3=1`).
-- **Reliability layer** — token-bucket rate limiting, exponential-backoff retries, and error collection against 429/503.
-- **Resumable long-form runs** — chapter-split generation with a persisted `state.json` checkpoint.
+- **Agent-directed production** — `inkstone agent` runs a model that chooses one
+  production step per turn over a fixed comic tool set. The model chooses the
+  *order*; the loop owns budgets, gates, stops, and the checkpoint.
+- **Budgeted** — independent image, chat, turn, and wall-clock caps. A spent
+  image budget is a hard stop; a spent chat budget pauses before the next call.
+- **Recoverable** — `agent_state.json`, append-only `agent_trace.jsonl`, and
+  `runs.jsonl` are one resume story. A stopped run continues from the next turn
+  with the same decisions, budgets, and gates.
+- **Gated by humans** — an undecided alias, an undrawn planned panel, or
+  `--require-review` can refuse export. `--answer`, the stop file, and the
+  deadline are real controls, not prompt suggestions.
+- **Auditable** — every drawn panel and the export are content-addressed
+  (`cas/` + `index/`); `review/` holds the manifest, exact prompts, plans,
+  structure evidence, and decision log. The same storage semantics as
+  `generate`.
+- **Evaluated** — `inkstone eval --strict` reports comic-native metrics and
+  treats missing evidence as `absent`, never as a pass. CI runs it on a
+  committed fixture, including a gate regression.
+- **Zero-cost image path** — one free `AGNES_API_KEY`; `agnes-3.0-flash` for
+  scripting and `agnes-image-2.5-flash` for panels and img2img consistency.
+- **Pluggable providers** — `PROVIDER=openai_compat` for Agnes-protocol
+  compatible gateways; the zero-cost default stays Agnes.
 
 <p align="center">
   <img src="assets/readme/section-why.svg" width="100%" alt="Why Inkstone" />
 </p>
 
-Every novel-to-comic tool we surveyed in 2026 runs on a **paid** model — Gemini, OpenAI, Doubao, Wenxin, or Claude. Inkstone is built differently: it is **Agnes-native and zero-cost**, the one combination no other open-source generator occupies.
+Most novel-to-comic tools are a fixed pipeline: one pass, one order, and no
+honest answer when a panel or a page fails halfway through a 40-chapter book.
+Inkstone is built as an **Agent around a comic pipeline**:
 
-| | Agnes-native | Zero-cost (no GPU / no paid key) |
-|---|:---:|:---:|
-| Other open-source comic generators | — | — (all paid APIs) |
-| **Inkstone** | ✓ | ✓ |
+| The model decides | The loop decides |
+|---|---|
+| which stage runs next | the budget caps and the deadline |
+| which panel to redraw | when a gate refuses export |
+| when it has enough evidence to stop | what is written to the checkpoint and trace |
+| how to react to a failed draw or a review | whether a resume is legal |
 
-Inkstone is an **independent implementation, not a fork** — inspired by [`lcy362/agnes-video-generator`](https://github.com/lcy362/agnes-video-generator) (MIT) but carrying none of its source tree. Attribution is recorded in [NOTICE](NOTICE).
+That split is the point. A comic is a long, failure-prone artifact; the useful
+agent is the one that can be interrupted, inspected, resumed, and evaluated —
+not the one that writes the most elaborate plan.
 
-> **An honest trade-off.** Free, cloud-only Agnes with no GPU caps how far character consistency can reach. The strongest approaches (IP-Adapter / InsightFace) need a local GPU running SDXL/Flux — incompatible with Inkstone's zero-cost premise. So Inkstone trades *perfect* consistency for *zero-cost + no-GPU + out-of-the-box*, using L1+L2. L3 is opt-in and off by default. Stated plainly, not hidden.
-
-**Panel-compose mode (default)** plans comic pages, generates each panel as its own image, and composes pages locally with the `LayoutEngine`. Ordinary runs publish clean art without caption/dialogue/sfx overlays; lettered pages are an explicit opt-in via `--export-lettered`, `INKSTONE_LETTERING=1`, or the Web "Lettered pages" checkbox. Set `INKSTONE_RENDER_MODE=finished_page` for the whole-page fallback (one image per page); set `INKSTONE_RENDER_MODE=storyboard` for the legacy per-panel grid path. Unlettered art is cached under `pages/blank/` so an explicit lettered run can reuse it without another image API call.
+**This is a vertical Agent, not a framework.** The tool set is the comic
+production stage set (`read_chapter` … `export`); there is no dynamic tool
+creation, no multi-agent runtime, and no plugin marketplace. The pipeline is the
+runtime; the Agent is the product.
 
 <p align="center">
   <img src="assets/readme/section-how.svg" width="100%" alt="How it works" />
@@ -68,245 +95,234 @@ Inkstone is an **independent implementation, not a fork** — inspired by [`lcy3
   <img src="assets/readme/pipeline.svg" width="100%" alt="Pipeline: Split → Extract → Board → Paint → Export" />
 </p>
 
-A `txt` novel is split into segments → characters & scenes are extracted with `agnes-3.0-flash` → **panel-compose mode (default)** plans one comic page layout per chunk, paints each panel as its own image, and composes the page locally → Inkstone overlays text with real fonts → pages are bound to PDF, zipped as CBZ, or stacked into a webtoon PNG. Set `INKSTONE_RENDER_MODE=finished_page` for the whole-page fallback (one image per page). The legacy path (`INKSTONE_RENDER_MODE=storyboard`) runs storyboard prompts → per-panel generation → `LayoutEngine` grid layout → export.
+```
+                         inkstone agent
+                               │
+                    decide(action, args)  ← one tool per turn
+                               │
+   read ─ extract ─ bible ─ plan ─ render ─ review ─ redraw
+                               │
+                 letter ─ check_structure ─ export ─ finish
+                               │
+        cas/ + index/   review/   agent_state.json   runs.jsonl
+```
 
-The core challenge — **cross-panel character consistency without a GPU** — is handled by a layered strategy:
-
-| Layer | Strategy | Default |
-|-------|----------|:-------:|
-| **L1** | Appearance-derived prompt hard-description | ✅ on |
-| **L2** | Reference img2img from the character portrait | ✅ on |
-| **L3** | PIL/OpenCV face overlay | ❌ off (opt-in) |
-
-Backed by a reliability layer (rate limiting, retries, and `state.json` resumption). Alias variants are flagged for **human merge/dismiss** (never silent); merges mark affected panels stale for selective redraw.
+The tools call the same implementations as `generate`: `core/screenwriter.py`
+for extract / bible / page plan, `core/comic/*` for layout, lettering and
+export. The Agent does not have a parallel toy path.
 
 <p align="center">
   <img src="assets/readme/section-quickstart.svg" width="100%" alt="Quick Start" />
 </p>
 
-> **Prerequisites:** Python 3.10+, [uv](https://docs.astral.sh/uv/), and a free [Agnes](https://agnes-ai.com) API key (Free Access tier).
+> **Prereqs:** Python 3.10+, [uv](https://docs.astral.sh/uv/), and a free
+> [Agnes](https://agnes-ai.com) API key.
 
 ```bash
-# 1. Install uv (https://docs.astral.sh/uv/getting-started/installation/)
+# 1. Install uv
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# 2. Install Inkstone (runtime + dev/test tooling; creates .venv automatically)
+# 2. Install Inkstone (runtime + dev/test tooling)
 uv sync --extra dev
 
-# 3. Provide your API key
+# 3. Provide the free key
 cp .env.example .env
-#    then open .env and set AGNES_API_KEY=sk-xxx
+#    then set AGNES_API_KEY=sk-xxx
 ```
 
-Generate your first panel:
-
-```console
-$ uv run python examples/first_panel.py   # single-panel probe, run from the repo root
-saved -> panel.png
-```
-
-Verify the install — the test suite runs fully offline:
-
-```console
-$ uv run pytest
-# validates providers, schemas, layout/export, consistency, screenwriter,
-# pipeline resume and content-safety behavior without real API calls
-```
-
-## Running Inkstone
-
-**Every way to run Inkstone goes through one command: `uv run inkstone <command> [flags]`.**
-There is no separate server script to launch; the CLI loads the repo-root `.env`
-automatically, so once step 3 above is done you never need to `export` a key again.
-
-For the complete usage guide — quick-start examples, every flag (`--book`,
-`--out` / `--project`, `--fresh`, `--format`, `--density`, `--budget`, the model
-overrides), the command list, and colors — run:
+Run the director on the bundled scene:
 
 ```bash
-uv run inkstone --help
-```
-
-Run `uv run inkstone <command> --help` for the full flag list of any single command.
-
-### Web UI
-
-`uv run inkstone web` starts the zero-dependency local UI (Tailwind SPA + an
-`http.server` backend — **no new pip package**) around the same pipeline. Paste a
-novel and hit Generate; artifacts land under `comic_out/<project_id>/`.
-
-The same `web/index.html` is also deployed to [GitHub Pages](https://phaethix.github.io/inkstone/):
-locally it generates your comic, on the static site it runs in *demo mode* with
-the identical interface.
-
-> **Status:** M1–M4 (provider foundation, comic pipeline, long-form hardening) are on `main` and CI-covered. There is **no tagged GitHub Release yet** — install from source. See the [Roadmap](docs/ROADMAP.md) for released capability, prototypes and the approved long-form plan.
-
-`inkstone coverage` reads legacy PageScript fields and is not a quality gate. Those fields are written only when `INKSTONE_PAGE_SCRIPT=1`. `inkstone structure` checks stored source units, beats, lettering, causal order, and blocked chunks. A check with nothing to read is absent, not a pass. A chapter is validated only when every one of those checks passes and a page is stored.
-
-The long-form sample is the public-domain excerpt `examples/showcase/journey-west-ch1/source.txt`. `inkstone plan` on that file is an estimate. After pages are stored under `comic_out/journey-west-ch1`, `inkstone structure --out comic_out/journey-west-ch1` is the check. Lettering is kept only when the whole string is a contiguous span of the source. The page images and PDF stay in `comic_out/` and are not part of the repository. A local run of that excerpt passes the five checks and has 8 pages.
-
-## Agent director loop
-
-`inkstone agent` is the experimental second control surface: instead of one
-fixed pass through the pipeline, a model chooses one production step per turn
-from the run's own checkpoint. The stages it calls are the same ones
-`generate` uses (extract, Visual Bible reconcile, page plan, deferred
-lettering, export engine); the model chooses the order and when to stop.
-
-```bash
-# One run. Image calls are the expensive unit; 4 is a cheap first look.
 uv run inkstone agent --book examples/scene1.txt --out comic_out/agent \
-  --image-budget 4 --chat-budget 20 --max-turns 16
+  --image-budget 4 --chat-budget 20 --max-turns 16 --require-review
+```
 
-# The director paused for a human decision. Read it without paying for a turn.
+Inspect without paying for a turn, resume after a pause, or evaluate the run:
+
+```bash
 uv run inkstone agent --out comic_out/agent --status
 uv run inkstone agent --out comic_out/agent --answer "keep 祥子 and 骆驼祥子 separate"
-
-# A wall-clock deadline, or a clean stop from another shell.
-uv run inkstone agent --out comic_out/agent --deadline-minutes 30 --stop-file comic_out/agent/STOP
+uv run inkstone eval --run comic_out/agent --strict
 ```
 
-What the loop owns (not the model): `--image-budget`, `--chat-budget`,
-`--max-turns`, `--deadline-minutes`, the stop file, the human gates, and the
-atomic checkpoint `agent_state.json`. Three gates can refuse `export`: an
-undecided alias pair (`resolve_alias`), a planned panel that was never drawn,
-and — with `--require-review` — a drawn panel nobody reviewed. Every turn is
-appended to `agent_trace.jsonl`, and a stop is also written to `runs.jsonl`
-with `source: "agent"`, so a resumed run has one audit trail.
-
-The director may also call `retrieve_knowledge`; the retrieved documents are
-injected into the next page plan through the harness `{{scene_notes}}` slot.
-The corpus is Markdown under `docs/knowledge/` (or `$INKSTONE_KNOWLEDGE_DIR`),
-searched by keyword: `uv run inkstone knowledge search "ink wash duel"`.
-
-`uv run inkstone eval --run comic_out/agent` reports comic-native metrics over
-that run (panel completion, review coverage, model redraw rate, lettering span
-fidelity, completion under budget, structure evidence). Absent evidence is
-reported as `absent`, never as a pass.
-
-`uv run inkstone mcp` serves the same commands as MCP tools over stdio for a
-host agent; `skills/inkstone-comic/SKILL.md` packages the workflow as an Agent
-Skill. Both are optional surfaces, not a second product.
-
-> **Status:** the director loop, scene knowledge, eval, and MCP surfaces are a
-> local prototype. They are not released, the director's artifacts are not yet
-> in the content-addressed store, and the Web UI has no agent tab. See the
-> [Roadmap](docs/ROADMAP.md#agent-surfaces-2026-12-08-local-working-tree).
-
-## Harness A/B
-
-A harness is the editable prompt tree under `core/harness/data/` (system prompt,
-six stage templates, genre packs). The planning-only A/B command compares a
-baseline with a candidate tree without spending image calls:
+The batch shortcut runs the fixed order once:
 
 ```bash
-inkstone harness validate --dir path/to/candidate
-inkstone experiment plan \
-  --book examples/showcase/journey-west-ch1/source.txt \
-  --chunk 0 \
-  --candidate base \
-  --candidate path/to/candidate \
-  --out experiments/wuxia-a
-inkstone experiment pick --run experiments/wuxia-a --choice A --why "clearer staging"
-inkstone experiment compose --run experiments/wuxia-a --choice A --out harness/wuxia-a
-inkstone generate examples/scene1.txt --out comic_out/wuxia --harness-dir harness/wuxia-a
+uv run inkstone generate examples/scene1.txt --out comic_out/batch --format cbz
 ```
 
-The experiment writes an anonymised `candidates/A|B/` packet and a
-`selection.json`. `--candidate` can be repeated; `base` means the builtin tree.
-By default each candidate runs extract + key beats + page plan (no image calls);
-pass `--shared-evidence` for the cheaper page_plan-only probe. `compose` copies
-the picked tree, optionally merging named components from another candidate
-(`--merge-from B --component stage.page_plan`), validates it, and never
-overwrites the builtin tree. `generate --harness-dir` (or
-`INKSTONE_HARNESS_DIR`) runs all six chat stages with that tree; the tree is
-validated before the first billable call and its digest is recorded in the
-review manifest. The image renderer and export keys are unchanged. Set
-`INKSTONE_HARNESS=0` to force the builtin tree and `general` genre and disable
-craft lessons for one release.
-
-The local Web UI has an **A/B** tab for the same experiments: it lists the
-packets under `INKSTONE_EXPERIMENTS_DIR` (default `comic_out/experiments`),
-shows both plans and structure reports with the labels hidden, records your
-pick plus a required `why`, and can compose the picked harness into
-`<experiment>/adopted/` (optionally merging `stage.page_plan` from the other
-candidate). The server fixes that output path; the browser never chooses it.
-
-To refine across several rounds, use sequential recursion:
+Verify the install — the suite is fully offline:
 
 ```bash
-inkstone experiment sequence plan \
-  --book examples/showcase/journey-west-ch1/source.txt \
-  --out experiments/sequence \
-  --candidate path/to/candidate --rounds 2
-inkstone experiment pick --run experiments/sequence/rounds/1 --choice A --why "..."
-inkstone experiment sequence advance --run experiments/sequence
-inkstone experiment sequence status --run experiments/sequence
+uv run pytest
 ```
 
-Each round probes the current checkpoint plus the same candidates; `advance`
-composes the pick into `rounds/<n>/checkpoint` and plans the next round. The
-last advance marks the sequence `done`.
+### Reproduce the Agent story without an API key
 
-The Web **A/B** tab lists sequences above standalone experiments. Opening one
-shows the current round, the same anonymous plan cards, and an **Advance
-sequence** action after a pick; the APIs are `GET /api/sequences`,
-`GET /api/sequence/<id>`, and `POST /api/sequence/<id>/pick|advance`.
+The committed fixture is a completed director run with its CAS objects and
+review packet. Evaluate it locally, no network:
+
+```bash
+uv run inkstone eval --run tests/fixtures/agent_run --strict --format text
+./examples/agent_demo.sh inspect
+```
+
+See [docs/guides/agent-demo.md](docs/guides/agent-demo.md) for the full
+walkthrough (under 15 minutes, no GPU) and
+[docs/guides/agent-production.md](docs/guides/agent-production.md) for the
+architecture, tool table, budgets, gates, and eval contract.
+
+## What the loop guarantees
+
+**Budgets.** `--image-budget` caps panel calls; `--chat-budget` caps every
+forced chat call; `--max-turns` caps decisions; `--deadline-minutes` caps wall
+time from the checkpoint start. All four are enforced by the loop, not by the
+prompt.
+
+**Human gates.** Export is refused while an alias pair is undecided, while a
+planned panel has no image, or (with `--require-review`) while a drawn panel has
+no review verdict. `--no-require-review` clears a stored review gate.
+
+**Recovery.** A stop is written to the checkpoint, `agent_trace.jsonl`, and
+`runs.jsonl`. Re-running the same `--out` resumes; `--answer` resumes a run that
+is `awaiting_user`; `--stop-file` pauses cleanly at a turn boundary.
+
+**Audit.** Every turn records the action, its arguments, the observation, the
+budgets, and the gate verdict. Every panel and the export have a CAS manifest;
+`review/manifest.json` records the budgets, gates, model snapshot, artifact
+keys, and the knowledge provenance digest.
+
+## Eval as the release contract
+
+`inkstone eval` reads a run's own files. A metric with nothing to read is
+`absent` — never a pass, never a fabricated zero.
+
+| Metric | Rule |
+|---|---|
+| `panel_completion` | all planned panels drawn = pass; ≥80% warns |
+| `review_coverage` | every drawn panel has a review verdict = pass |
+| `redraw_rate` | model-requested redraws per drawn panel; ≤0.25 passes |
+| `lettering_span_fidelity` | every lettering box is a contiguous source span; below 1.0 fails |
+| `completion_under_budget` | completed within image and turn budgets |
+| `structure_ok` | the run's own `check_structure` evidence |
+| `budget_headroom`, `chat_headroom`, `turns_used` | caps and spend are visible |
+| `trace_completeness` | at least one trace line per turn |
+| `export_gate_clear` | an export made under an unresolved human gate **fails** |
+| `artifact_cas_coverage` | every drawn panel has a CAS manifest |
+| `review_packet` | `review/manifest.json` exists |
+| `knowledge_provenance` | retrieved documents carry a digest recorded in the manifest |
+
+`--strict` exits non-zero on any `fail`. CI runs it on
+`tests/fixtures/agent_run`, and `tests/fixtures/agent_gate_blocked` asserts that
+the gate regression fails. See the
+[agent production guide](docs/guides/agent-production.md) for failure modes.
+
+<p align="center">
+  <img src="assets/readme/section-why.svg" width="100%" alt="Tools and runtime" />
+</p>
+
+## The pipeline behind the Agent
+
+The comic domain is the runtime the Agent drives:
+
+- **Panel-compose (default)** plans one comic page per chunk, paints each panel
+  as its own image, composes the page locally, and overlays caption / dialogue /
+  sfx with real fonts. `INKSTONE_RENDER_MODE=finished_page` is the one-image-per-
+  page fallback; `storyboard` is the legacy grid path.
+- **Character consistency without a GPU** — L1 prompt hard-description (on),
+  L2 reference img2img from a frozen portrait (on), optional L3 PIL/OpenCV face
+  overlay (off, `INKSTONE_L3=1`). Alias variants wait for a human merge/dismiss;
+  a merge marks affected panels stale for selective redraw.
+- **Reliability** — token-bucket rate limiting, exponential backoff, and error
+  collection against 429/503; `state.json` resume for the batch path.
+- **Review packet** — `generate` writes `review/` evidence (source, effective
+  prompts, plans, structure report, decisions). The Agent writes the same
+  packet shape plus its turn trace.
+
+<p align="center">
+  <img src="assets/readme/section-how.svg" width="100%" alt="Web UI and harness" />
+</p>
+
+## Web UI, harness A/B, knowledge
+
+- **Web UI** — `uv run inkstone web` starts the zero-dependency local UI (no new
+  pip package) around the batch pipeline. Paste a novel and hit Generate. The
+  same `web/index.html` runs in demo mode on
+  [GitHub Pages](https://phaethix.github.io/inkstone/). The Agent is CLI-first;
+  a Web Agent tab is the next surface, not a shipped one.
+- **Harness A/B** — the editable prompt tree under `core/harness/data/` can be
+  compared planning-only, picked blind, and composed into a candidate
+  (`inkstone experiment ...`). The picked tree is validated before the first
+  billable call and its digest is recorded in the review manifest.
+- **Scene knowledge** — Markdown documents under `docs/knowledge/` (or
+  `$INKSTONE_KNOWLEDGE_DIR`) with a draft → approved → expired lifecycle, an
+  append-only `audit.jsonl`, and a provenance digest recorded in the review
+  manifest. The director retrieves approved, unexpired documents and injects
+  them through the harness `{{scene_notes}}` slot.
+- **MCP + Agent Skill** — `uv run inkstone mcp` serves the same commands over
+  local stdio; `skills/inkstone-comic/SKILL.md` packages the workflow for a host
+  agent. Both are optional surfaces over the same product.
 
 ## Configuration
 
-Inkstone is configured through environment variables (copy `.env.example` → `.env`).
-The CLI loads `.env` automatically, so no manual `export` is needed. The model
-variables below (`AGNES_CHAT_MODEL`, `AGNES_IMAGE_I2I_MODEL`, `PROVIDER`,
-`AGNES_BASE_URL`, and their `OPENAI_COMPAT_*` equivalents) can also be overridden
-per run with `--chat-model` / `--image-model` / `--provider` / `--base-url` on
-`generate` and `web` — run `uv run inkstone --help` for the flag guide.
+Inkstone reads environment variables (copy `.env.example` → `.env`; the CLI
+loads it automatically). Model overrides (`--chat-model`, `--image-model`,
+`--provider`, `--base-url`) apply to one run and are never written to `.env`.
 
 | Variable | Required | Default | Description |
 |----------|:---:|---|---|
 | `AGNES_API_KEY` | ✅ | — | Free Access tier key; the only thing ordinary users need. |
-| `AGNES_BASE_URL` | | `https://apihub.agnes-ai.com/v1` | Agnes API root ([docs](https://agnes-ai.com/en/docs/agnes-30-flash)). |
-| `AGNES_CHAT_MODEL` | | `agnes-3.0-flash` | Text / tool-calling model ([docs](https://agnes-ai.com/en/docs/agnes-30-flash)). |
-| `AGNES_RATE_LIMIT` | | `20` | Free-tier text + image-1K RPM ceiling (× 0.8 safety factor). |
-| `AGNES_IMAGE_2K_RPM` | | `10` | Free-tier image 2K RPM (max side ≤2048). |
-| `AGNES_IMAGE_3K_RPM` | | `1` | Free-tier image 3K/4K RPM. |
+| `AGNES_BASE_URL` | | `https://apihub.agnes-ai.com/v1` | Agnes API root. |
+| `AGNES_CHAT_MODEL` | | `agnes-3.0-flash` | Text / tool-calling model. |
+| `AGNES_RATE_LIMIT` | | `20` | Free-tier text + image-1K RPM ceiling (×0.8 safety factor). |
+| `AGNES_IMAGE_2K_RPM` / `AGNES_IMAGE_3K_RPM` | | `10` / `1` | Free-tier image rate ceilings. |
 | `AGNES_IMAGE_I2I_MODEL` | | `agnes-image-2.5-flash` | Model used for consistency img2img. |
-| `AGNES_IMAGE_MAX_RETRIES` | | `5` | Image calls retry this many times. |
-| `AGNES_IMAGE_RETRY_BASE_DELAY` | | `5.0` | Image retry backoff base in seconds. |
+| `AGNES_IMAGE_MAX_RETRIES` / `AGNES_IMAGE_RETRY_BASE_DELAY` | | `5` / `5.0` | Image retry policy. |
 | `PROVIDER` | | `agnes` | `openai_compat` routes to configured OpenAI-style base URLs. |
-| `OPENAI_COMPAT_*` | | — | Base URL / key / models when `PROVIDER=openai_compat`. |
-| `INKSTONE_L3` | | `0` | Enable the experimental L3 PIL/OpenCV face overlay (`1` to turn on). |
-| `INKSTONE_GENRE` | | `general` | Domain notes for planning: `general` (none) or `wuxia`. The genre layer only adds craft guidance; it cannot override the invariant rules. |
-| `INKSTONE_REVIEW_PACKET` | | `1` | Write a local `review/` evidence packet (effective prompts, source, plans, structure report, decisions). `0` disables it; it is never sent to a model. |
-| `INKSTONE_LESSONS` | | `1` | Inject active craft lessons from `<INKSTONE_DATA_DIR>/library/` into page planning. `0` disables retrieval; approved lessons stay on disk. |
-| `INKSTONE_EXPERIMENTS_DIR` | | `comic_out/experiments` | Root the Web UI **A/B** tab lists. Set it to the parent of the `--out` directories you created. |
-| `INKSTONE_HARNESS_DIR` | | — | Run all chat stages with this harness tree (same layout as `core/harness/data/`). `generate --harness-dir` overrides it. The tree is validated at startup. |
-| `INKSTONE_HARNESS` | | `1` | One-release fallback. `0` forces the builtin tree, ignores the harness dir, forces `general` genre, and disables craft-lesson injection. The review manifest records `harness_fallback: true`. |
-| `INKSTONE_PAGE_SCRIPT` | | `0` | Write legacy PageScript metadata. Off. Not a quality gate. |
-| `INKSTONE_DATA_DIR` | | `~/.inkstone` | Shared quota, budget, and sample-gate files. |
-| `INKSTONE_KNOWLEDGE_DIR` | | `docs/knowledge` (source checkout) or `<INKSTONE_DATA_DIR>/knowledge` | Markdown corpus read by `inkstone knowledge` and the director's `retrieve_knowledge` tool. Keyword retrieval by default; see [docs/guides/agent-production.md](docs/guides/agent-production.md). |
-| `INKSTONE_RENDER_MODE` | | `panel_compose` | Default: page-plan → per-panel images → local page compose, text overlaid with real fonts. `finished_page` is the whole-page fallback (one image per page). `storyboard` runs the legacy storyboard → panel → layout grid path. |
-| `INKSTONE_PANEL_SIZE` | | `1024x1024` | Single-panel image size in panel-compose mode. |
-| `INKSTONE_PAGE_SIZE` | | `1024x1536` | Finished-page image size. If the provider rejects the size, Inkstone retries once with `1024x1024`. |
-| `INKSTONE_LETTERING` | | `0` | Local lettering overlay (captions, dialogue bubbles, SFX). Default publishes art-only pages; set to `1` or use `--export-lettered` / Web "Lettered pages" to opt in. `--no-lettering` forces art-only for one run. |
-| `INKSTONE_FONT_PATH` | | (auto) | TrueType/OpenType font for dialogue bubbles. |
-| `INKSTONE_WEBTOON_MAX_PIXELS` | | `200000000` | Refuse single-strip webtoon compose above this pixel budget. `0` disables. |
-| `INKSTONE_UI_HOST` / `INKSTONE_UI_PORT` | | `127.0.0.1` / `8000` | Web UI bind address. Values in `.env` apply at startup. A non-loopback host is refused unless `INKSTONE_UI_ALLOW_LAN=1`, `INKSTONE_UI_TOKEN`, and `INKSTONE_UI_ORIGIN` are all set. |
-| `INKSTONE_IMAGE_DOWNLOAD_HOSTS` | | (any public https host) | Optional comma-separated allowlist for image URLs returned by a provider. Private, link-local, and metadata addresses are always refused. |
+| `INKSTONE_L3` | | `0` | Experimental PIL/OpenCV face overlay (`1` to turn on). |
+| `INKSTONE_GENRE` | | `general` | Domain notes for planning: `general` or `wuxia`. |
+| `INKSTONE_REVIEW_PACKET` | | `1` | Write the local `review/` evidence packet. |
+| `INKSTONE_LESSONS` | | `1` | Inject active craft lessons into page planning. |
+| `INKSTONE_EXPERIMENTS_DIR` | | `comic_out/experiments` | Root the Web A/B tab lists. |
+| `INKSTONE_HARNESS_DIR` / `INKSTONE_HARNESS` | | — / `1` | Run with a harness tree; `0` forces the builtin tree. |
+| `INKSTONE_DATA_DIR` | | `~/.inkstone` | Shared quota, budget, lesson and data files. |
+| `INKSTONE_KNOWLEDGE_DIR` | | `docs/knowledge` (checkout) or `<data>/knowledge` | Markdown corpus for `inkstone knowledge` and the director. |
+| `INKSTONE_RENDER_MODE` | | `panel_compose` | `finished_page` and `storyboard` are explicit alternatives. |
+| `INKSTONE_PANEL_SIZE` / `INKSTONE_PAGE_SIZE` | | `1024x1024` / `1024x1536` | Canvas sizes; both fall back to `1024x1024` once when the provider rejects a size. |
+| `INKSTONE_LETTERING` | | `0` | Art-only pages by default; `1` / `--export-lettered` opts into text overlay. |
+| `INKSTONE_FONT_PATH` | | (auto) | TrueType/OpenType font for bubbles. |
+| `INKSTONE_WEBTOON_MAX_PIXELS` | | `200000000` | Refuse a single-strip webtoon above this budget. |
+| `INKSTONE_UI_HOST` / `INKSTONE_UI_PORT` | | `127.0.0.1` / `8000` | Web bind address. |
+| `INKSTONE_IMAGE_DOWNLOAD_HOSTS` | | (public https) | Optional allowlist for provider image URLs. |
 
-PDF export prefers the optional `manga2pdf` CLI for two-page / right-to-left manga layout (`pip install manga2pdf` to restore the gallery layout).
+## Status and release
+
+- `main` is CI-covered: lint, format, the full offline test suite, the offline
+  Agent eval, and the gate regression.
+- The Agent, CAS/review parity, eval gate, and knowledge lifecycle are committed
+  and tested. The **Web Agent tab** and deeper multi-chapter planning are the
+  next milestones.
+- There is **no tagged GitHub Release yet**; the README badge says unreleased
+  until there is one. `version = "0.1.0"` in `pyproject.toml` is the package
+  version, not a published release.
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for released / prototype / next with
+acceptance checks.
 
 ## Resources
 
+- **Agent production guide** — [docs/guides/agent-production.md](docs/guides/agent-production.md)
+- **Reproducible demo** — [docs/guides/agent-demo.md](docs/guides/agent-demo.md)
+- **Design note** — [docs/design/2026-12-08-agent-director-refactor.md](docs/design/2026-12-08-agent-director-refactor.md)
 - **Implementation status** — [docs/ROADMAP.md](docs/ROADMAP.md)
 - **Developer onboarding** — [docs/ONBOARDING.md](docs/ONBOARDING.md)
-- **Historical plans / specs** — [docs/superpowers/](docs/superpowers/)
-- **Contributing guide** — [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Issues & feedback** — [GitHub Issues](https://github.com/phaethix/inkstone/issues)
+- **Contributing** — [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). All code, docs, and commit messages are in English; commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+See [CONTRIBUTING.md](CONTRIBUTING.md). All code, docs, and commit messages are
+in English; commits follow
+[Conventional Commits](https://www.conventionalcommits.org/).
 
 ---
 

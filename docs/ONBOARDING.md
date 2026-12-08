@@ -8,16 +8,19 @@ All code, comments, docs, and commit messages are in English ([CONTRIBUTING.md](
 
 ## Project overview
 
-Inkstone is a local-first novel-to-comic generator: a `txt` novel in, comic pages
-out (PDF, CBZ, or webtoon PNG). It is **Agnes-native and zero-cost** — one free API key,
-no GPU, no paid plan.
+Inkstone is a local-first **comic-production Agent**: a `txt` novel in, comic
+pages out (PDF, CBZ, or webtoon PNG). A model-directed director chooses one
+production step per turn; the loop owns budgets, human gates, the stop file, the
+deadline, and the checkpoint. It is **Agnes-native and zero-cost** — one free API
+key, no GPU, no paid plan. `inkstone generate` is the batch shortcut over the
+same stages.
 
 | | |
 |---|---|
 | Languages | Python 3.10+ |
 | Frameworks | pydantic, Pillow, requests, tenacity, stdlib `http.server` (web UI) |
 | Package | `inkstone` (`core.cli:main`) |
-| Version | 0.1.0 (M1–M4 released) |
+| Version | 0.1.0 package version; **no Git tag / GitHub Release yet** |
 
 The product trade-off is explicit: free cloud Agnes cannot match GPU identity
 methods (IP-Adapter / InsightFace). Consistency uses L1 prompt hardening + L2
@@ -53,7 +56,7 @@ ChatProvider / ImageProvider  (Agnes default; openai_compat optional)
 | Review evidence | Local `review/` packet: source, effective prompts, plans, structure report, decisions | `core/comic/review_packet.py` |
 | Lessons | Human-approved craft notes, retrieval, and `{{craft_notes}}` injection | `core/lessons.py` |
 | Experiments | External harness loading, candidate-level A/B probes, compose/merge, sequential recursion, human selection; Web A/B + sequence view | `core/experiment.py`, `web/server.py` |
-| Agent director | One model-chosen step per turn over a resumable checkpoint; budget/stop policy, human gates, trace, shared stage calls | `core/agent/` (`loop.py`, `tools.py`, `state.py`, `budget.py`, `gates.py`, `trace.py`, `cli.py`) |
+| Agent director | Primary surface: one model-chosen step per turn over a resumable checkpoint; budget/stop policy, human gates, trace, CAS + review packet, shared stage calls | `core/agent/` (`loop.py`, `tools.py`, `state.py`, `budget.py`, `gates.py`, `trace.py`, `artifacts.py`, `cli.py`) |
 | Scene knowledge | Authored style/cast/craft documents; keyword retrieval by default, optional explicit embeddings | `core/knowledge/`, `docs/knowledge/` |
 | App-local eval | Comic-native metrics over a run's own artifacts; absent is never pass | `core/eval/` |
 | MCP + Agent Skill | Optional stdio surface over the same commands; prose operator skill | `core/mcp/`, `skills/` |
@@ -284,10 +287,11 @@ comic_out/<project_id>/
 |---|---|
 | `core/agent/loop.py` | Turn loop, stop/budget enforcement, checkpoint, `status_text` |
 | `core/agent/tools.py` | The fourteen director actions; each mutates `AgentState` and returns an observation |
-| `core/agent/state.py` | `agent_state.json` schema 2: budgets, bible rows, panels, lettering, gates, knowledge refs, structure evidence |
+| `core/agent/state.py` | `agent_state.json` schema 3: budgets, bible rows, panels + CAS keys, lettering, gates, knowledge refs + digests, structure evidence |
 | `core/agent/budget.py` | Image/chat accounting, `CountingChat`, stop decisions, stop-file resolution |
 | `core/agent/gates.py` | Alias candidates, review/coverage/export gates |
-| `core/agent/trace.py` | `agent_trace.jsonl` writer/reader and the deterministic episode summary |
+| `core/agent/trace.py` | `agent_trace.jsonl` writer/reader (action + arguments + observation + budgets) and the deterministic episode summary |
+| `core/agent/artifacts.py` | CAS manifests for panels/pages/export and the `review/` packet; knowledge provenance digest |
 | `core/agent/cli.py` | `inkstone agent` flags, `--status`, resume/answer handling |
 | `core/knowledge/` | Corpus loader, keyword retrieval, optional embeddings seam, `inkstone knowledge` |
 | `core/eval/` | Metrics, report, `inkstone eval` |
@@ -344,16 +348,17 @@ uv run ruff format --check .
 
 M1–M4 have shipped (providers, comic pipeline, long-form resume, OSS release).
 Narrative-fidelity phases A–D (stage lock, layout diversity, voice/timeline,
-key beats) are in tree. Source-fidelity evidence (`EvidenceQuote`) and
+key beats) are in tree. Agent milestones A–E (tool-surface stabilization,
+CAS/review parity, eval gate, memory lifecycle, repositioning) are done. Source-fidelity evidence (`EvidenceQuote`) and
 non-overwritable `face_lock` are on the consistency/fidelity line of work.
 
 The agent surfaces (`core/agent/`, `core/knowledge/`, `core/eval/`, `core/mcp/`,
 `skills/`, the `{{scene_notes}}` slot and the `beat_coverage` candidate) are
-**committed on `main`** and covered by offline tests ([`tests/test_agent_loop.py`](../tests/test_agent_loop.py),
-[`tests/test_eval.py`](../tests/test_eval.py)). The offline eval workflow reads a
-committed fixture. The director's artifacts are the remaining convergence gap:
-they are not yet written through the content-addressed store + review packet
-that `generate` uses. That is the next P1 item in [`ROADMAP.md`](ROADMAP.md).
+**committed on `main`** and covered by offline tests. The director now writes
+the same CAS + review evidence as `generate` (`core/agent/artifacts.py`), and
+`inkstone eval --strict` runs in CI on a committed fixture plus a gate
+regression. The remaining gaps are the Web Agent tab, multi-chapter planning,
+and a tagged release — milestones F–H in [`ROADMAP.md`](ROADMAP.md).
 
 **Next approved product work** (see roadmap):
 

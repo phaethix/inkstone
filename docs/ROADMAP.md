@@ -40,6 +40,30 @@ When completing a change:
 4. if the developer workflow or system boundary changes, update
    [`docs/ONBOARDING.md`](ONBOARDING.md) (and this roadmap) in the same change.
 
+## Product north star
+
+> A **comic-production Agent**: a model-directed, budgeted, gated, recoverable
+> director that uses the comic pipeline as tools.
+
+`inkstone agent` is the primary control surface. `inkstone generate` is the
+batch shortcut over the same stages, and both write the same CAS + review
+evidence. The project is a vertical Agent, not a generic framework: the tool
+set is the comic production stage set, the metrics are comic metrics, and the
+gates are editorial decisions.
+
+### Agent project milestones (2026-12-08)
+
+| Milestone | Status | Acceptance evidence |
+|---|---|---|
+| **A. Stabilize the tool surface** — panel-compose retry, skipped pages, recompose, panel-size fallback, progress, web order, symlink safety, prompt quote leak (#96–#103) | Released | Regression tests in `tests/test_skipped_pages.py`, `tests/test_panel_page_resume.py`, `tests/test_finished_page_pipeline.py`, `tests/test_estimate_progress.py`, `tests/test_web_panel_order.py`, `tests/test_cli_fresh.py`, `tests/test_prompt_source_quotes.py`; full suite green |
+| **B. Agent is the product spine** — CAS + review packet, one resume story, audit in `runs.jsonl`, per-turn trace with arguments | Released | `tests/test_agent_artifacts.py`; `examples/agent_demo.sh`; recorded fixture under `tests/fixtures/agent_run/` |
+| **C. Eval is the release contract** — new agent metrics, strict CI gate, gate regression | Released | `.github/workflows/ci.yml` and `eval.yml`; `tests/test_eval.py::test_a_run_that_exported_under_a_human_gate_fails`; blocked fixture |
+| **D. Memory lifecycle** — draft/approved/expired documents, audit log, provenance digest; lesson audit/expiry | Released | `tests/test_knowledge_lifecycle.py`; `review/manifest.json` knowledge block |
+| **E. Reposition** — README/ROADMAP/ONBOARDING + demo + production guide | Released | this document, [`README.md`](../README.md), [`ONBOARDING.md`](ONBOARDING.md), [`guides/agent-demo.md`](guides/agent-demo.md), [`guides/agent-production.md`](guides/agent-production.md) |
+| **F. Web Agent tab** — the same checkpoint, budgets and gates from the browser | Planned | acceptance: pause/answer/export from the UI; a browser run and a CLI resume share `agent_state.json`; review packet identical |
+| **G. Multi-chapter planning** — read/plan chapter by chapter without replacing the earlier plan | Planned | acceptance: a two-chapter run has one plan per chapter and no panel loss on replan |
+| **H. Tagged release** | Planned | a Git tag + GitHub Release whose notes link the CI evidence; remove the unreleased badge in the same change |
+
 ## Current implementation status
 
 | Area | Status | Notes |
@@ -53,10 +77,10 @@ When completing a change:
 | Density estimate (D1) | Prototype on `main` | Tiers set the planning budget. `plan` is still an uncalibrated page-count estimate |
 | Old PageScript / coverage (D2) | Prototype on `main` — do not treat as gate | Opt-in via `INKSTONE_PAGE_SCRIPT=1`; coverage never vacuous-passes skips |
 | Chapter-complete adaptation | Prototype on `main` | Source units, adaptation plans, beat ids, lettering, and `inkstone structure` are in tree. A chapter counts only when every check passes and a page is stored. The local Journey excerpt passes every check and has 8 stored pages |
-| Content-addressed store and governance | Local on `main` | `cas/` objects and `index/` manifests, `inkstone verify` / `migrate` / `gc` / `prune`, quota budget (`--budget`), sample gate, consistency ledger, stage catalog (`inkstone stages`). See the P0 content-addressed migration checklist below |
-| Prompt harness and A/B experiments | Local on `main` | External harness tree, `inkstone harness` / `prompt` / `experiment` / `lesson`, Web A/B tab, `INKSTONE_HARNESS=0` fallback |
+| Content-addressed store and governance | Released | `cas/` objects and `index/` manifests, `inkstone verify` / `migrate` / `gc` / `prune`, quota budget (`--budget`), sample gate, consistency ledger, stage catalog (`inkstone stages`). See the P0 content-addressed migration checklist below |
+| Prompt harness and A/B experiments | Released | External harness tree, `inkstone harness` / `prompt` / `experiment` / `lesson`, Web A/B tab, `INKSTONE_HARNESS=0` fallback |
 | CBZ, chapter reader, identity CLI | Prototype on `main` | `--format cbz`, `inkstone read`, the web Read pages link, and `identity --view` are in tree. They are not a validated-chapter gate |
-| Agent director loop | Committed on `main`; production spine in progress | `inkstone agent` in `core/agent/` lets a model choose one production step per turn (read, cast, plan, draw, review, redraw, export) against a resumable `agent_state.json`, with an image budget and `ask_user`. Pipeline-shared bible and lettering stages, alias review, structure self-check, scene-knowledge retrieval, chat budget, wall-clock deadline, operator stop file, review/alias export gates, append-only `agent_trace.jsonl`, and `inkstone agent --status`. Remaining: CAS + review-packet parity with `generate`, a Web Agent tab, and eval as a CI gate |
+| Agent director loop (primary surface) | Released | `inkstone agent` is the primary control surface: a model chooses one production step per turn over a fixed fourteen-action set (read, extract, bible, plan, draw, review, redraw, alias, letter, structure, knowledge, ask, export, finish). The loop owns image/chat/turn/deadline budgets, the stop file, alias/completeness/review gates, the atomic `agent_state.json`, and the append-only `agent_trace.jsonl`. A run writes CAS manifests and a `review/` packet with the same layout and semantics as `generate`, audits image calls/exports/stops into `runs.jsonl`, and is scored by `inkstone eval --strict` in CI. Remaining: Web Agent tab (F) and multi-chapter planning (G) |
 | Comic-scene knowledge store | Committed on `main`; lifecycle in progress | `core/knowledge/` + `docs/knowledge/` + `inkstone knowledge list/search/index/add`. Keyword retrieval by default; embeddings are explicit and opt-in (callable seam, cached vectors), never claimed as vector RAG. The director retrieves documents and injects them through the new `{{scene_notes}}` page-plan slot. A different corpus from `core/lessons.py` (human-approved, cue-keyword lessons) |
 | App-local evaluation | Committed on `main`; CI gate in progress | `core/eval/` + `inkstone eval --run DIR [--strict]`: panel completion, review coverage, model redraw rate, lettering span fidelity, completion under budget, structure evidence, trace completeness; project runs read `state.json` / `runs.jsonl` / review packets. A metric with nothing to read is `absent`, never a pass. Offline CI workflow |
 | MCP surface and Agent Skill | Committed on `main`; optional surface | `inkstone mcp` serves five MCP tools over stdio (agent status, structure, eval, knowledge search, agent answer); standard library only, no auth because it is local stdio. `skills/inkstone-comic/SKILL.md` packages the comic workflow as an Agent Skill. Both are surfaces over the existing commands, not a second product |
@@ -73,30 +97,38 @@ Do **not** present the current D1/D2 code as a completed quality feature:
 
 Keep these prototypes only as migration material until they conform to the target architecture.
 
-### Agent surfaces (2026-12-08, local working tree)
+### Agent surfaces (2026-12-08)
 
-These surfaces were added together because they practice one product, not a
-second demo: every one of them reads or writes the comic run.
+Committed on `main`, tested offline, and wired into CI:
 
-What is deliberately **not** done, so it is not mistaken for shipped:
+- **Director loop** — one model-chosen tool per turn over a fixed fourteen-action
+  set; budgets (image/chat/turn/deadline), stop file, atomic checkpoint,
+  append-only trace, human gates, deterministic episode summary.
+- **Storage parity** — every drawn panel, composed page and export is stored in
+  `cas/` with an `index/` manifest; `review/` follows the batch layout and adds
+  the agent block (budgets, gates, model snapshot, CAS keys, knowledge digest).
+- **Evidence** — `agent_state.json` (schema 3), `agent_trace.jsonl` (arguments +
+  observation + budgets per turn), `runs.jsonl` (image intent/result/failure,
+  gate refusals, export, stops with `source: "agent"`).
+- **Evaluation** — `inkstone eval --strict` runs in CI on a committed fixture;
+  `export_gate_clear` fails a run that exported under an unresolved human gate.
+- **Memory lifecycle** — knowledge documents have `draft`/`approved`/`expired`
+  status, reviewer, expiry, `supersedes`, and an append-only `audit.jsonl`;
+  lessons gain actor, expiry, retire reason, and an audit log. Retrieval sees
+  approved, unexpired entries by default.
+- **Optional surfaces** — MCP stdio and the Agent Skill package the same
+  commands; they are not a second product.
 
-- **No multi-agent role split.** The director is one loop with one checkpoint.
-  The stages it calls are already role-separated model calls (bible reconcile,
-  page plan, vision review), and an extra planner/artist/letterer layer would
-  duplicate the fixed pipeline without improving a page. Splitting roles is
-  left open for when a stage needs a different model, budget, or human gate.
-- **The agent is not on the content-addressed store.** Its artifacts live under
-  `agent_panels/`, `agent_pages/`, `agent_export/`, not under `cas/` +
-  `index/` manifests, and it does not write a `review/` packet. That is the
-  main convergence gap against `generate`.
-- **Scene knowledge sits next to craft lessons, not inside them.** `core/lessons.py`
-  stays human-approved and cue-keyword based; `core/knowledge/` is authored
-  reference (style/cast/craft). Neither is a vector index by default.
-- **Embeddings are a seam, not a shipped feature.** `KnowledgeStore.search(embed=...)`
-  is tested with a fake embedder; no provider embedding route is wired.
-- **The Web UI has no agent tab.** The director is CLI-first; the local UI keeps
-  the A/B and generate surfaces it already had.
-- **No training or GPU work.** Nothing here changes the free, no-GPU default.
+Deliberately not done, so it is not mistaken for shipped:
+
+- **No multi-agent role split.** One loop, one checkpoint. The stage calls are
+  already role-separated model calls; an extra planner/artist/letterer layer
+  would duplicate the batch pipeline without improving a page.
+- **No Web Agent tab.** The Agent is CLI-first; the local UI still drives the
+  batch pipeline and the harness A/B surface. Milestone F above.
+- **No embedding provider.** `KnowledgeStore.search(embed=...)` is a tested seam,
+  not a shipped RAG claim; keyword retrieval is the default.
+- **No training or GPU work.** The free, no-GPU default is unchanged.
 
 ## Next approved work
 

@@ -84,13 +84,15 @@ paid for. Use `uv run inkstone gate --out DIR --show` to see it, and
 `--decision accept|redraw|accept-and-flag --key KEY [--reason page|bible]` to
 record a decision. `--yes` bypasses this gate and is audited into `runs.jsonl`.
 
-### 2. Directed: `inkstone agent` (prototype director loop)
+### 2. Directed: `inkstone agent` (primary control surface)
 
 A model acts as director and chooses one step per turn against a persisted
 checkpoint, using the same stage implementations as `generate` (the same Visual
 Bible, page planner, lettering compositor and export engine — the director only
-picks the order). It is a real command but a prototype surface: do not list it as
-released until `docs/ROADMAP.md` does.
+picks the order). The loop owns the budgets, deadline, stop file, human gates
+and checkpoint. A director run writes the same CAS manifests and `review/`
+packet as `generate`, including the knowledge provenance digest; `inkstone eval
+--strict` is the release gate. See `docs/guides/agent-production.md`.
 
 ```bash
 uv run inkstone agent --book novel.txt --out comic_out/agent --image-budget 4 --max-turns 16
@@ -251,11 +253,12 @@ Rules when you are the host agent calling it:
    remains.
 3. **Absent is not pass.** Structure checks and eval metrics that could not read
    evidence are `absent`; never report them as green.
-4. **Quote prototype status.** Per `docs/ROADMAP.md`: the core pipeline,
-   providers, Web UI and consistency layers are released; density estimates,
-   PageScript/coverage, chapter-complete adaptation, CBZ/reader, the director
-   loop, and the `mcp`/`eval`/`knowledge` surfaces are prototypes or new
-   optional surfaces. Don't upgrade them in your summary.
+4. **Quote status accurately.** Per `docs/ROADMAP.md`: the core pipeline,
+   providers, Web UI, consistency layers, the director loop, CAS/review parity,
+   eval gate and knowledge lifecycle are released/committed and CI-covered.
+   Still open: the Web Agent tab, multi-chapter planning, a tagged release, and
+   the prototype labels on the density estimate, PageScript/coverage, and
+   chapter-complete adaptation. Don't upgrade or downgrade them in your summary.
 5. **No invented numbers, paths, or flags.** Cite the exact command and the
    artifact path you read. If you did not run it, don't report it.
 6. **Human review stays in the loop.** Literary quality, page rhythm and art
