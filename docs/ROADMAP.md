@@ -1133,18 +1133,19 @@ ledger enters no `action_key` or fingerprint (guarded by a test).
   stored blank is lettered again and the image provider is not called. The
   drawings stay in `comic_out/` and are not committed.
 - [ ] Converge the agent and the fixed pipeline, then commit the agent surfaces.
-  - The director's artifacts (`agent_panels/`, `agent_pages/`, `agent_export/`)
-    are outside the content-addressed store: no `index/` manifest, no
-    `review/` packet, no `stage_source_hash` identity. A panel the director
-    draws cannot be reused by `generate`, and a review packet cannot explain
-    it. The convergence work is the price of calling the agent a production
-    surface rather than a probe.
+  - **Resolved (2026-12-08):** the director's panels, composed pages and export
+    now have `index/` manifests and a `review/` packet
+    (`core/agent/artifacts.py`). A director panel still cannot be reused by a
+    `generate` run because the two surfaces use different action-key stages
+    (`agent.render_panel` vs `render.page_panel`); sharing those keys is a
+    separate migration and is not claimed.
   - `agent_state.json` is schema 3. Older checkpoints load because unknown keys
     are ignored, but there is no migration step and no schema gate; a field
     rename would be silent. Add a `schema_version` check before the next field
     rename.
-  - The new surfaces are in the local working tree only. They are not Released
-    until committed and CI is green, including the new `eval` workflow.
+  - The agent, knowledge, eval and MCP surfaces are committed on `main` and
+    CI-covered; the offline eval workflow runs the committed fixture and the
+    gate regression.
 
 ### P2 — Delivery experience and proof
 
