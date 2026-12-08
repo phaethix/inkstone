@@ -169,8 +169,10 @@ uv run inkstone eval --run tests/fixtures/agent_run --strict --format text
 firefox tests/fixtures/agent_run/review/manifest.json   # or any JSON viewer
 ```
 
-The committed fixture is a completed run with CAS objects and a review packet.
-Its panel/trace/manifest files are read locally; no provider is called.
+The committed fixture is a **scripted offline recording** (scripted chat
+provider + fake image provider) with real CAS objects and a review packet. Its
+panel/trace/manifest files are read locally; no provider is called, and it is
+not evidence of live model choices or real multimodal generation.
 
 ## Evaluation
 
@@ -204,8 +206,8 @@ Rules:
 - a metric with nothing to read is `absent`, never a pass;
 - `--strict` fails on any `fail`, not on `absent`;
 - the committed clean fixture must have **no absent metric** in CI;
-- `tests/fixtures/agent_gate_blocked` is a completed run that exported under an
-  unresolved alias gate; CI asserts `--strict` exits 1 there.
+- `tests/fixtures/agent_gate_blocked` is a synthetic completed state that
+  exported under an unresolved alias gate; CI asserts `--strict` exits 1 there.
 
 ## Known limits
 
