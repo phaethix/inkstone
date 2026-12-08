@@ -98,15 +98,32 @@ def _run_web(args: argparse.Namespace) -> int:
 
 
 _TOP_LEVEL_EPILOG = """\
+Inkstone is a comic-production Agent. `agent` is the primary control surface:
+the model chooses one production step per turn, while the loop owns the image,
+chat, turn and deadline budgets, the human gates, the stop file, and the
+resumable checkpoint. `generate` is the batch shortcut: one fixed pass, same
+stages and same storage.
+
 Quick start (every run goes through one command; the repo-root .env is loaded
 automatically, so no manual `export` of a key is needed):
 
-  uv run inkstone                         generate the bundled demo -> comic_out
-  uv run inkstone generate --book novel.txt --density B --format cbz
+  uv run inkstone agent --book novel.txt --out comic_out/run --image-budget 4
+  uv run inkstone agent --out comic_out/run --status    read the checkpoint, no model call
+  uv run inkstone eval --run comic_out/run --strict     offline metrics over the same run
+  uv run inkstone generate --book novel.txt --density B --format cbz   batch shortcut
   uv run inkstone plan --book novel.txt    offline size/cost estimate, draws nothing
   uv run inkstone web                     local Web UI at http://127.0.0.1:8000
 
-Common generate flags:
+Common agent flags:
+  --image-budget N       hard cap on panel image calls (the expensive unit)
+  --chat-budget N        cap on decide/extract/plan/bible/review calls
+  --max-turns N          cap on director decisions
+  --deadline-minutes N   wall-clock cap; a resume keeps the original start
+  --require-review       refuse export until every drawn panel was reviewed
+  --stop-file PATH       pause cleanly at the next turn boundary when PATH exists
+  --answer TEXT          resume a run that is waiting for a human decision
+
+Common generate flags (batch shortcut):
   --book PATH            novel text (positional source works too; defaults to examples/scene1.txt)
   --out DIR              output directory (default comic_out, or comic_out/<project> with --project)
   --project ID           stable id for resume; re-running reuses cached pages and costs nothing
@@ -118,14 +135,14 @@ Common generate flags:
                          single-run model overrides (highest priority, never written to .env)
 
 Commands by purpose:
-  generate               full comic pipeline (calls the API)
+  agent                  PRIMARY: model-directed, budgeted, gated, resumable production
+  generate               batch shortcut: one fixed pass through the same pipeline
   plan                   offline density / cost / duration estimate
   web                    local Web UI
   gate / identity        sample-gate decisions and the character ledger
   read / structure / coverage     reader, stored-structure checks, legacy PageScript report
   verify / migrate / rebuild / prune / gc    project maintenance and asset reclaim
-  agent                  director loop: the model chooses read, draw, review, redraw, export
-  knowledge / eval / mcp optional Agent surfaces: scene knowledge, run metrics, MCP stdio
+  knowledge / eval / mcp Agent surfaces: scoped knowledge, run metrics, MCP stdio
   prompt / harness / lesson / experiment / stages    prompt & harness inspection and A/B probes
 
 Colors: `generate` prints a single-color thin-line banner on a truecolor TTY.
@@ -141,7 +158,7 @@ def _build_parser() -> argparse.ArgumentParser:
     """构造顶层解析器。"""
     parser = argparse.ArgumentParser(
         prog="inkstone",
-        description="Inkstone novel-to-comic generator",
+        description="Inkstone: a comic-production Agent (batch shortcut: generate)",
         epilog=_TOP_LEVEL_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -150,7 +167,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # generate：复用既有 examples/generate_comic.py，不改其逻辑。
     p_gen = sub.add_parser(
         "generate",
-        help="Run the full comic generation pipeline (calls Agnes API)",
+        help="Batch shortcut: run the fixed comic pipeline once (calls the image API)",
     )
     p_gen.add_argument(
         "source",
@@ -436,6 +453,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ladd.add_argument("--genre", default=None, help="Defaults to the run's review manifest")
     p_ladd.add_argument("--id", default=None, help="Override the generated lesson id")
     p_ladd.add_argument("--proposed", action="store_true", help="Store as proposed, not active")
+    p_ladd.add_argument("--reviewer", default="human:cli", help="Who approved this lesson")
+    p_ladd.add_argument(
+        "--expires-at", default="", help="ISO date/time after which retrieval ignores it"
+    )
     p_ladd.add_argument(
         "--no-entry",
         action="store_true",
@@ -448,6 +469,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_lret = l_sub.add_parser("retire", help="Retire a lesson by id")
     p_lret.add_argument("id")
+    p_lret.add_argument("--reviewer", default="human:cli", help="Who retired it")
+    p_lret.add_argument("--reason", default="", help="Why it was retired (audited)")
+
+    p_laudit = l_sub.add_parser("audit", help="Show the lesson lifecycle log")
+    p_laudit.add_argument("--format", choices=["text", "json"], default="text")
 
     p_harness = sub.add_parser("harness", help="Inspect and validate prompt-harness components")
     h_sub = p_harness.add_subparsers(dest="harness_command", required=True)
@@ -675,7 +701,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_agent = sub.add_parser(
         "agent",
-        help="Direct a comic with a model that chooses each step (read, draw, review, export)",
+        help=(
+            "Primary surface: a model directs production step by step (budgeted, gated, resumable)"
+        ),
     )
     p_agent.add_argument(
         "--book",
@@ -1731,11 +1759,25 @@ def _run_lesson(args: argparse.Namespace) -> int:
         return 0
     if args.lesson_command == "retire":
         try:
-            lesson = store.retire(args.id)
+            lesson = store.retire(args.id, actor=args.reviewer, reason=args.reason)
         except LessonError as exc:
             print(str(exc), file=sys.stderr)
             return 2
         print(f"retired {lesson.id} ({lesson.genre})")
+        return 0
+    if args.lesson_command == "audit":
+        rows = store.audit_log()
+        if args.format == "json":
+            print(json.dumps({"rows": rows}, ensure_ascii=False, sort_keys=True))
+            return 0
+        for row in rows:
+            print(
+                f"{row.get('ts', '-')}  {row.get('action', '-'):8}  "
+                f"{row.get('lesson_id', '-'):24}  {row.get('actor', '-')}  "
+                f"{row.get('reason', '')}"
+            )
+        if not rows:
+            print("no lesson lifecycle rows")
         return 0
 
     if args.no_entry:
@@ -1784,6 +1826,8 @@ def _run_lesson(args: argparse.Namespace) -> int:
             harness=manifest.get("harness_digest") or harness_digest(),
             proposed=args.proposed,
             lesson_id=args.id,
+            approved_by=args.reviewer,
+            expires_at=args.expires_at,
         )
     except (LessonError, ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
