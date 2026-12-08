@@ -59,12 +59,13 @@ cp -R skills/inkstone-comic ~/.claude/skills/inkstone-comic
 Point the host at `skills/inkstone-comic/SKILL.md` if it supports Agent Skills;
 otherwise read the file as plain instructions at the start of a comic task. The
 content is deliberately host-neutral: no client-specific tool names beyond the
-five MCP tools the server publishes.
+ten MCP tools the server publishes.
 
 ## Pair it with the MCP server
 
 The skill teaches the workflow; `inkstone mcp` gives the same host typed tools
-for the read-only and resume steps. Serve it over stdio and register it in the
+for status/gates/roles/structure/eval/knowledge, answers, and gated local
+letter/export. Serve it over stdio and register it in the
 host's `mcpServers` config, for example:
 
 ```json

@@ -28,8 +28,11 @@ export_gate_clear           true  pass    target True      exported tests/fixtur
 artifact_cas_coverage      1.000  pass    target 1.0       1/1 rendered panel(s) have a CAS manifest
 review_packet               true  pass    target True      review/manifest.json is present
 knowledge_provenance        true  pass    target True      3 document(s) provenance recorded
+handoff_completeness       1.000  pass    target 1.0       single-director run (team mode off)
+gate_refusal_rate          0.000  pass    target <=0.5     0 gate refusal(s) and 1 export(s) recorded
+human_intervention_count       0  pass    target 0         0 answer(s), 0 gate refusal(s), 0 rebuild(s)
 
-14 pass, 0 warn, 0 fail, 0 absent
+17 pass, 0 warn, 0 fail, 0 absent
 ```
 
 Read the evidence directly:
@@ -82,7 +85,7 @@ Then open `tests/fixtures/agent_run/review/manifest.json` and point at the
 
 | Command | Evidence it prints |
 |---|---|
-| `./examples/agent_demo.sh inspect` | 14-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first scripted trace turn |
+| `./examples/agent_demo.sh inspect` | 17-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first scripted trace turn |
 | `./examples/agent_demo.sh gates` | clean fixture exit 0; gate-blocked fixture exit 1 with `export_gate_clear` failing |
 | `uv run inkstone verify --out tests/fixtures/agent_run` | `ok` — every `index/` manifest agrees with its `cas/` bytes |
 
@@ -127,6 +130,40 @@ uv run inkstone agent --out comic_out/agent-demo --status
 uv run inkstone agent --out comic_out/agent-demo --image-budget 4 --chat-budget 20 --max-turns 16
 uv run inkstone eval --run comic_out/agent-demo --strict
 ```
+
+### Optional: specialist workers
+
+The default run is single-director. To exercise the opt-in team mode on the
+same checkpoint model:
+
+```bash
+uv run inkstone agent --book examples/scene1.txt --out comic_out/team \
+  --team --max-delegations 2 --max-worker-turns 3 \
+  --image-budget 4 --chat-budget 30 --require-review
+```
+
+Inspect `agent_state.json` (`handoffs`), `agent_trace.jsonl`
+(`kind: handoff`, `kind: worker_turn`) and `review/manifest.json`
+(`agent.team`). The supervisor still owns gates and export; a worker cannot
+export, finish, ask the user or resolve an alias.
+
+### Optional: embedding retrieval
+
+Keyword retrieval is the default. To use the optional vector path, configure an
+OpenAI-compatible embeddings endpoint first:
+
+```bash
+export INKSTONE_KNOWLEDGE_EMBEDDINGS=1
+export INKSTONE_EMBEDDINGS_BASE_URL=https://your-endpoint/v1
+export INKSTONE_EMBEDDINGS_MODEL=your-embedding-model
+# optional for a local server: INKSTONE_EMBEDDINGS_API_KEY
+uv run inkstone knowledge backend
+uv run inkstone knowledge search "lonely rain" --embeddings
+```
+
+The director uses the same backend in `retrieve_knowledge` and records the
+retrieval rounds and provenance digest. If the endpoint fails, it reports the
+failure and falls back to keyword retrieval.
 
 ### What can pause the run — and how to resume
 

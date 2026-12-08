@@ -20,7 +20,9 @@ flowchart TD
     LOOP --> GATES["human gates<br/>core/agent/gates.py"]
     LOOP --> STATE["agent_state.json<br/>(atomic, per turn)"]
     LOOP --> TRACE["agent_trace.jsonl<br/>(append-only)"]
+    LOOP --> TEAM["optional specialist workers<br/>core/agent/team.py"]
     LOOP --> TOOLS["tool dispatcher<br/>core/agent/tools.py"]
+    TEAM --> TOOLS
     TOOLS --> SHARED["shared pipeline stages<br/>core/screenwriter.py<br/>core/comic/*"]
     SHARED --> CAS["cas/ + index/<br/>content-addressed"]
     SHARED --> REVIEW["review/<br/>manifest, prompts, plans,<br/>structure, decisions"]
@@ -54,10 +56,44 @@ The model calls `decide` exactly once per turn with one of these actions:
 | `ask_user` | — | pauses and stores one question |
 | `export` | — | binds pages as PDF / CBZ / PNG |
 | `finish` | — | requires a successful export and clear gates |
+| `delegate` | worker chat calls | opt-in only (`--team`); hands a bounded task to a fixed role, which uses the same tools and state |
 
 An action outside this `Literal` is rejected by the schema; the dispatcher
-refuses it again at runtime. There is no dynamic tool creation, no multi-agent
-role split, and no second product surface.
+refuses it again at runtime. There is no dynamic tool creation and no generic
+agent runtime. The optional specialist workers are fixed comic roles, not a
+plugin system.
+
+## Optional multi-agent mode
+
+```bash
+uv run inkstone agent --book novel.txt --out comic_out/team \
+  --team --max-delegations 2 --max-worker-turns 3 \
+  --image-budget 4 --chat-budget 30 --require-review
+```
+
+One **supervisor** still owns budgets, the stop file, the deadline, human gates,
+the checkpoint, the review packet and final export. `delegate` gives one
+bounded task to one fixed worker:
+
+| Role | Allowed tools |
+|---|---|
+| `screenwriter` | `read_chapter`, `extract_cast`, `build_bible`, `plan_pages`, `retrieve_knowledge` |
+| `painter` | `render_panel`, `review_panel`, `redraw_panel` |
+| `letterer` | `letter_pages` |
+| `reviewer` | `review_panel`, `check_structure`, `retrieve_knowledge` |
+
+Workers share the same `AgentState` and tool implementations. They cannot ask
+the user, resolve an alias, export, finish, or delegate again. Every handoff is
+written to `agent_state.json` (`handoffs`) and `agent_trace.jsonl`
+(`kind: handoff`, plus `kind: worker_turn` per worker decision, with role,
+handoff id, action, arguments, observation and counters). The review manifest's
+`agent.team` block records the same handoffs. Worker chat calls count against the
+shared chat budget and image calls against the shared image budget; a worker's
+own turn limit does not stop the supervisor, while the operator stop file,
+deadline and chat budget do.
+
+Default is off: a plain `inkstone agent` is the single-director path, so existing
+demos, checkpoints and CI remain valid.
 
 ## Budgets and recovery
 
@@ -68,6 +104,8 @@ role split, and no second product surface.
 | `--max-turns N` | director decisions | pause between turns, `stop_reason: turn_limit` |
 | `--deadline-minutes N` | wall clock from the checkpoint start | pause before the next turn, `stop_reason: deadline` |
 | `--stop-file PATH` | existence of a file | pause at the next turn boundary, `stop_reason: operator_stop` |
+| `--max-delegations N` | supervisor delegations (team mode) | further `delegate` calls are refused; direct tools still work |
+| `--max-worker-turns N` | worker decisions per delegation | the handoff is recorded `stopped`; the supervisor continues |
 
 `--chat-budget 0` means unlimited; the image budget is always a hard cap. The
 stop file path is stored in the checkpoint, so a resume keeps watching it.
@@ -98,16 +136,18 @@ truth.
 
 ```text
 comic_out/agent/
-├── agent_state.json      checkpoint (schema 3): budgets, cast, bible rows,
+├── agent_state.json      checkpoint (schema 4): budgets, cast, bible rows,
 │                         pages, panels + review verdicts, lettering stats,
-│                         gates, knowledge refs + digests, structure evidence
-├── agent_trace.jsonl     one line per turn (action, arguments, observation,
-│                         budgets, status) + stop/answer lines
+│                         gates, knowledge refs/rounds + digests, handoffs,
+│                         structure evidence
+├── agent_trace.jsonl     one line per supervisor turn, plus worker_turn and
+│                         handoff records (role, task, artifacts), stop/answer lines
 ├── runs.jsonl            cross-surface audit: image intent/result/failure,
 │                         gate refusals, export, stops (`source: "agent"`)
 ├── review/
 │   ├── manifest.json     schema, source digest, model snapshot, budgets,
-│   │                     gates, CAS keys, knowledge provenance digest
+│   │                     gates, CAS keys, knowledge provenance digest,
+│   │                     team handoffs
 │   ├── source.txt        the exact source the run read
 │   ├── prompts/          exact panel prompts + digests + sizes
 │   ├── plans/            page plan and bible payloads
@@ -148,6 +188,30 @@ Two corpora, deliberately separate:
 
 A write is never implicit: `add` creates a draft (`--draft`) or an approved
 document with a named reviewer, and every transition appends an audit row.
+
+### Optional embedding retrieval
+
+Keyword retrieval is the default and the only path in a default install.
+Embeddings are explicit:
+
+```bash
+export INKSTONE_KNOWLEDGE_EMBEDDINGS=1
+export INKSTONE_EMBEDDINGS_BASE_URL=https://host/v1
+export INKSTONE_EMBEDDINGS_MODEL=text-embedding-...
+export INKSTONE_EMBEDDINGS_API_KEY=...          # optional for a local server
+uv run inkstone knowledge backend               # non-secret status
+uv run inkstone knowledge search "lonely rain" --embeddings
+```
+
+`core/knowledge/embeddings.py` calls an OpenAI-compatible `/embeddings`
+endpoint. Document vectors are cached in `index.json` under a text digest, and
+only approved, unexpired documents are ranked. The director's
+`retrieve_knowledge` uses the same backend when configured; each call appends a
+`KnowledgeRound` (query, retrieval mode, doc ids, digest) and merges provenance
+with prior rounds, so retrieve → decide → retrieve again stays auditable while
+the latest notes feed the next `plan_pages`. A failed embedding call is reported
+and falls back to keyword retrieval; it is not silently treated as vector
+evidence.
 
 ## Demo
 
@@ -200,6 +264,9 @@ Agent metrics and failure modes:
 | `artifact_cas_coverage` | every drawn panel has an `index/` manifest | packet or CAS disabled; a panel written by an older build |
 | `review_packet` | `review/manifest.json` exists | `INKSTONE_REVIEW_PACKET=0` or a run before the packet |
 | `knowledge_provenance` | retrieved docs have digests and the manifest matches | corpus changed after planning; packet missing |
+| `handoff_completeness` | every handoff records role, task, status and actions | malformed checkpoint; team mode on with no handoff is `absent` |
+| `gate_refusal_rate` | ≤0.5 gate refusals per gate+export event | gates repeatedly refuse; no event is `absent` |
+| `human_intervention_count` | zero answers/gates/rebuilds | any recorded human intervention warns |
 
 Rules:
 
@@ -209,20 +276,46 @@ Rules:
 - `tests/fixtures/agent_gate_blocked` is a synthetic completed state that
   exported under an unresolved alias gate; CI asserts `--strict` exits 1 there.
 
+## MCP host operations
+
+`uv run inkstone mcp` exposes the same checkpoint and tools over local stdio.
+`inkstone_agent_status`, `_gates`, `_roles`, `_structure` (local evidence),
+`inkstone_structure`, `inkstone_eval` and `inkstone_knowledge_search` make no
+model call. `inkstone_agent_answer` resumes a waiting director and can spend
+budget. `inkstone_agent_letter` and `inkstone_agent_export` are local production
+operations: they require `confirm: true`, write files, reuse
+`core/agent/operator.py`, and export still refuses on an unresolved alias,
+undrawn-panel or review gate. The server never clears a gate, plans pages, or
+draws a panel itself; those remain director/CLI actions.
+
+A host can inspect first:
+
+```text
+inkstone_agent_status   -> status, turns, caps, pending question
+inkstone_agent_gates    -> gate/budget/team snapshot
+inkstone_agent_roles    -> fixed role catalog
+inkstone_eval           -> comic metrics; absent is not pass
+```
+
+and only then ask for a confirmed local export. The Agent Skill
+(`skills/inkstone-comic/SKILL.md`) teaches this order.
+
 ## Known limits
 
 - **Web Agent tab** is not shipped. The director is CLI-first; the local Web UI
   still drives the batch pipeline and the harness A/B surface.
-- **No multi-agent role split.** One loop, one checkpoint. The stage calls are
-  already role-separated model calls (bible reconcile, page plan, vision
-  review); a planner/artist/letterer runtime would duplicate the pipeline.
-- **No embeddings provider.** `KnowledgeStore.search(embed=...)` is an explicit
-  seam; the default is keyword retrieval.
+- **Multi-agent mode is opt-in and fixed-role.** It is one supervisor with a
+  bounded worker catalog, not a general agent runtime. Workers share the
+  supervisor's model/provider and budget; per-role model routing is not
+  implemented.
+- **Embedding retrieval is optional and operator-configured.** No default
+  endpoint, model or key ships; the default install stays keyword-only and
+  offline.
 - **Panel budget is 4 per plan**, an experience value like the batch path.
 - **Long books**: `plan_pages` plans everything read in one chat call and the new
   plan replaces the previous one. Read and plan chapter by chapter; the director
   does not chunk a 40k-character chapter the way `generate` does.
 - **Model view is bounded** (30 pages, 40 bible rows); beyond that the director
   sees counts, not every row.
-- **Not a released package.** There is no Git tag / GitHub Release yet; install
-  from the repository.
+- **Release train:** `v0.2.0` is tagged; later `main` commits are unreleased
+  until the next tag. The Web Agent tab remains the next surface.

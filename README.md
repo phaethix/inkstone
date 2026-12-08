@@ -48,6 +48,10 @@ the honest ceiling of a free, no-GPU model. More samples are at
 - **Recoverable** — `agent_state.json`, append-only `agent_trace.jsonl`, and
   `runs.jsonl` are one resume story. A stopped run continues from the next turn
   with the same decisions, budgets, and gates.
+- **Optional specialist workers** — `--team` lets the supervisor delegate bounded
+  tasks to fixed screenwriter / painter / letterer / reviewer roles over the
+  same state and tools. Handoffs are inspectable; budgets, gates and export stay
+  with the supervisor. Default is single-director.
 - **Gated by humans** — an undecided alias, an undrawn planned panel, or
   `--require-review` can refuse export. `--answer`, the stop file, and the
   deadline are real controls, not prompt suggestions.
@@ -57,7 +61,11 @@ the honest ceiling of a free, no-GPU model. More samples are at
   `generate`.
 - **Evaluated** — `inkstone eval --strict` reports comic-native metrics and
   treats missing evidence as `absent`, never as a pass. CI runs it on a
-  committed fixture, including a gate regression.
+  committed fixture, including a gate regression. Multi-agent handoffs, gate
+  refusal rate and human interventions are evidence-backed metrics too.
+- **Keyword-first knowledge** — approved scene notes feed `{{scene_notes}}`
+  offline. Optional OpenAI-compatible embeddings are an explicit operator
+  configuration, never a default dependency.
 - **Zero-cost image path** — one free `AGNES_API_KEY`; `agnes-3.0-flash` for
   scripting and `agnes-image-2.5-flash` for panels and img2img consistency.
 - **Pluggable providers** — `PROVIDER=openai_compat` for Agnes-protocol
@@ -84,8 +92,10 @@ not the one that writes the most elaborate plan.
 
 **This is a vertical Agent, not a framework.** The tool set is the comic
 production stage set (`read_chapter` … `export`); there is no dynamic tool
-creation, no multi-agent runtime, and no plugin marketplace. The pipeline is the
-runtime; the Agent is the product.
+creation, no general multi-agent runtime, and no plugin marketplace. The
+optional `--team` mode is four fixed comic roles over one supervisor and one
+checkpoint, not an orchestration framework. The pipeline is the runtime; the
+Agent is the product.
 
 <p align="center">
   <img src="assets/readme/section-how.svg" width="100%" alt="How it works" />
@@ -135,6 +145,10 @@ Run the director on the bundled scene:
 ```bash
 uv run inkstone agent --book examples/scene1.txt --out comic_out/agent \
   --image-budget 4 --chat-budget 20 --max-turns 16 --require-review
+
+# Optional: fixed specialist workers over the same checkpoint and tools
+uv run inkstone agent --book examples/scene1.txt --out comic_out/team \
+  --team --max-delegations 2 --max-worker-turns 3 --image-budget 4
 ```
 
 Inspect without paying for a turn, resume after a pause, or evaluate the run:
@@ -215,6 +229,9 @@ keys, and the knowledge provenance digest.
 | `artifact_cas_coverage` | every drawn panel has a CAS manifest |
 | `review_packet` | `review/manifest.json` exists |
 | `knowledge_provenance` | retrieved documents carry a digest recorded in the manifest |
+| `handoff_completeness` | every specialist handoff records role, task, status and actions |
+| `gate_refusal_rate` | gate refusals over gate + export events; above half warns |
+| `human_intervention_count` | answers, gate refusals and rebuilds; zero passes |
 
 `--strict` exits non-zero on any `fail`. CI runs it on
 `tests/fixtures/agent_run`, and `tests/fixtures/agent_gate_blocked` asserts that
@@ -262,7 +279,10 @@ The comic domain is the runtime the Agent drives:
   `$INKSTONE_KNOWLEDGE_DIR`) with a draft → approved → expired lifecycle, an
   append-only `audit.jsonl`, and a provenance digest recorded in the review
   manifest. The director retrieves approved, unexpired documents and injects
-  them through the harness `{{scene_notes}}` slot.
+  them through the harness `{{scene_notes}}` slot. Keyword retrieval is the
+  default; `INKSTONE_KNOWLEDGE_EMBEDDINGS=1` plus an OpenAI-compatible
+  `/embeddings` endpoint enables the optional vector path
+  (`inkstone knowledge backend` shows the non-secret status).
 - **MCP + Agent Skill** — `uv run inkstone mcp` serves the same commands over
   local stdio; `skills/inkstone-comic/SKILL.md` packages the workflow for a host
   agent. Both are optional surfaces over the same product.
@@ -291,6 +311,7 @@ loads it automatically). Model overrides (`--chat-model`, `--image-model`,
 | `INKSTONE_HARNESS_DIR` / `INKSTONE_HARNESS` | | — / `1` | Run with a harness tree; `0` forces the builtin tree. |
 | `INKSTONE_DATA_DIR` | | `~/.inkstone` | Shared quota, budget, lesson and data files. |
 | `INKSTONE_KNOWLEDGE_DIR` | | `docs/knowledge` (checkout) or `<data>/knowledge` | Markdown corpus for `inkstone knowledge` and the director. |
+| `INKSTONE_KNOWLEDGE_EMBEDDINGS` | | `0` | Optional vector retrieval. `1` requires `INKSTONE_EMBEDDINGS_BASE_URL` + `INKSTONE_EMBEDDINGS_MODEL` (OpenAI-compatible `/embeddings`); keyword remains the default. |
 | `INKSTONE_RENDER_MODE` | | `panel_compose` | `finished_page` and `storyboard` are explicit alternatives. |
 | `INKSTONE_PANEL_SIZE` / `INKSTONE_PAGE_SIZE` | | `1024x1024` / `1024x1536` | Canvas sizes; both fall back to `1024x1024` once when the provider rejects a size. |
 | `INKSTONE_LETTERING` | | `0` | Art-only pages by default; `1` / `--export-lettered` opts into text overlay. |
@@ -310,6 +331,9 @@ loads it automatically). Model overrides (`--chat-model`, `--image-model`,
   [github.com/phaethix/inkstone/releases/tag/v0.2.0](https://github.com/phaethix/inkstone/releases/tag/v0.2.0).
   `pyproject.toml` and the tag agree on `0.2.0`. The release notes list the
   known limits (Web Agent tab, multi-chapter planning) rather than hiding them.
+- Optional specialist workers, embedding retrieval, the expanded MCP tools and
+  the new eval proxies landed **after** `v0.2.0`. They are on `main` and
+  unreleased until the next tag; the release notes above do not claim them.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for released / prototype / next with
 acceptance checks.

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Optional specialist workers (`--team`).** One supervisor can delegate a
+  bounded task to a fixed screenwriter, painter, letterer or reviewer role. The
+  worker uses the same `AgentState`, tools and budgets; it cannot ask the user,
+  resolve an alias, export, finish or delegate again. Handoffs are recorded in
+  `agent_state.json` (schema 4), `agent_trace.jsonl` (`handoff` / `worker_turn`)
+  and the review manifest. Default stays single-director.
+- **Optional embedding retrieval.** An explicitly configured OpenAI-compatible
+  `/embeddings` endpoint can rank approved knowledge documents; vectors are
+  cached by text digest and the director records retrieval rounds + provenance.
+  Keyword retrieval remains the default and no endpoint/model/key is enabled
+  implicitly. `inkstone knowledge backend` shows non-secret status.
+- **MCP production operations and delivery proxies.** MCP adds read-only
+  status/gates/roles, local structure evidence, and gated local letter/export
+  (`confirm=true`), reusing `core/agent/operator.py`. Eval adds `handoff_completeness`,
+  `gate_refusal_rate` and `human_intervention_count`; absent evidence stays
+  `absent`.
+
 ### Changed
 - Demo and README now state that the committed offline fixture was recorded with
   a **scripted chat provider and a fake image provider**. It exercises the loop,
