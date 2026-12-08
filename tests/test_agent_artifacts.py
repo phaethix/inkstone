@@ -155,3 +155,13 @@ def test_retrieved_knowledge_has_a_recorded_provenance_digest(tmp_path):
 
     report = evaluate(tmp_path)
     assert report.metric("knowledge_provenance").status == "pass"
+
+
+def test_the_agent_fixture_store_verifies_with_the_project_catalog():
+    """Agent manifests use CAS/index too; `inkstone verify` must accept them."""
+    from core.comic.cas import verify
+    from core.pipelines.stage_registry import AGENT_MANIFEST_STAGES, manifest_stages
+
+    fixture = Path(__file__).parent / "fixtures" / "agent_run"
+    assert AGENT_MANIFEST_STAGES <= manifest_stages()
+    assert verify(fixture, allowed_stages=manifest_stages()) == []

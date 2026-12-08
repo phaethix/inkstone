@@ -107,9 +107,18 @@ _INPUT_SOURCES: dict[str, dict[str, str]] = {
 }
 
 
+# Artifacts written by the Agent director. They use the same CAS/index format
+# as the pipeline but are not scheduled by it, so they carry a manifest stage
+# without a StageSpec/StageContract. `verify` and `migrate` must accept them or
+# a director run's store looks corrupt to the project tools.
+AGENT_MANIFEST_STAGES: frozenset[str] = frozenset(
+    {"agent.render_panel", "agent.compose_page", "agent.export"}
+)
+
+
 def manifest_stages() -> frozenset[str]:
     """Every ``stage`` string a current manifest may carry."""
-    return frozenset(spec.manifest_stage for spec in _SPECS)
+    return frozenset(spec.manifest_stage for spec in _SPECS) | AGENT_MANIFEST_STAGES
 
 
 def stage_spec(name: str) -> StageSpec:
