@@ -3,6 +3,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from core.comic.adaptation import assign_panel_beat_ids, stamp_page_panel_beats
 from core.pipelines.creative_comic import _structure_fingerprint, creative_comic
 from core.schemas import (
@@ -20,6 +22,11 @@ from tests.test_creative_comic import FakeChat, FakeImage, _fake_export_pdf
 from tests.test_finished_page_pipeline import FakeChat as FinishedChat
 from tests.test_finished_page_pipeline import FakeImage as FinishedImage
 from tests.test_finished_page_pipeline import _fake_export_pdf as _fake_page_export
+
+
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
 
 
 def test_a_required_beat_is_written_onto_a_panel_and_an_unknown_id_is_dropped():

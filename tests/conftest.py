@@ -13,3 +13,15 @@ def _default_render_mode(monkeypatch):
     """
     monkeypatch.setenv("INKSTONE_RENDER_MODE", "panel_compose")
     monkeypatch.setenv("INKSTONE_LETTERING", "0")
+
+
+@pytest.fixture
+def storyboard_mode(monkeypatch):
+    """Opt a legacy module into the storyboard render mode explicitly.
+
+    ``_default_render_mode`` keeps the suite on the product default
+    (``panel_compose``). A module whose fake chat only answers the storyboard
+    stage declares this fixture in its own autouse fixture instead of relying on
+    a global override, so the production default stays covered everywhere else.
+    """
+    monkeypatch.setenv("INKSTONE_RENDER_MODE", "storyboard")

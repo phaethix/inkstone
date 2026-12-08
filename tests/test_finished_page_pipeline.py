@@ -69,7 +69,7 @@ class RecordingImage(FakeImage):
         self.prompts: list[str] = []
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             self.prompts.append(prompt)
         return await super().generate_single_image(prompt, reference_image_paths, size, **kw)
 
@@ -318,8 +318,9 @@ def test_finished_page_mode_writes_generated_pages(tmp_path, monkeypatch):
     chat, img = FakeChat(), FakeImage()
     proj = asyncio.run(creative_comic(src, output_dir=str(tmp_path), chat=chat, image=img))
 
-    # The exported book is art-only: proj.pages names the blank pages that
-    # were bound, not the lettered pages with deferred speech bubbles.
+    # This module opts into the lettered export path (see `_creative_comic`
+    # above): proj.pages names the lettered pages that were bound, while the
+    # blank art-only projections stay next to them under pages/blank/.
     page_files = sorted((tmp_path / "pages").glob("page_*.png"))
     assert page_files
     blank_files = sorted((tmp_path / "pages" / "blank").glob("page_*.png"))
@@ -340,7 +341,7 @@ def test_finished_page_mode_writes_generated_pages(tmp_path, monkeypatch):
     assert Path(generated_page.local).exists()
 
     assert proj.pdf and Path(proj.pdf).exists()
-    assert proj.pages == [str(p) for p in blank_files]
+    assert proj.pages == [str(p) for p in page_files]
 
     assert img.calls == 2  # 1 portrait + 1 page
     assert chat.calls == 4  # extract + reconcile + extract_key_beats + plan_comic_pages
@@ -391,7 +392,7 @@ def test_finished_page_mode_writes_generated_pages(tmp_path, monkeypatch):
     assert all(row["prompt_hash"] for row in intents)
     logged = (tmp_path / "runs.jsonl").read_text(encoding="utf-8")
     assert "portrait of a farmer" not in logged
-    assert "Finished readable" not in logged
+    assert "Finished manga page" not in logged
     assert "You are a comic scriptwriter" not in logged
 
 
@@ -604,7 +605,7 @@ class RejectingPageImage(FakeImage):
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
         self.calls += 1
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             raise RuntimeError("Agnes image error: content_policy_violation: page rejected")
         return FakeImageOutput()
 
@@ -663,7 +664,7 @@ class SizeRejectThenOkImage(FakeImage):
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
         self.calls += 1
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             self.page_sizes.append(size)
             if size == "1024x1536":
                 raise RuntimeError("Agnes image error: invalid size 1024x1536 is not supported")
@@ -782,7 +783,7 @@ class SquareOnlyAfterReject(FakeImage):
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
         self.calls += 1
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             self.page_sizes.append(size)
             if size == "1024x1536":
                 raise RuntimeError("rejected size was requested again")
@@ -872,7 +873,7 @@ class FailOncePageImage(FakeImage):
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
         self.calls += 1
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             self.page_attempts += 1
             self.prompts.append(prompt)
             if self.page_attempts == 1:
@@ -1040,7 +1041,7 @@ class RecordingRefsImage(FakeImage):
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
         refs = list(reference_image_paths or [])
-        if "Finished readable manga/comic page" in prompt:
+        if "Finished manga page" in prompt:
             self.page_refs.append(refs)
         else:
             self.portrait_refs.append(refs)
@@ -1153,7 +1154,7 @@ class _OrderImage(FakeImage):
         self.log = log
 
     async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
-        kind = "page" if "Finished readable manga/comic page" in prompt else "portrait"
+        kind = "page" if "Finished manga page" in prompt else "portrait"
         self.log.append(kind)
         return await super().generate_single_image(prompt, reference_image_paths, size, **kw)
 
