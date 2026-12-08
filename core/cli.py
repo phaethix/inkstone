@@ -1951,9 +1951,13 @@ def main() -> None:
     """统一 CLI 入口：所有运行方式都从 ``uv run inkstone <command>`` 进入。"""
     # 统一加载 repo 根 .env，使任何子命令（含 web）都能读到凭据。
     load_dotenv()
-    # 后向兼容：无子命令时默认走 generate（如 `inkstone book.txt`）。
-    # -h/--help 不插入，否则 `inkstone --help` 会误显示 generate 的帮助。
-    first = sys.argv[1] if len(sys.argv) > 1 else ""
+    # A bare invocation is a request for the command map, not an implicit
+    # image-spending run. `inkstone book.txt` still routes to generate (the
+    # batch shortcut); `inkstone agent ...` is the documented primary path.
+    if not sys.argv[1:]:
+        _build_parser().print_help()
+        return
+    first = sys.argv[1]
     if first not in (
         "generate",
         "gate",

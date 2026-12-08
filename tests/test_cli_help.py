@@ -58,3 +58,17 @@ def test_subcommand_help_is_not_polluted_by_top_level_epilog(monkeypatch, capsys
     out = capsys.readouterr().out
     assert "--fresh" in out
     assert "Quick start" not in out
+
+
+def test_bare_invocation_prints_help_instead_of_spending(monkeypatch, capsys):
+    """A bare `inkstone` must not start an image-spending generate run."""
+    monkeypatch.setattr(sys, "argv", ["inkstone"])
+
+    def _fail(*_args, **_kwargs):
+        raise AssertionError("bare invocation must not dispatch a command")
+
+    monkeypatch.setattr(cli, "_run_generate", _fail)
+    cli.main()
+    out = capsys.readouterr().out
+    assert "comic-production Agent" in out
+    assert "agent" in out
