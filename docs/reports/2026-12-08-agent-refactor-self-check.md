@@ -36,8 +36,13 @@ draft/approve/expire lifecycle, audit rows, and a provenance digest.
 | `3cb55c7` | `export_gate_clear` recomputes completeness and review gates |
 | `93d3f03` | Record the resolved stop file in the review manifest |
 | `c40face` | Roadmap separates open-source readiness from a tagged release |
+| `a4252a9` | Schema references updated to 3 |
+| `0f5a663` | Integration test: a changed panel prompt redraws a completed chunk |
+| `094ea3b` | A bare `inkstone` prints the command map instead of spending |
+| `3eac136` | Knowledge/eval rows marked released |
+| `1588a52` | ONBOARDING calls the director the primary control surface |
 
-The code/docs diff spans 74 files before the final documentation commits.
+Final diff: **76 files, +4,240 / −634** against `ff4164f^`.
 
 ## 3. Verification (run locally, in this workspace)
 
@@ -49,7 +54,7 @@ The sandbox blocks writes to `~/.cache/uv`; commands were run with
 | `uv sync --extra dev` | OK (resolved to the current lock; ruff 0.17.6) |
 | `uv run ruff check .` | `All checks passed!` |
 | `uv run ruff format --check .` | `398 files already formatted` |
-| `uv run pytest` | **1,734 tests collected; suite completes with exit 0** (only pre-existing skips; no failures) |
+| `uv run pytest` | **1,737 tests collected; suite completes with exit 0** (only pre-existing skips; no failures) |
 | `uv run inkstone eval --run tests/fixtures/agent_run --strict` | **14 pass, 0 warn, 0 fail, 0 absent**, exit 0 |
 | `uv run inkstone eval --run tests/fixtures/agent_gate_blocked --strict` | exit 1, `export_gate_clear` `fail` with the unresolved alias pair |
 | `./examples/agent_demo.sh inspect` | prints the fixture eval and the review manifest; no network |
