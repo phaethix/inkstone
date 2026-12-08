@@ -111,3 +111,78 @@ def test_panel_page_chunk_complete_false_after_a_lettering_change(tmp_path):
         update={"lettering_version": "older"}
     )
     assert not panel_page_chunk_complete(state, pageset, tmp_path, 0)
+
+
+def test_compose_key_changes_with_plan_lettering_and_panel_bytes(tmp_path):
+    """Issue #99: a completed panel_compose chunk must miss when the plan,
+    lettering mode, font, or panel art changed. The key is what resume reads."""
+    from core.pipelines.resume import panel_page_compose_key
+
+    plan = ComicPagePlan(
+        page_id="p1",
+        panels=[PagePanelSpec(panel_id="1"), PagePanelSpec(panel_id="2")],
+    )
+    pageset = ComicPagePlanSet(pages=[plan])
+    state = _state_with(pageset, tmp_path, panels_done=True, pages_done=True)
+    page = state.generated.pages["c0000-p0000"]
+    panel_bytes = [
+        Path(state.generated.panels[page_panel_state_key(0, 0, index)].local).read_bytes()
+        for index in range(2)
+    ]
+    key = panel_page_compose_key(plan, panel_bytes, resolved_size="1024x1024", lettering=False)
+    page.render_action_key = key
+
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0, lettering=False)
+
+    # A lettering-mode change recomposes (the font overlay appears or leaves).
+    assert not panel_page_chunk_complete(state, pageset, tmp_path, 0, lettering=True)
+
+    # A plan change (new layout or new dialogue) recomposes.
+    changed = plan.model_copy(deep=True)
+    changed.panels[0].dialogue = "new line"
+    state.page_cache["0"] = ComicPagePlanSet(pages=[changed])
+    assert not panel_page_chunk_complete(state, state.page_cache["0"], tmp_path, 0, lettering=False)
+
+
+def test_prompt_change_makes_a_recorded_panel_incomplete(tmp_path):
+    """The chunk shortcut must not reuse a panel painted from an older prompt."""
+    plan = ComicPagePlan(
+        page_id="p1",
+        panels=[PagePanelSpec(panel_id="1"), PagePanelSpec(panel_id="2")],
+    )
+    pageset = ComicPagePlanSet(pages=[plan])
+    state = _state_with(pageset, tmp_path, panels_done=True, pages_done=True)
+
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0)
+    assert not panel_page_chunk_complete(
+        state,
+        pageset,
+        tmp_path,
+        0,
+        panel_key=lambda plan, spec: "sha256:different-prompt",
+    )
+
+
+def test_changed_panel_art_recomposes_the_page(tmp_path):
+    from core.pipelines.resume import panel_page_compose_key
+
+    plan = ComicPagePlan(
+        page_id="p1",
+        panels=[PagePanelSpec(panel_id="1"), PagePanelSpec(panel_id="2")],
+    )
+    pageset = ComicPagePlanSet(pages=[plan])
+    state = _state_with(pageset, tmp_path, panels_done=True, pages_done=True)
+    page = state.generated.pages["c0000-p0000"]
+    paths = [
+        Path(state.generated.panels[page_panel_state_key(0, 0, index)].local) for index in range(2)
+    ]
+    page.render_action_key = panel_page_compose_key(
+        plan,
+        [path.read_bytes() for path in paths],
+        resolved_size="1024x1024",
+        lettering=False,
+    )
+    assert panel_page_chunk_complete(state, pageset, tmp_path, 0, lettering=False)
+
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(paths[0])
+    assert not panel_page_chunk_complete(state, pageset, tmp_path, 0, lettering=False)

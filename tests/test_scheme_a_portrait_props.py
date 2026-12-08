@@ -49,7 +49,7 @@ def test_portrait_sent_prompt_applies_the_prop_strip():
     text = open(cc.__file__, encoding="utf-8").read()
     marker = text.index("def _portrait_sent_prompt")
     body = text[marker : text.index("async def _render_portrait", marker)]
-    assert "_strip_portrait_props" in body, "portrait renderer still sends the prop"
+    assert "_portrait_identity_text" in body, "portrait renderer still sends the prop"
 
 
 def test_portrait_key_material_uses_the_stripped_prompt():

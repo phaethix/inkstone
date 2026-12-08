@@ -28,7 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from core.comic.artifact_projection import drop_page_artifact
-from core.comic.cas import letter_action_key, read_manifest_entry, stored_output
+from core.comic.cas import action_key, letter_action_key, read_manifest_entry, stored_output
 from core.comic.env_snapshot import h_env
 from core.comic.identity import page_state_key
 from core.comic.lettering_lang import scrub_lettering_panel
@@ -40,6 +40,7 @@ from core.comic.visual_bible import (
     resolve_panel_stage_refs,
 )
 from core.comic.voice import sanitize_plan_voice
+from core.config import panel_size
 from core.pipelines.reconcile import is_within
 from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec, ProjectState
 
@@ -110,6 +111,46 @@ def page_panel_state_key(chunk_index: int, page_index: int, panel_index: int) ->
     return f"{page_state_key(chunk_index, page_index)}-g{panel_index:04d}"
 
 
+# Version of the local page composer. Bump when layout, panel order or the
+# lettering overlay changes shape: a completed panel_compose chunk must be
+# recomposed, and an unchanged page must stay cached (issue #99).
+PANEL_COMPOSE_LAYOUT_VERSION = "panel_compose_v2"
+PANEL_COMPOSE_STAGE_SRC = "core.pipelines.resume.panel_compose"
+
+
+def panel_page_compose_key(
+    plan: ComicPagePlan,
+    panel_bytes: list[bytes],
+    *,
+    resolved_size: str,
+    lettering: bool,
+) -> str:
+    """Content identity of one locally composed panel_compose page.
+
+    Covers the plan (layout + lettering text), the exact panel art bytes, the
+    accepted canvas size, the lettering flag, and the font digest (through
+    ``h_env`` in the letter scope). A font, size, layout or plan change misses
+    the key, so the page is recomposed; the image calls are untouched.
+    """
+    plan_text = plan_json(plan)
+    inputs = [
+        "sha256:" + hashlib.sha256(plan_text.encode("utf-8")).hexdigest(),
+        *("sha256:" + hashlib.sha256(data).hexdigest() for data in panel_bytes),
+    ]
+    env = h_env(
+        text=plan_text,
+        resolved_size=resolved_size,
+        scope="letter" if lettering else "render",
+    )
+    return action_key(
+        stage="compose.page",
+        stage_src=PANEL_COMPOSE_STAGE_SRC,
+        inputs=inputs,
+        params={"layout_version": PANEL_COMPOSE_LAYOUT_VERSION, "lettering": lettering},
+        env=env,
+    )
+
+
 def panel_page_chunk_complete(
     state: ProjectState,
     pageset: ComicPagePlanSet,
@@ -117,6 +158,8 @@ def panel_page_chunk_complete(
     chunk_index: int,
     *,
     panel_refs: Callable[[PagePanelSpec], list[str]] | None = None,
+    panel_key: Callable[[ComicPagePlan, PagePanelSpec], str] | None = None,
+    lettering: bool | None = None,
 ) -> bool:
     """True when every planned page's panels are generated or policy-skipped.
 
@@ -128,6 +171,12 @@ def panel_page_chunk_complete(
     panel. A panel painted with a different reference set is not complete:
     a character whose portrait was missing when the panel was painted must be
     redrawn once the portrait is available, or the stranger stays on the page.
+
+    ``panel_key`` returns the *current* render key for a panel. It includes the
+    prompt, size and reference hashes, so a prompt or panel-size change makes a
+    recorded panel incomplete even though its file still exists. ``lettering``
+    enables the compose-key check: the plan, panel bytes, font and layout
+    version must still produce the recorded page (issue #99).
     """
     for page_index, plan in enumerate(pageset.pages):
         page_key = page_state_key(chunk_index, page_index)
@@ -144,22 +193,34 @@ def panel_page_chunk_complete(
             return False
         if rec.lettering_version != LETTERING_VERSION:
             return False
+        panel_bytes: list[bytes] = []
         for panel_index in range(len(plan.panels)):
-            panel_key = page_panel_state_key(chunk_index, page_index, panel_index)
-            if panel_key in state.skipped:
+            panel_state_key = page_panel_state_key(chunk_index, page_index, panel_index)
+            if panel_state_key in state.skipped:
                 continue
-            if panel_key in state.stale_panels:
+            if panel_state_key in state.stale_panels:
                 return False
-            gen = state.generated.panels.get(panel_key)
-            if gen is None or panel_key not in state.panels_done:
+            gen = state.generated.panels.get(panel_state_key)
+            if gen is None or panel_state_key not in state.panels_done:
                 return False
             if not _reference_hashes_current(gen.reference_hashes, output_dir):
                 return False
-            if panel_refs is not None and set(gen.reference_hashes) != set(
-                panel_refs(plan.panels[panel_index])
-            ):
+            spec = plan.panels[panel_index]
+            if panel_refs is not None and set(gen.reference_hashes) != set(panel_refs(spec)):
+                return False
+            if panel_key is not None and gen.render_action_key != panel_key(plan, spec):
                 return False
             if not is_within(gen.local, output_dir) or not Path(gen.local).exists():
+                return False
+            panel_bytes.append(Path(gen.local).read_bytes())
+        if lettering is not None:
+            expected = panel_page_compose_key(
+                plan,
+                panel_bytes,
+                resolved_size=rec.resolved_size or panel_size(),
+                lettering=lettering,
+            )
+            if rec.render_action_key != expected:
                 return False
     return True
 

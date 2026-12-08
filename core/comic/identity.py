@@ -27,7 +27,8 @@ _HIGH_CONFIDENCE_MARKERS = (
 )
 
 # Page-panel state key: the page key plus one grid segment (``…-gNNNN``).
-_PAGE_PANEL_KEY_RE = re.compile(r"^c\d{4}-p\d{4}-g\d{4}$")
+_PAGE_KEY_RE = re.compile(r"^c(\d{4})-p(\d{4})$")
+_PAGE_PANEL_KEY_RE = re.compile(r"^c(\d{4})-p(\d{4})-g(\d{4})$")
 
 # Chinese literary nicknames often embed animal/plant glyphs metaphorically
 # (虎妞, 凤姐). A camera sees a person; the image prompt states that plainly.
@@ -591,14 +592,59 @@ def dismiss_character_alias(
     state.needs_review = [s for s in state.needs_review if not _same_alias(s, new_name, candidate)]
 
 
+def _parent_page_key(key: str) -> str:
+    """The page a ``cNNNN-pMMMM-gKKKK`` panel key belongs to."""
+    match = _PAGE_PANEL_KEY_RE.match(key)
+    if match is None:
+        return key
+    return f"c{match.group(1)}-p{match.group(2)}"
+
+
+def _child_panel_keys(state: ProjectState, page_key: str) -> set[str]:
+    """Panel keys of one page, from every state set that can hold them."""
+    prefix = f"{page_key}-g"
+    keys = set(state.panels_done) | set(state.skipped) | set(state.stale_panels)
+    return {key for key in keys if key.startswith(prefix)}
+
+
 def force_regen_panels(state: ProjectState, keys: list[str]) -> None:
-    """Mark panel keys for regeneration (clears done/skipped; adds stale)."""
+    """Mark panel keys for regeneration (clears done/skipped; adds stale).
+
+    A page-panel key (``c0000-p0000-g0000``) also clears the page's skip: the
+    redraw is painted on the next run, and a page still marked skipped would be
+    left out of the book (issue #97/#98). A plain ``c0000-p0000`` key is a
+    storyboard panel key and stays a panel key here; page routing lives in
+    :func:`force_regen_page`, because the key shapes are identical.
+    """
     key_set = set(keys)
+    page_keys: set[str] = set()
+    for key in key_set:
+        if _PAGE_PANEL_KEY_RE.match(key):
+            page_keys.add(_parent_page_key(key))
     state.panels_done = [k for k in state.panels_done if k not in key_set]
     state.skipped = [k for k in state.skipped if k not in key_set]
     stale = set(state.stale_panels)
     stale.update(key_set)
     state.stale_panels = sorted(stale)
+    state.pages_done = [k for k in state.pages_done if k not in page_keys]
+    state.skipped_pages = [k for k in state.skipped_pages if k not in page_keys]
+    for key in key_set | page_keys:
+        state.tombstones.pop(key, None)
+
+
+def force_regen_page(state: ProjectState, page_key: str) -> None:
+    """Repaint one whole page: release its skip, its children, its tombstone."""
+    state.pages_done = [k for k in state.pages_done if k != page_key]
+    state.skipped_pages = [k for k in state.skipped_pages if k != page_key]
+    if page_key not in state.stale_pages:
+        state.stale_pages.append(page_key)
+    children = _child_panel_keys(state, page_key)
+    state.panels_done = [k for k in state.panels_done if k not in children]
+    state.skipped = [k for k in state.skipped if k not in children]
+    state.stale_panels = [k for k in state.stale_panels if k not in children]
+    state.tombstones.pop(page_key, None)
+    for child in children:
+        state.tombstones.pop(child, None)
 
 
 def clear_tombstones(state: ProjectState, keys: list[str]) -> list[str]:
@@ -633,6 +679,13 @@ def clear_tombstones(state: ProjectState, keys: list[str]) -> list[str]:
         state.panels_done = [k for k in state.panels_done if k not in key_set]
         state.skipped = [k for k in state.skipped if k not in key_set]
         state.stale_panels = [k for k in state.stale_panels if k not in key_set]
+        # The page that owns the panel also holds the skip that kept it out of
+        # the book. Releasing only the panel tombstone left
+        # ``panel_page_chunk_complete`` free to call the chunk done with no
+        # panel file on disk (issue #97).
+        parent_keys = {_parent_page_key(key) for key in key_set if _PAGE_PANEL_KEY_RE.match(key)}
+        state.skipped_pages = [k for k in state.skipped_pages if k not in parent_keys]
+        state.pages_done = [k for k in state.pages_done if k not in parent_keys]
     return released
 
 

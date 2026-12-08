@@ -39,7 +39,15 @@ def _reset_out_dir(out: str | Path) -> None:
     root; create nothing when the directory does not yet exist (the pipeline
     does that itself). The source text lives outside ``out`` and is untouched.
     """
-    path = Path(out).expanduser().resolve()
+    raw = Path(out).expanduser()
+    # ``resolve()`` follows a symlinked ``--out``. Refusing the link is the
+    # only safe answer: the documented meaning of ``--fresh`` is "delete this
+    # project directory", never "delete whatever tree this link points at".
+    if raw.is_symlink():
+        raise ValueError(
+            f"refusing --fresh on a symlinked output directory: {raw} -> {raw.resolve()}"
+        )
+    path = raw.resolve()
     unsafe = {Path.home().resolve(), Path("/"), Path.cwd().resolve()}
     if path in unsafe or not path.name or path == path.anchor:
         raise ValueError(f"refusing --fresh on unsafe output directory: {path}")

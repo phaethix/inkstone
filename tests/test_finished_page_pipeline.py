@@ -1351,3 +1351,107 @@ def test_beats_and_page_plan_manifests_survive_a_lost_cache(tmp_path, monkeypatc
     # re-established once; the page plan itself must not be repeated.
     assert second.page_plan_calls == 0
     assert any((tmp_path / "pages").glob("page_*.png"))
+
+
+class PanelSizeRejectThenOkImage(FakeImage):
+    """Panel canvas rejected once; the square fallback succeeds."""
+
+    def __init__(self):
+        super().__init__()
+        self.sizes: list[str | None] = []
+
+    async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
+        self.calls += 1
+        self.sizes.append(size)
+        if size == "1536x1024":
+            raise RuntimeError("Agnes image error: invalid size 1536x1024 is not supported")
+        return FakeImageOutput()
+
+
+@patch("core.comic.export.ExportEngine.export_pdf", _fake_export_pdf)
+def test_panel_compose_falls_back_to_square_with_one_render_charge(tmp_path, monkeypatch):
+    """Issue #100: a rejected panel size aborted the default render mode."""
+    monkeypatch.setenv("INKSTONE_PANEL_SIZE", "1536x1024")
+    out = tmp_path / "out"
+    data = tmp_path / "data"
+    img = PanelSizeRejectThenOkImage()
+    proj = asyncio.run(
+        _creative_comic_impl(
+            "第一章\n福贵在村口。",
+            output_dir=str(out),
+            chat=FakeChat(),
+            image=img,
+            budget=_render_budget(render=1),
+            data_dir=data,
+            render_mode="panel_compose",
+        )
+    )
+
+    assert "c0000-p0000" in proj.state.pages_done
+    assert proj.state.rejected_panel_size == "1536x1024"
+    assert proj.state.generated.pages["c0000-p0000"].resolved_size == "1024x1024"
+    assert img.sizes.count("1536x1024") == 1
+    assert img.sizes.count("1024x1024") >= 2  # the portrait plus the panel fallback
+    assert _quota_stages(data).count("render") == 1
+
+
+class PanelPolicyThenOkImage(FakeImage):
+    """Reject one panel with explicit policy evidence, then draw normally."""
+
+    def __init__(self, *, reject_first: bool = False):
+        super().__init__()
+        self.reject_first = reject_first
+        self.panel_attempts = 0
+
+    async def generate_single_image(self, prompt, reference_image_paths=None, size=None, **kw):
+        self.calls += 1
+        if "Exactly 1 character in this panel" in prompt:
+            self.panel_attempts += 1
+            if self.reject_first and self.panel_attempts == 1:
+                raise RuntimeError("content policy violation")
+        return FakeImageOutput()
+
+
+@patch("core.comic.export.ExportEngine.export_pdf", _fake_export_pdf)
+def test_retry_after_a_panel_policy_rejection_puts_the_page_back(tmp_path):
+    """Issues #97/#98: Retry/rebuild must release the page skip so the redrawn
+    page re-enters export instead of staying a permanent hole."""
+    from core.comic.identity import force_regen_panels
+    from core.pipelines.resume import finished_plan_files
+
+    out = tmp_path / "out"
+    data = tmp_path / "data"
+    first = PanelPolicyThenOkImage(reject_first=True)
+    proj = asyncio.run(
+        _creative_comic_impl(
+            "第一章\n福贵在村口。",
+            output_dir=str(out),
+            chat=FakeChat(),
+            image=first,
+            budget=_render_budget(render=1),
+            data_dir=data,
+            render_mode="panel_compose",
+        )
+    )
+    assert "c0000-p0000" in proj.state.skipped_pages
+
+    force_regen_panels(proj.state, ["c0000-p0000-g0000"])
+    proj.state.save(out / "state.json")
+
+    second = PanelPolicyThenOkImage()
+    retried = asyncio.run(
+        _creative_comic_impl(
+            "第一章\n福贵在村口。",
+            output_dir=str(out),
+            chat=FakeChat(),
+            image=second,
+            budget=_render_budget(render=1),
+            data_dir=tmp_path / "data2",
+            render_mode="panel_compose",
+            panel_keys=["c0000-p0000-g0000"],
+        )
+    )
+
+    assert retried.state.skipped_pages == []
+    assert "c0000-p0000" in retried.state.pages_done
+    assert len(finished_plan_files(retried.state, out / "pages")) == 1

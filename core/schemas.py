@@ -1332,6 +1332,11 @@ class GeneratedPanel(BaseModel):
     local: str
     chunk_index: int = 0
     panel_index: int = 0
+    # Page position inside the chunk. ``panel_index`` restarts at 0 on every
+    # page in ``panel_compose`` mode, so (chunk, panel) cannot express reading
+    # order on its own. ``None`` on storyboard/legacy records: the key is still
+    # positional there and the web reader falls back to it.
+    page_index: int | None = None
     source_panel_id: str = ""
     # Content hashes of the character portraits supplied as i2i references.
     reference_hashes: dict[str, str] = Field(default_factory=dict)
@@ -1796,6 +1801,9 @@ class ProjectState(BaseModel):
     # Configured page size the provider rejected. The next render starts at the
     # square fallback and does not pay for the rejected size again.
     rejected_page_size: str = ""
+    # Same record for panel_compose: the configured panel/shape size the
+    # provider refused, so later panels skip it instead of paying twice.
+    rejected_panel_size: str = ""
     # Phase 0f: minimal tombstone, keyed by page state key. §6 requires a
     # rejection to be a *hit* on resume (no external call re-issued), with its
     # ``outcome``/``reason`` preserved so a human can audit and override it.

@@ -164,12 +164,14 @@ def _positive_image_prompt(text: str, *, locks: tuple[str, ...] = _POSITIVE_LOCK
     return finalize_image_prompt(text, locks=locks)
 
 
-def _strip_source_quotes(text: str) -> str:
+def strip_source_quotes(text: str) -> str:
     """Drop the trailing ``; source: “…”`` evidence block from an L1 string."""
     if not text:
         return ""
     return _SOURCE_QUOTES_RE.sub("", text).strip(" ,;")
 
+
+_strip_source_quotes = strip_source_quotes
 
 _PLACEHOLDER_L1_RE = re.compile(r"⚠|unverified evidence|generic placeholder")
 
@@ -245,10 +247,10 @@ def _character_desc_for_prompt(
             canon_desc = l1_from_canon(canon, stage)
             if canon_desc:
                 return harden_human_identity_prompt(
-                    name, _strip_source_quotes(_strip_scene_palette(canon_desc, ""))
+                    name, strip_source_quotes(_strip_scene_palette(canon_desc, ""))
                 )
     return harden_human_identity_prompt(
-        name, _strip_source_quotes(_strip_scene_palette(asset.l1_prompt or "", ""))
+        name, strip_source_quotes(_strip_scene_palette(asset.l1_prompt or "", ""))
     )
 
 
@@ -688,7 +690,7 @@ def render_page_panel_prompt(
                 asset = fallback
         if asset is not None:
             desc = _character_desc_for_prompt(name, asset, visual_bible)
-            desc = _strip_scene_palette(_strip_source_quotes(desc), scene)
+            desc = _strip_scene_palette(strip_source_quotes(desc), scene)
             # Character descriptions carry the bible's per-character palette
             # notes, written as scenery ("mist tones drawn from the river
             # light") or as props ("worn wood brown on the old guitar"): the

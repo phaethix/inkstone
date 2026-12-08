@@ -127,3 +127,54 @@ def test_chunk_complete_true_when_all_panels_skipped(tmp_path):
         skipped=["c0000-p0000", "c0000-p0001"],
     )
     assert _chunk_complete(state, board, tmp_path, 0) is True
+
+
+def test_panel_compose_progress_uses_the_page_plan_denominator():
+    """Issue #101: the default mode counted 8 storyboard panels per chunk."""
+    from core.pipelines.progress import page_panel_progress_counts
+    from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec
+
+    pages = ComicPagePlanSet(
+        pages=[
+            ComicPagePlan(
+                page_id="p1", panels=[PagePanelSpec(panel_id="1"), PagePanelSpec(panel_id="2")]
+            ),
+            ComicPagePlan(
+                page_id="p2", panels=[PagePanelSpec(panel_id="3"), PagePanelSpec(panel_id="4")]
+            ),
+        ]
+    )
+    state = ProjectState(
+        project_id="p",
+        render_mode="panel_compose",
+        page_cache={"0": pages},
+        panels_done=["c0000-p0000-g0000", "c0000-p0000-g0001", "c0000-p0001-g0000"],
+    )
+
+    done, planned = page_panel_progress_counts(state, total_chunks=1)
+    assert (done, planned) == (3, 4)
+
+    pct = estimate_progress(state, total_chunks=1)
+    # planning slice + 0.8 * 3/4; the old denominator produced 3/8.
+    assert 0.60 <= pct < 0.90
+
+
+def test_panel_compose_progress_counts_skipped_pages_as_finished():
+    from core.pipelines.progress import page_panel_progress_counts
+    from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec
+
+    pages = ComicPagePlanSet(
+        pages=[
+            ComicPagePlan(
+                page_id="p1", panels=[PagePanelSpec(panel_id="1"), PagePanelSpec(panel_id="2")]
+            )
+        ]
+    )
+    state = ProjectState(
+        project_id="p",
+        render_mode="panel_compose",
+        page_cache={"0": pages},
+        skipped_pages=["c0000-p0000"],
+    )
+    done, planned = page_panel_progress_counts(state, total_chunks=1)
+    assert (done, planned) == (2, 2)

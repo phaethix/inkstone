@@ -142,6 +142,9 @@ def record_page_artifact(state: ProjectState, page_key: str, page: GeneratedPage
 
     # A stale marker is cleared only after successful artifact recording.
     state.stale_pages = [key for key in state.stale_pages if key != page_key]
+    # A page that was actually drawn is no longer content-skipped. Leaving the
+    # key here hid the redrawn page from export and the reader (issue #98).
+    state.skipped_pages = [key for key in state.skipped_pages if key != page_key]
 
 
 def drop_page_artifact(state: ProjectState, page_key: str) -> None:

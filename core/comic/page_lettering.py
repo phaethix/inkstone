@@ -10,7 +10,7 @@ from core.comic.lettering_lang import sanitize_lettering_text, source_lettering_
 from core.schemas import ComicPagePlan
 
 # Bump when overlay geometry/chrome behavior changes so resume can re-letter blanks.
-LETTERING_VERSION = "deferred_v4"
+LETTERING_VERSION = "deferred_v5"
 
 _MARGIN_FRAC = 0.04
 _MAX_W_FRAC = 0.36

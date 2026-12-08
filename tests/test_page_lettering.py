@@ -225,7 +225,7 @@ def test_resolve_strips_pinyin_before_overlay():
     jobs = resolve_lettering_jobs(plan, source_text="祥子在北平。")
     assert len(jobs) == 1
     assert jobs[0][2] == "海甸的小店，三日昏迷"
-    assert LETTERING_VERSION == "deferred_v4"
+    assert LETTERING_VERSION == "deferred_v5"
 
 
 def test_short_dialogue_stays_on_one_line_after_box_fit():

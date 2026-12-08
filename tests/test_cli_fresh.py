@@ -116,3 +116,18 @@ def test_cli_generate_dispatches_fresh_flag(monkeypatch, tmp_path):
         cli._run_generate(args)
     assert exc_info.value.code == 0
     assert seen.get("fresh") is True
+
+
+def test_reset_out_dir_refuses_a_symlinked_out_directory(tmp_path):
+    """Issue #103: ``--fresh`` resolved a symlinked ``--out`` and deleted the
+    target's children, so the link's destination was wiped by accident."""
+    target = tmp_path / "real"
+    target.mkdir()
+    (target / "keep.txt").write_text("secret", encoding="utf-8")
+    link = tmp_path / "comic_out"
+    link.symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
+        cli_generate._reset_out_dir(link)
+
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "secret"

@@ -63,6 +63,7 @@ from pydantic import ValidationError  # noqa: E402
 from core.api import get_chat_provider, get_image_provider  # noqa: E402
 from core.comic.identity import (  # noqa: E402
     dismiss_character_alias,
+    force_regen_page,
     force_regen_panels,
     merge_character_alias,
     remember_merged_alias,
@@ -441,10 +442,43 @@ def _state_snapshot(state: ProjectState, out_dir: Path | None = None) -> dict:
     }
 
 
+_PANEL_KEY_ORDER_RE = re.compile(r"^c(\d+)-p(\d+)(?:-g(\d+))?$")
+
+
+def panel_reading_order(item: tuple[str, object]) -> tuple[int, int, int, str]:
+    """Sort generated panels into book order (issue #102).
+
+    ``panel_compose`` keys are ``cNNNN-pMMMM-gKKKK`` and ``panel_index``
+    restarts at 0 on each page, so sorting by ``(chunk, panel_index)`` mixed the
+    panels of different pages. The key carries page and panel position and is
+    zero-padded, so parse it; fall back to the recorded fields for keys written
+    by an older or storyboard build.
+    """
+    key, generated = item
+    match = _PANEL_KEY_ORDER_RE.match(str(key))
+    if match is not None:
+        chunk_index, page_index, panel_index = match.groups()
+        return (
+            int(chunk_index),
+            int(page_index),
+            int(panel_index) if panel_index is not None else 0,
+            str(key),
+        )
+    page_index = getattr(generated, "page_index", None)
+    if page_index is None:
+        page_index = generated.panel_index
+    return (
+        generated.chunk_index,
+        page_index,
+        generated.panel_index,
+        str(key),
+    )
+
+
 def _fill_job_from_project(job: dict, proj) -> None:
     ordered_panels = sorted(
         proj.state.generated.panels.items(),
-        key=lambda item: (item[1].chunk_index, item[1].panel_index),
+        key=panel_reading_order,
     )
     job["panels"] = [
         {"id": generated.source_panel_id or panel_key, "url": _file_url(generated.local)}
@@ -468,7 +502,7 @@ def _fill_job_from_paused(job: dict, paused: PausedRun) -> None:
         job.update(_state_snapshot(paused.state))
         ordered_panels = sorted(
             paused.state.generated.panels.items(),
-            key=lambda item: (item[1].chunk_index, item[1].panel_index),
+            key=panel_reading_order,
         )
         job["panels"] = [
             {"id": generated.source_panel_id or panel_key, "url": _file_url(generated.local)}
@@ -835,6 +869,16 @@ def apply_ledger_confirm(
         return _state_snapshot(state, out_dir)
 
 
+_PAGE_POSITION_RE = re.compile(r"^c\d{4}-p\d{4}$")
+
+
+def _is_page_position(state, key: str) -> bool:
+    """True when ``key`` is a recorded page, not a storyboard panel."""
+    if _PAGE_POSITION_RE.match(key) is None:
+        return False
+    return key in state.pages_done or key in state.skipped_pages or key in state.generated.pages
+
+
 def start_regen_job(
     project_id: str,
     *,
@@ -876,7 +920,15 @@ def start_regen_job(
             state.stale_pages = sorted(set(state.stale_pages) | set(target_keys))
             state.pages_done = [k for k in state.pages_done if k not in set(target_keys)]
         else:
-            force_regen_panels(state, target_keys)
+            # A panel_compose page key and a storyboard panel key are the same
+            # shape. Route to the page path only when the checkpoint records
+            # that position as a page (issue #97).
+            page_keys = [key for key in target_keys if _is_page_position(state, key)]
+            panel_keys = [key for key in target_keys if key not in set(page_keys)]
+            for key in page_keys:
+                force_regen_page(state, key)
+            if panel_keys:
+                force_regen_panels(state, panel_keys)
         state.save(out_dir / "state.json")
     return _start_job(
         text,

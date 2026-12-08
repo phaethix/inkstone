@@ -128,6 +128,7 @@ from core.comic.page_prompt import (
     render_finished_page_negative_prompt,
     render_finished_page_prompt,
     render_page_panel_prompt,
+    strip_source_quotes,
 )
 from core.comic.panel_size import panel_size_for_shape
 from core.comic.review_packet import ReviewPacket
@@ -234,6 +235,7 @@ from core.pipelines.resume import page_needs_generation as _page_needs_generatio
 from core.pipelines.resume import page_panel_state_key as _page_panel_state_key
 from core.pipelines.resume import panel_needs_generation as _panel_needs_generation
 from core.pipelines.resume import panel_page_chunk_complete as _panel_page_chunk_complete
+from core.pipelines.resume import panel_page_compose_key as _panel_page_compose_key
 from core.pipelines.resume import plan_json as _plan_json
 from core.pipelines.resume import plan_ready_to_letter as _plan_ready_to_letter
 from core.pipelines.resume import scrub_chunk_lettering as _scrub_chunk_lettering
@@ -249,6 +251,7 @@ from core.schemas import (
     GeneratedPanel,
     KeyBeatSet,
     ModelSnapshot,
+    PagePanelSpec,
     PageScript,
     ProjectState,
     Setting,
@@ -569,6 +572,23 @@ def _placement_stage_src(
 _PROP_CLAUSE_RE = HELD_PROP_CLAUSE_RE
 _strip_portrait_props = strip_held_props
 
+# Bumped when the model-facing portrait text changes shape. The portrait anchor
+# deliberately ignores prompt text (see ``_portrait_anchor_key``), so without a
+# revision a portrait drawn with an old, wrong prompt is reused forever.
+_PORTRAIT_PROMPT_REVISION = "portrait_prompt_v3_no_source_quotes"
+
+
+def _portrait_identity_text(prompt: str) -> str:
+    """The model-facing portrait identity: no audit quotes, no held props.
+
+    ``l1_from_canon`` appends ``; source: “…”`` for the audit trail. The image
+    model reads Chinese, so those bytes become lettering on the portrait and
+    then, through i2i, on every panel. Portraits are the reference image for
+    the whole book: strip the quotes before the prompt leaves the process.
+    """
+    return _strip_portrait_props(strip_source_quotes(prompt))
+
+
 # Lead for a portrait redrawn i2i on its own previous image. Verified on
 # comic_out (2026-12-01): without it the redraw kept 少年's guitar and strap;
 # with it the same face, hair, and sweater came back with empty hands.
@@ -643,9 +663,9 @@ def _portrait_key_material(name: str, asset, style: str) -> str:
     with a held instrument is invalidated once props become panel-only.
     """
     portrait = sanitize_portrait_prompt(
-        _strip_portrait_props(asset.portrait_prompt or ""), name=name
+        _portrait_identity_text(asset.portrait_prompt or ""), name=name
     )
-    l1 = sanitize_portrait_prompt(_strip_portrait_props(asset.l1_prompt or ""), name=name)
+    l1 = sanitize_portrait_prompt(_portrait_identity_text(asset.l1_prompt or ""), name=name)
     return "\n".join([name, portrait, l1, style or "", DEFAULT_PORTRAIT_STYLE])
 
 
@@ -659,7 +679,7 @@ def _portrait_anchor_key(name: str, image_model: str) -> str:
     times in one comic_out run, each a new face. Only a different image model
     redraws a portrait, and that redraw is i2i on the old face.
     """
-    material = "\n".join([name, image_model or ""])
+    material = "\n".join([name, image_model or "", _PORTRAIT_PROMPT_REVISION])
     return "sha256:" + hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -2260,6 +2280,14 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
             if mode in ("finished_page", "panel_compose"):
                 if mode == "panel_compose":
                     shortcut_ledger_refs = _ledger_reference_paths(state, ledger)
+                    # The style the render pass would use for this chunk. It is
+                    # derived here, before the shortcut, because the panel render
+                    # key includes the prompt and the prompt includes the style.
+                    shortcut_style = (
+                        state.visual_bible.style_guide
+                        if state.visual_bible is not None and state.visual_bible.style_guide
+                        else (style_guide or (elements.style_guide if elements is not None else ""))
+                    )
 
                     def _current_panel_refs(
                         spec, _refs=shortcut_ledger_refs, _state: ProjectState = state
@@ -2268,13 +2296,79 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                             spec, _state.characters, _state.visual_bible, _refs, output_dir
                         )
 
+                    def _current_panel_key(
+                        plan: ComicPagePlan,
+                        spec: PagePanelSpec,
+                        _refs=shortcut_ledger_refs,
+                        _state: ProjectState = state,
+                        _style: str = shortcut_style,
+                        _pageset: ComicPagePlanSet = pageset,
+                        _ci: int = ci,
+                    ) -> str:
+                        """The key this build would store for the panel right now.
+
+                        Mirrors the render pass: prompt (style included), reference
+                        hashes, accepted size. A prompt or size change misses, so
+                        a recorded panel cannot keep a stale image behind the
+                        chunk-complete shortcut (issue #99).
+                        """
+                        refs = _page_panel_reference_paths(
+                            spec, _state.characters, _state.visual_bible, _refs, output_dir
+                        )
+                        prompt = render_page_panel_prompt(
+                            plan,
+                            spec,
+                            characters_by_name=_state.characters,
+                            settings_by_name=_state.settings,
+                            style_guide=_style,
+                            visual_bible=_state.visual_bible,
+                            reference_images=refs,
+                        )
+                        active_size = panel_size_for_shape(spec.shape_hint, default=panel_size())
+                        if active_size == _state.rejected_panel_size:
+                            active_size = _FALLBACK_PAGE_SIZE
+                        env = h_env(text=prompt, resolved_size=active_size, scope="render")
+                        page_index = next(
+                            (
+                                index
+                                for index, page in enumerate(_pageset.pages)
+                                if page.page_id == plan.page_id
+                            ),
+                            0,
+                        )
+                        panel_index = next(
+                            (
+                                index
+                                for index, candidate in enumerate(plan.panels)
+                                if candidate is spec
+                            ),
+                            0,
+                        )
+                        return render_page_action_key(
+                            plan_json=_art_panel_json(spec),
+                            prompt=prompt,
+                            resolved_size=active_size,
+                            page_key=_page_panel_state_key(_ci, page_index, panel_index),
+                            ref_policy="panel_page",
+                            env=env,
+                            stage_src=_RENDER_PAGE_PANEL_STAGE_SRC,
+                            negative_prompt=render_finished_page_negative_prompt(),
+                            reference_image_hashes=_reference_hash_inputs(refs),
+                        )
+
                     chunk_complete = (
                         pageset is not None
                         and elements is not None
                         and cacheable_beats(state.beat_cache.get(key)) is not None
                         and key in set(state.chunks_done)
                         and _panel_page_chunk_complete(
-                            state, pageset, output_dir, ci, panel_refs=_current_panel_refs
+                            state,
+                            pageset,
+                            output_dir,
+                            ci,
+                            panel_refs=_current_panel_refs,
+                            panel_key=_current_panel_key,
+                            lettering=bool(lettering),
                         )
                         and panel_key_filter is None
                     )
@@ -2513,7 +2607,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                     asset = _state.characters[name]
                 ensure_character_l1(asset, source_text=_chunk)
                 prompt = asset.portrait_prompt or asset.l1_prompt
-                prompt = _strip_portrait_props(prompt)
+                prompt = _portrait_identity_text(prompt)
                 if _state.visual_bible is not None:
                     base, stage = parse_stage_ref(name)
                     canon = _state.visual_bible.characters.get(base)
@@ -2523,10 +2617,10 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                     if canon is not None:
                         canon_prompt = l1_from_canon(canon, stage)
                         if canon_prompt:
-                            prompt = _strip_portrait_props(canon_prompt)
+                            prompt = _portrait_identity_text(canon_prompt)
                         suffix = portrait_gender_era_suffix(_state.visual_bible, canon)
                         prompt = f"{prompt}, {suffix}"
-                prompt = _strip_portrait_props(harden_human_identity_prompt(name, prompt))
+                prompt = _portrait_identity_text(harden_human_identity_prompt(name, prompt))
                 if _state.visual_bible is not None:
                     color_block = format_color_bible_block(_state.visual_bible)
                     if color_block:
@@ -3040,6 +3134,10 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                         return
                     negative_prompt = render_finished_page_negative_prompt()
                     panel_images: list[Image.Image] = []
+                    # The size the provider actually accepted for this page.
+                    # A square fallback must be recorded, not the configured
+                    # string, or the next key claims a canvas that never ran.
+                    page_resolved_size = panel_size()
                     ledger_refs = _ledger_reference_paths(_state, ledger)
                     for panel_index, spec in enumerate(plan.panels):
                         p_key = _page_panel_state_key(_chunk_index, page_index, panel_index)
@@ -3058,6 +3156,10 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                             reference_images=refs,
                         )
                         active_size = panel_size_for_shape(spec.shape_hint, default=panel_size())
+                        if active_size == _state.rejected_panel_size:
+                            # The provider already refused this canvas; a later
+                            # panel must not spend another rejected call on it.
+                            active_size = _FALLBACK_PAGE_SIZE
                         render_env = h_env(text=prompt, resolved_size=active_size, scope="render")
                         ref_hash_inputs = _reference_hash_inputs(refs)
                         render_key = render_page_action_key(
@@ -3094,8 +3196,12 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                                 continue
                         check_cancel(cancel_check)
                         stricter_attempted = False
+                        size_fallback_attempted = False
+                        skip_charge = False
                         while True:
-                            _charge("render", p_key)
+                            if not skip_charge:
+                                _charge("render", p_key)
+                            skip_charge = False
                             image_intent(
                                 output_dir,
                                 stage="render",
@@ -3141,6 +3247,42 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                                         _state.skipped_pages.append(state_key)
                                     _state.save(state_path, caches=False)
                                     return
+                                if (
+                                    not size_fallback_attempted
+                                    and active_size != _FALLBACK_PAGE_SIZE
+                                    and is_unsupported_image_size_error(exc)
+                                ):
+                                    size_fallback_attempted = True
+                                    logger.warning(
+                                        "panel %s size %s rejected (%s); falling back to %s",
+                                        p_key,
+                                        active_size,
+                                        exc,
+                                        _FALLBACK_PAGE_SIZE,
+                                    )
+                                    _state.rejected_panel_size = active_size
+                                    _state.save(state_path, caches=False)
+                                    active_size = _FALLBACK_PAGE_SIZE
+                                    page_resolved_size = _FALLBACK_PAGE_SIZE
+                                    render_env = h_env(
+                                        text=prompt, resolved_size=active_size, scope="render"
+                                    )
+                                    render_key = render_page_action_key(
+                                        plan_json=_art_panel_json(spec),
+                                        prompt=prompt,
+                                        resolved_size=active_size,
+                                        page_key=p_key,
+                                        ref_policy="panel_page",
+                                        env=render_env,
+                                        stage_src=_RENDER_PAGE_PANEL_STAGE_SRC,
+                                        negative_prompt=negative_prompt,
+                                        reference_image_hashes=ref_hash_inputs,
+                                    )
+                                    _sync_page_panel_key(_state, p_key, render_key)
+                                    # The rejected attempt was billable; the
+                                    # fallback is the same logical image.
+                                    skip_charge = True
+                                    continue
                                 if not stricter_attempted:
                                     stricter_attempted = True
                                     prompt = render_page_panel_prompt(
@@ -3189,6 +3331,7 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                             local=str(local),
                             chunk_index=_chunk_index,
                             panel_index=panel_index,
+                            page_index=page_index,
                             source_panel_id=spec.panel_id,
                             reference_hashes=_reference_hashes(refs),
                             render_action_key=render_key,
@@ -3213,6 +3356,18 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                         local,
                         lettering=lettering,
                     )
+                    panel_bytes: list[bytes] = []
+                    for panel_index in range(len(plan.panels)):
+                        panel_key = _page_panel_state_key(_chunk_index, page_index, panel_index)
+                        recorded_panel = _state.generated.panels.get(panel_key)
+                        if recorded_panel is not None and Path(recorded_panel.local).is_file():
+                            panel_bytes.append(Path(recorded_panel.local).read_bytes())
+                    compose_key = _panel_page_compose_key(
+                        plan,
+                        panel_bytes,
+                        resolved_size=page_resolved_size,
+                        lettering=lettering,
+                    )
                     record_page_artifact(
                         _state,
                         state_key,
@@ -3220,8 +3375,8 @@ async def _creative_comic(options: ComicRunOptions) -> ComicProject:
                             local=str(local),
                             blank_local=str(blank_path),
                             lettering_version=LETTERING_VERSION,
-                            resolved_size=panel_size(),
-                            render_action_key="panel_compose",
+                            resolved_size=page_resolved_size,
+                            render_action_key=compose_key,
                             prompt_inputs=[_plan_json(plan)],
                             reference_hashes=_reference_hashes(refs),
                             reference_binding=_REFERENCE_BINDING,
