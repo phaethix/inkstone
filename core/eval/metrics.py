@@ -28,6 +28,13 @@ Thresholds live next to the code that applies them:
   artifacts. Missing is ``absent``, not a pass.
 * ``knowledge_provenance`` — retrieved documents must carry a digest and the
   review manifest must record the same digest. No retrieval is ``absent``.
+* ``handoff_completeness`` — every recorded specialist handoff has a role, task,
+  status and action list. A single-director run passes because team mode is off;
+  team mode with no handoff is ``absent``.
+* ``gate_refusal_rate`` — gate refusals over gate refusals + successful exports
+  from ``runs.jsonl``; above half warns. No event is ``absent``.
+* ``human_intervention_count`` — answers, gate refusals and rebuilds recorded in
+  the trace/audit; zero passes, any intervention warns. No log is ``absent``.
 * ``pages_stored`` — zero stored pages fails.
 * ``human_redraw_rate`` — at most 0.25 passes, above warns.
 * ``stop_count`` / ``failure_count`` — a log that recorded one warns; a log
@@ -536,10 +543,95 @@ def _knowledge_provenance(state: dict, run_dir: Path | None) -> Metric:
     )
 
 
+def _handoff_completeness(state: dict) -> Metric:
+    name, unit, target = "handoff_completeness", "ratio", "1.0"
+    raw = state.get("handoffs")
+    handoffs = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+    if not handoffs:
+        if state.get("team_enabled") is True:
+            return absent(name, unit, target, "team mode is on but no delegation was recorded")
+        return Metric(
+            name=name,
+            value=1.0,
+            unit=unit,
+            status="pass",
+            target=target,
+            detail="single-director run (team mode off)",
+        )
+    required = ("handoff_id", "role", "task", "status")
+    incomplete = []
+    for row in handoffs:
+        missing = [key for key in required if not str(row.get(key) or "").strip()]
+        if not isinstance(row.get("actions"), list):
+            missing.append("actions")
+        if missing:
+            incomplete.append(f"{row.get('handoff_id') or '?'}: {', '.join(missing)}")
+    value = (len(handoffs) - len(incomplete)) / len(handoffs)
+    if incomplete:
+        return Metric(
+            name=name,
+            value=value,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail="; ".join(incomplete),
+        )
+    stopped = sum(1 for row in handoffs if row.get("status") == "stopped")
+    detail = f"{len(handoffs)} handoff(s) record role, task, status and actions"
+    if stopped:
+        detail += f"; {stopped} stopped by a cap"
+    return Metric(name=name, value=1.0, unit=unit, status="pass", target=target, detail=detail)
+
+
+def _gate_refusal_rate(runs: list[dict] | None) -> Metric:
+    name, unit, target = "gate_refusal_rate", "ratio", "<=0.5"
+    if not runs:
+        return absent(name, unit, target, "no runs.jsonl records to count gate/export events")
+    gate = sum(1 for row in runs if row.get("kind") == "gate")
+    export = sum(1 for row in runs if row.get("kind") == "export")
+    total = gate + export
+    if total == 0:
+        return absent(name, unit, target, "runs.jsonl records no gate refusal or export")
+    value = gate / total
+    status: Status = "pass" if value <= 0.5 else "warn"
+    return Metric(
+        name=name,
+        value=value,
+        unit=unit,
+        status=status,
+        target=target,
+        detail=f"{gate} gate refusal(s) and {export} export(s) recorded",
+    )
+
+
+def _human_intervention_count(
+    trace_records: list[dict] | None,
+    runs: list[dict] | None,
+) -> Metric:
+    name, unit, target = "human_intervention_count", "events", "0"
+    if not trace_records and not runs:
+        return absent(name, unit, target, "no trace or runs.jsonl records")
+    answers = sum(1 for row in trace_records or [] if row.get("kind") == "answer")
+    gates = sum(1 for row in runs or [] if row.get("kind") == "gate")
+    rebuilds = sum(1 for row in runs or [] if row.get("kind") == "rebuild")
+    value = answers + gates + rebuilds
+    detail = f"{answers} answer(s), {gates} gate refusal(s), {rebuilds} rebuild(s)"
+    return Metric(
+        name=name,
+        value=value,
+        unit=unit,
+        status="pass" if value == 0 else "warn",
+        target=target,
+        detail=detail,
+    )
+
+
 def agent_metrics(
     state: dict,
     *,
     trace_lines: int | None = None,
+    trace_records: list[dict] | None = None,
+    runs: list[dict] | None = None,
     run_dir: str | Path | None = None,
 ) -> list[Metric]:
     """Every agent metric, in report order. ``state`` is the parsed JSON object.
@@ -563,6 +655,9 @@ def agent_metrics(
         _artifact_cas_coverage(state, Path(run_dir) if run_dir is not None else None),
         _review_packet(state, Path(run_dir) if run_dir is not None else None),
         _knowledge_provenance(state, Path(run_dir) if run_dir is not None else None),
+        _handoff_completeness(state),
+        _gate_refusal_rate(runs),
+        _human_intervention_count(trace_records, runs),
     ]
 
 

@@ -121,7 +121,7 @@ def test_a_completed_run_passes_every_metric_with_exact_values(tmp_path):
     assert report.kind == "agent"
     # The synthetic run predates the CAS/review packet and exports nothing, so
     # the artifact and gate metrics are absent — never a fabricated pass.
-    assert report.counts == {"pass": 10, "warn": 0, "fail": 0, "absent": 4}
+    assert report.counts == {"pass": 12, "warn": 0, "fail": 0, "absent": 5}
     assert report.failed is False
 
     assert report.metric("panel_completion").value == 1.0
@@ -376,7 +376,7 @@ def test_a_malformed_agent_state_is_a_clean_error(tmp_path, capsys):
 def test_the_committed_fixture_passes_strict_and_has_no_absent_metric(capsys):
     report = evaluate(FIXTURE_RUN)
     assert report.kind == "agent"
-    assert report.counts == {"pass": 14, "warn": 0, "fail": 0, "absent": 0}
+    assert report.counts == {"pass": 17, "warn": 0, "fail": 0, "absent": 0}
     assert _cli(FIXTURE_RUN, "--strict", "--format", "text") == 0
     assert "11 trace line(s)" in capsys.readouterr().out
 
@@ -549,3 +549,54 @@ def test_export_gate_clear_recomputes_completeness_and_review():
     metric = {m.name: m for m in agent_metrics(unreviewed)}["export_gate_clear"]
     assert metric.status == "fail"
     assert "review coverage" in metric.detail
+
+
+def test_handoff_metric_distinguishes_single_director_team_and_malformed():
+    single = {m.name: m for m in agent_metrics(_agent_state())}
+    assert single["handoff_completeness"].status == "pass"
+    assert "single-director" in single["handoff_completeness"].detail
+
+    team_without_work = {m.name: m for m in agent_metrics(_agent_state(team_enabled=True))}
+    assert team_without_work["handoff_completeness"].status == "absent"
+
+    team = _agent_state(
+        team_enabled=True,
+        handoffs=[
+            {
+                "handoff_id": "hf-001-painter",
+                "role": "painter",
+                "task": "draw the panel",
+                "status": "completed",
+                "actions": ["render_panel"],
+            }
+        ],
+    )
+    metric = {m.name: m for m in agent_metrics(team)}["handoff_completeness"]
+    assert metric.status == "pass"
+    assert metric.value == 1.0
+
+    malformed = _agent_state(
+        team_enabled=True,
+        handoffs=[{"handoff_id": "hf-002", "role": "painter", "status": "completed"}],
+    )
+    metric = {m.name: m for m in agent_metrics(malformed)}["handoff_completeness"]
+    assert metric.status == "fail"
+    assert "task" in metric.detail
+
+
+def test_gate_refusal_and_intervention_metrics_use_the_audit_logs():
+    runs = [
+        {"kind": "gate", "gate": "export", "reason": "alias"},
+        {"kind": "export", "pages": 1},
+        {"kind": "export", "pages": 1},
+    ]
+    trace = [{"kind": "answer", "answer": "keep separate"}, {"kind": "turn"}]
+    metrics = {m.name: m for m in agent_metrics(_agent_state(), trace_records=trace, runs=runs)}
+    assert metrics["gate_refusal_rate"].status == "pass"
+    assert metrics["gate_refusal_rate"].value == pytest.approx(1 / 3)
+    assert metrics["human_intervention_count"].status == "warn"
+    assert metrics["human_intervention_count"].value == 2
+
+    no_events = {m.name: m for m in agent_metrics(_agent_state(), trace_records=[], runs=[])}
+    assert no_events["gate_refusal_rate"].status == "absent"
+    assert no_events["human_intervention_count"].status == "absent"

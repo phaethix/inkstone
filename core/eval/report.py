@@ -178,8 +178,23 @@ def evaluate_agent_run(run_dir: str | Path) -> EvalReport:
     if not state_path.is_file():
         raise EvalError(f"no {AGENT_STATE_NAME} under {path}")
     state = _read_json_object(state_path)
-    trace_lines = _count_trace_lines(path / AGENT_TRACE_NAME)
     notes: list[str] = []
+    trace_lines = _count_trace_lines(path / AGENT_TRACE_NAME)
+    trace_records: list[dict] | None = None
+    if trace_lines is not None:
+        trace_records, skipped_trace = _read_jsonl(path / AGENT_TRACE_NAME)
+        if skipped_trace:
+            notes.append(f"{AGENT_TRACE_NAME}: skipped {skipped_trace} unreadable line(s)")
+    runs: list[dict] | None = None
+    runs_path = path / RUNS_NAME
+    if runs_path.is_file():
+        runs, skipped_runs = _read_jsonl(runs_path)
+        note = f"{RUNS_NAME}: {len(runs)} record(s)"
+        if skipped_runs:
+            note += f"; skipped {skipped_runs} unreadable line(s)"
+        notes.append(note)
+    else:
+        notes.append(f"no {RUNS_NAME}; gate and intervention metrics are absent")
     status = state.get("status")
     if isinstance(status, str) and status:
         notes.append(f"status: {status}")
@@ -190,7 +205,13 @@ def evaluate_agent_run(run_dir: str | Path) -> EvalReport:
     return EvalReport(
         run_dir=str(path),
         kind="agent",
-        metrics=agent_metrics(state, trace_lines=trace_lines, run_dir=path),
+        metrics=agent_metrics(
+            state,
+            trace_lines=trace_lines,
+            trace_records=trace_records,
+            runs=runs,
+            run_dir=path,
+        ),
         notes=notes,
     )
 

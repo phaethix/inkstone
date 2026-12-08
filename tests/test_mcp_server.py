@@ -12,6 +12,11 @@ from core.mcp.server import McpServer, serve
 TOOL_NAMES = {
     "inkstone_agent_status",
     "inkstone_agent_answer",
+    "inkstone_agent_gates",
+    "inkstone_agent_roles",
+    "inkstone_agent_structure",
+    "inkstone_agent_letter",
+    "inkstone_agent_export",
     "inkstone_structure",
     "inkstone_eval",
     "inkstone_knowledge_search",
@@ -87,6 +92,9 @@ def test_tools_list_publishes_names_descriptions_and_schemas():
         assert tool["description"].strip()
         schema = tool["inputSchema"]
         assert schema["type"] == "object"
+        if tool["name"] == "inkstone_agent_roles":
+            assert schema["properties"] == {}
+            continue
         assert schema["properties"]
         assert set(schema["required"]) <= set(schema["properties"])
     by_name = {tool["name"]: tool for tool in tools}
@@ -174,7 +182,7 @@ def test_serve_round_trip_over_stringio():
     replies = [json.loads(line) for line in _serve_text(stdin).splitlines()]
     assert [reply["id"] for reply in replies] == [1, 2, 3]
     assert replies[0]["result"]["serverInfo"]["name"] == "inkstone"
-    assert len(replies[1]["result"]["tools"]) == 5
+    assert len(replies[1]["result"]["tools"]) == 10
     assert replies[2]["error"]["code"] == -32601
 
 
@@ -382,3 +390,98 @@ def _serve_text(stdin_text: str) -> str:
     stdout = io.StringIO()
     serve(McpServer(), stdin, stdout)
     return stdout.getvalue()
+
+
+def test_agent_roles_are_a_closed_vertical_catalog():
+    result = _call_tool(McpServer(), "inkstone_agent_roles")
+    assert result["isError"] is False
+    payload = json.loads(_text(result))
+    names = [role["name"] for role in payload["roles"]]
+    assert names == ["screenwriter", "painter", "letterer", "reviewer"]
+    assert all(role["actions"] for role in payload["roles"])
+    assert all("export" not in role["actions"] for role in payload["roles"])
+
+
+def test_agent_gates_reads_budgets_and_gate_state(tmp_path):
+    _write_checkpoint(
+        tmp_path,
+        {
+            "out_dir": str(tmp_path),
+            "status": "paused",
+            "image_calls": 2,
+            "image_budget": 4,
+            "gates": {
+                "require_review": True,
+                "review_coverage": 0.5,
+                "export_blocked": True,
+                "blocked_reason": "review coverage 50% is below the 100% gate",
+            },
+            "pages": {
+                "unit_id": "u0",
+                "pages": [{"page_id": "p1", "panels": [{"panel_id": "p1"}]}],
+            },
+            "panels": [{"panel_id": "p1", "page_id": "p1", "path": "p1.png"}],
+        },
+    )
+    result = _call_tool(McpServer(), "inkstone_agent_gates", {"run_dir": str(tmp_path)})
+    assert result["isError"] is False
+    payload = json.loads(_text(result))
+    assert payload["spent"]["image_budget"] == 4
+    assert payload["gates"]["export_blocked"] is True
+    assert "review coverage" in payload["gates"]["blocked_reason"]
+
+
+def test_agent_export_requires_confirm_and_still_honors_gates(tmp_path):
+    _write_checkpoint(
+        tmp_path,
+        {
+            "out_dir": str(tmp_path),
+            "status": "paused",
+            "alias_candidates": [
+                {"alias": "祥子", "canonical": "骆驼祥子", "decision": "", "confidence": "human"}
+            ],
+        },
+    )
+    no_confirm = _call_tool(
+        McpServer(), "inkstone_agent_export", {"run_dir": str(tmp_path), "confirm": False}
+    )
+    assert no_confirm["isError"] is True
+    assert "confirm=true" in _text(no_confirm)
+
+    gated = _call_tool(
+        McpServer(),
+        "inkstone_agent_export",
+        {"run_dir": str(tmp_path), "confirm": True, "format": "pdf"},
+    )
+    assert gated["isError"] is True
+    assert "alias" in _text(gated)
+
+
+def test_agent_letter_requires_confirm(tmp_path):
+    _write_checkpoint(tmp_path, {"out_dir": str(tmp_path), "status": "paused"})
+    result = _call_tool(
+        McpServer(), "inkstone_agent_letter", {"run_dir": str(tmp_path), "confirm": False}
+    )
+    assert result["isError"] is True
+    assert "confirm=true" in _text(result)
+
+
+def test_agent_export_reuses_the_checkpoint_and_gate_path(tmp_path):
+    """The MCP export tool is the real local exporter, not a second pipeline."""
+    import shutil
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "agent_run"
+    run_dir = tmp_path / "run"
+    shutil.copytree(fixture, run_dir)
+
+    result = _call_tool(
+        McpServer(),
+        "inkstone_agent_export",
+        {"run_dir": str(run_dir), "confirm": True, "format": "pdf"},
+    )
+    assert result["isError"] is False
+    assert "exported" in _text(result)
+    assert (run_dir / "comic.pdf").is_file()
+    # The export is recorded through the same CAS/review path.
+    assert (run_dir / "index").is_dir()

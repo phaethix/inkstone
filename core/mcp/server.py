@@ -1,14 +1,15 @@
 """MCP (Model Context Protocol) stdio surface over the inkstone comic CLI.
 
-The server speaks newline-delimited JSON-RPC 2.0 on stdin/stdout and publishes a
-handful of existing inkstone commands as MCP tools. It is a surface, not a second
-implementation: every tool shells out to ``python -m core.cli`` and formats what
-that command printed, so a change in the pipeline never has to be copied here.
+The server speaks newline-delimited JSON-RPC 2.0 on stdin/stdout and publishes
+existing inkstone operations as MCP tools. It is a surface, not a second
+implementation. Most tools shell out to ``python -m core.cli``; status, gates,
+roles, structure, lettering and export read or act on the director checkpoint
+through ``core.agent.operator``, reusing the same tools the loop uses.
 
-``inkstone_agent_status`` is the one tool that does not start a child process. It
-reads the director's ``agent_state.json`` checkpoint directly, because reading a
-JSON file is not pipeline logic and asking a live run for its status would cost a
-model call. Everything else — planning, drawing, evaluating — stays in the CLI.
+Read-only tools never call a model. The local production tools
+(``inkstone_agent_letter`` / ``inkstone_agent_export``) require ``confirm=true``,
+write files, and export still refuses on an unresolved human gate. Planning and
+drawing remain CLI/director actions, not MCP shortcuts.
 
 Standard library only: the optional surface must not add a dependency to the
 default install.
@@ -141,6 +142,97 @@ _TOOLS: tuple[Tool, ...] = (
         },
     ),
     Tool(
+        name="inkstone_agent_gates",
+        description=(
+            "Read the director checkpoint's gate and budget state without a model call. "
+            "Returns status, spent caps, export gate, pending question and team delegation "
+            "counts."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                }
+            },
+            "required": ["run_dir"],
+        },
+    ),
+    Tool(
+        name="inkstone_agent_roles",
+        description=(
+            "List the fixed specialist roles available in opt-in multi-agent mode and the "
+            "tools each role may use. Read-only; this is not a generic agent registry."
+        ),
+        input_schema={"type": "object", "properties": {}},
+    ),
+    Tool(
+        name="inkstone_agent_structure",
+        description=(
+            "Run the director's own check_structure over an existing checkpoint, write the "
+            "evidence into agent_state.json/review, and return the result. No model call."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                }
+            },
+            "required": ["run_dir"],
+        },
+    ),
+    Tool(
+        name="inkstone_agent_letter",
+        description=(
+            "Compose planned lettering onto an existing director checkpoint. Writes page "
+            "files and needs confirm=true. No model call."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true; lettering writes page files",
+                },
+            },
+            "required": ["run_dir", "confirm"],
+        },
+    ),
+    Tool(
+        name="inkstone_agent_export",
+        description=(
+            "Export an existing director checkpoint as pdf, cbz or png. Writes a book file "
+            "and needs confirm=true. The alias, undrawn-panel and review gates still refuse "
+            "the export. No model call."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["pdf", "cbz", "png"],
+                    "description": "Export format (default pdf)",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true; export writes a book file",
+                },
+            },
+            "required": ["run_dir", "confirm"],
+        },
+    ),
+    Tool(
         name="inkstone_eval",
         description=(
             "Run `inkstone eval --run <dir> --format json`: app-local comic metrics for "
@@ -213,6 +305,8 @@ def _matches_type(value: Any, expected: str | None) -> bool:
     if expected == "integer":
         # bool is an int subclass, and true is not a valid limit.
         return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "boolean":
+        return isinstance(value, bool)
     return True
 
 
@@ -394,9 +488,57 @@ class McpServer:
         try:
             if tool.name == "inkstone_agent_status":
                 return self._agent_status(arguments)
+            if tool.name == "inkstone_agent_gates":
+                return self._agent_gates(arguments)
+            if tool.name == "inkstone_agent_roles":
+                return self._agent_roles(arguments)
+            if tool.name == "inkstone_agent_structure":
+                return self._operator(arguments, "structure")
+            if tool.name == "inkstone_agent_letter":
+                return self._operator(arguments, "letter")
+            if tool.name == "inkstone_agent_export":
+                return self._operator(arguments, "export")
             return self._cli_tool(tool.name, arguments)
         except Exception as exc:  # noqa: BLE001 - a broken tool must not stop the server
             return True, f"{tool.name} failed: {type(exc).__name__}: {exc}"
+
+    def _agent_gates(self, arguments: dict[str, Any]) -> tuple[bool, str]:
+        from core.agent.operator import OperatorError, gates_snapshot
+
+        try:
+            payload = gates_snapshot(arguments["run_dir"])
+        except OperatorError as exc:
+            return True, str(exc)
+        return False, json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def _agent_roles(self, arguments: dict[str, Any]) -> tuple[bool, str]:
+        from core.agent.operator import roles_snapshot
+
+        return False, json.dumps(roles_snapshot(), ensure_ascii=False, indent=2)
+
+    def _operator(self, arguments: dict[str, Any], action: str) -> tuple[bool, str]:
+        from core.agent.operator import (
+            OperatorError,
+            run_export,
+            run_letter,
+            run_structure,
+        )
+
+        run_dir = arguments["run_dir"]
+        try:
+            if action == "export":
+                result = run_export(
+                    run_dir,
+                    fmt=str(arguments.get("format") or "pdf"),
+                    confirm=arguments.get("confirm") is True,
+                )
+            elif action == "letter":
+                result = run_letter(run_dir, confirm=arguments.get("confirm") is True)
+            else:
+                result = run_structure(run_dir)
+        except OperatorError as exc:
+            return True, str(exc)
+        return (not result.ok), result.text
 
     def _agent_status(self, arguments: dict[str, Any]) -> tuple[bool, str]:
         run_dir = Path(arguments["run_dir"]).expanduser()
