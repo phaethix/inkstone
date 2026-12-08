@@ -348,11 +348,12 @@ key beats) are in tree. Source-fidelity evidence (`EvidenceQuote`) and
 non-overwritable `face_lock` are on the consistency/fidelity line of work.
 
 The agent surfaces (`core/agent/`, `core/knowledge/`, `core/eval/`, `core/mcp/`,
-`skills/`, the `{{scene_notes}}` slot and the `beat_coverage` candidate) are a
-**local working tree, not released**: they are not committed and the new
-`eval` workflow has not run on CI. The director's artifacts are outside the
-content-addressed store and it writes no review packet; that convergence is the
-next P1 item in [`ROADMAP.md`](ROADMAP.md).
+`skills/`, the `{{scene_notes}}` slot and the `beat_coverage` candidate) are
+**committed on `main`** and covered by offline tests ([`tests/test_agent_loop.py`](../tests/test_agent_loop.py),
+[`tests/test_eval.py`](../tests/test_eval.py)). The offline eval workflow reads a
+committed fixture. The director's artifacts are the remaining convergence gap:
+they are not yet written through the content-addressed store + review packet
+that `generate` uses. That is the next P1 item in [`ROADMAP.md`](ROADMAP.md).
 
 **Next approved product work** (see roadmap):
 

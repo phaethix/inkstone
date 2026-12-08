@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/phaethix/inkstone/releases"><img src="https://img.shields.io/badge/release-v0.1.0-blue" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/status-unreleased-lightgrey" alt="Unreleased — no Git tag yet" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License" /></a>
   <a href="https://github.com/phaethix/inkstone/actions/workflows/ci.yml"><img src="https://github.com/phaethix/inkstone/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+" />
@@ -139,7 +139,7 @@ The same `web/index.html` is also deployed to [GitHub Pages](https://phaethix.gi
 locally it generates your comic, on the static site it runs in *demo mode* with
 the identical interface.
 
-> **Status:** M1–M4 (provider foundation, comic pipeline, long-form hardening and open-source release) have shipped. See the [Roadmap](docs/ROADMAP.md) for released capability, local prototypes and the approved long-form plan.
+> **Status:** M1–M4 (provider foundation, comic pipeline, long-form hardening) are on `main` and CI-covered. There is **no tagged GitHub Release yet** — install from source. See the [Roadmap](docs/ROADMAP.md) for released capability, prototypes and the approved long-form plan.
 
 `inkstone coverage` reads legacy PageScript fields and is not a quality gate. Those fields are written only when `INKSTONE_PAGE_SCRIPT=1`. `inkstone structure` checks stored source units, beats, lettering, causal order, and blocked chunks. A check with nothing to read is absent, not a pass. A chapter is validated only when every one of those checks passes and a page is stored.
 
