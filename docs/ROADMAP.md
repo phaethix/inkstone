@@ -1286,7 +1286,11 @@ Verified: `pytest` → 64 passed (1 cv2-dependent test skipped), CI green on Pyt
 
 Historical verification at M3 completion: `pytest` → 67 passed (1 cv2-dependent test skipped), CI green on Python 3.10–3.12. Current verification commands and status are defined above.
 
-## M4 — Open-source release ✅ done
+## M4 — Open-source readiness ✅ done (no tagged release yet)
+
+> M4 covers the open-source readiness work (license, docs, CI, contribution
+> guide). It is **not** a Git tag or a GitHub Release: neither exists yet, which
+> is why the README status badge says unreleased and milestone H is still open.
 
 Goal: make Inkstone genuinely runnable and reviewable by an outside contributor.
 
