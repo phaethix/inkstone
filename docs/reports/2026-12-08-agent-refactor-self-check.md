@@ -44,7 +44,7 @@ draft/approve/expire lifecycle, audit rows, and a provenance digest.
 | `7e8fefb` | A skipped panel page must record why it is terminal |
 | `cb03dad` | Retire the stale local-working-tree roadmap note |
 
-Final diff: **76 files, +4,278 / −636** against `ff4164f^`.
+Final diff: **76 files, roughly +4.3k / −0.6k** against `ff4164f^`.
 
 ## 3. Verification (run locally, in this workspace)
 
