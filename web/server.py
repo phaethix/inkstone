@@ -12,6 +12,10 @@ UI. Launch through the unified CLI from the repo root (the CLI loads ``.env``):
 
 Routes:
     GET  /                        -> serves index.html
+    GET  /agent                   -> serves the local Agent status/answer page
+    GET  /api/agents              -> list root director runs under comic_out
+    GET  /api/agent/<id>          -> checkpoint status/gates/trace, no model call
+    POST /api/agent/<id>/answer   -> {answer} -> resume the waiting director
     POST /api/generate            -> {text, format?, style_guide?, project_id?}
                                     -> {job_id, project_id}
     GET  /api/job/<job_id>        -> job status + panels + review fields
@@ -68,6 +72,7 @@ from core.comic.identity import (  # noqa: E402
     merge_character_alias,
     remember_merged_alias,
 )
+from core.comic.interventions import append_intervention  # noqa: E402
 from core.comic.ledger import LEDGER_ESCALATION_THRESHOLD, ConsistencyLedger  # noqa: E402
 from core.comic.locks import exclusive_lock  # noqa: E402
 from core.comic.reader import chapter_pages, write_reader  # noqa: E402
@@ -838,6 +843,17 @@ def apply_review(project_id: str, action: str, new_name: str, candidate: str) ->
             raise ValueError("action must be 'merge' or 'dismiss'")
         state.save(out_dir / "state.json")
         ledger.save(out_dir / "consistency.json")
+        try:
+            append_intervention(
+                out_dir,
+                "alias_resolve",
+                source="web",
+                action=action,
+                alias=new_name,
+                canonical=candidate,
+            )
+        except OSError:
+            pass
         return _state_snapshot(state, out_dir)
 
 
@@ -866,6 +882,16 @@ def apply_ledger_confirm(
             pages = selected
         ledger.confirm_review(character, pages=pages)
         ledger.save(out_dir / "consistency.json")
+        try:
+            append_intervention(
+                out_dir,
+                "review_confirm",
+                source="web",
+                character=character,
+                pages=pages or [],
+            )
+        except OSError:
+            pass
         return _state_snapshot(state, out_dir)
 
 
@@ -930,6 +956,16 @@ def start_regen_job(
             if panel_keys:
                 force_regen_panels(state, panel_keys)
         state.save(out_dir / "state.json")
+    try:
+        append_intervention(
+            out_dir,
+            "redraw",
+            source="web",
+            keys=target_keys,
+            stale=stale,
+        )
+    except OSError:
+        pass
     return _start_job(
         text,
         fmt,
@@ -939,6 +975,91 @@ def start_regen_job(
         export_mode=export_mode,
         lettering_enabled=lettering_enabled,
     )
+
+
+def _agent_state_path(project_id: str) -> Path:
+    return _project_dir(project_id) / "agent_state.json"
+
+
+def list_agent_runs() -> list[dict]:
+    """Root-level director checkpoints under OUTPUT_DIR; no model calls."""
+    if not OUTPUT_DIR.is_dir():
+        return []
+    rows: list[dict] = []
+    for entry in sorted(OUTPUT_DIR.iterdir()):
+        state_path = entry / "agent_state.json"
+        if not entry.is_dir() or not state_path.is_file():
+            continue
+        try:
+            from core.agent.state import AgentState
+
+            state = AgentState.load(state_path)
+        except Exception:  # noqa: BLE001 — one corrupt checkpoint must not hide the rest
+            rows.append({"project_id": entry.name, "status": "unreadable"})
+            continue
+        rows.append(
+            {
+                "project_id": entry.name,
+                "status": state.status,
+                "export_path": state.export_path,
+                "pending_question": state.pending_question,
+                "stop_reason": state.stop_reason,
+                "chapter_index": state.chapter_index,
+                "team_enabled": state.team_enabled,
+            }
+        )
+    return rows
+
+
+def agent_status_payload(project_id: str) -> dict:
+    """Status/gates/trace for the Web Agent tab; never calls a model."""
+    from core.agent.gates import refresh_gates
+    from core.agent.state import AgentState
+    from core.agent.trace import read_trace
+
+    out_dir = _project_dir(project_id)
+    state_path = out_dir / "agent_state.json"
+    if not state_path.is_file():
+        raise FileNotFoundError(f"no agent checkpoint under {out_dir}")
+    state = AgentState.load(state_path)
+    refresh_gates(state)
+    rows = read_trace(out_dir)[-30:]
+    return {
+        "project_id": project_id,
+        "status": state.status,
+        "spent": {
+            "images": f"{state.image_calls}/{state.image_budget}",
+            "chat": "unlimited"
+            if state.chat_budget <= 0
+            else f"{state.chat_calls}/{state.chat_budget}",
+            "turns": f"{state.turns}/{state.max_turns}",
+        },
+        "gates": state.gates.model_dump(),
+        "pending_question": state.pending_question,
+        "stop_reason": state.stop_reason,
+        "export_path": state.export_path,
+        "review_path": state.review_path,
+        "chapter_index": state.chapter_index,
+        "team": {
+            "enabled": state.team_enabled,
+            "delegations": state.delegations,
+            "handoffs": len(state.handoffs),
+        },
+        "trace": rows,
+    }
+
+
+def agent_answer(project_id: str, answer: str) -> dict:
+    """Resume a waiting director through the real operator loop."""
+    if not _providers_configured():
+        raise RuntimeError("provider credentials are incomplete")
+    from core.agent.operator import run_answer
+
+    out_dir = _project_dir(project_id)
+    result = run_answer(out_dir, answer)
+    if not result.ok:
+        raise ValueError(result.text)
+    return {"ok": True, "status": result.text}
 
 
 def list_projects() -> list[dict]:
@@ -1537,6 +1658,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/" or self.path == "/index.html":
             self._send_file(Path(__file__).resolve().parent / "index.html")
             return
+        if self.path in ("/agent", "/agent.html"):
+            self._send_file(Path(__file__).resolve().parent / "agent.html")
+            return
         if self.path == "/api/health":
             self._send_json({"ok": True, "key": _providers_configured()})
             return
@@ -1569,6 +1693,20 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send_json({"error": "not found"}, status=404)
             return
+        if self.path == "/api/agents":
+            self._send_json({"runs": list_agent_runs()})
+            return
+
+        if self.path.startswith("/api/agent/"):
+            project_id = self.path[len("/api/agent/") :].strip("/")
+            try:
+                self._send_json(agent_status_payload(project_id))
+            except FileNotFoundError as exc:
+                self._send_json({"error": str(exc)}, status=404)
+            except (ValueError, OSError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            return
+
         if self.path == "/api/projects":
             self._send_json(list_projects())
             return
@@ -1699,6 +1837,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/project/") and self.path.endswith("/regen"):
                 self._post_regen()
                 return
+            if self.path.startswith("/api/agent/") and self.path.endswith("/answer"):
+                self._post_agent_answer()
+                return
             if self.path.startswith("/api/project/") and self.path.endswith("/gate"):
                 self._post_gate()
                 return
@@ -1720,6 +1861,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"error": "invalid JSON"}, status=400)
             return
         self._send_json({"error": "not found"}, status=404)
+
+    def _post_agent_answer(self) -> None:
+        project_id = self.path[len("/api/agent/") : -len("/answer")].strip("/")
+        payload = self._read_json()
+        answer = payload.get("answer")
+        if not isinstance(answer, str) or not answer.strip():
+            self._send_json({"error": "missing 'answer'"}, status=400)
+            return
+        try:
+            self._send_json(agent_answer(project_id, answer.strip()))
+        except RuntimeError as exc:
+            self._send_json({"error": str(exc)}, status=503)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, status=400)
+        except FileNotFoundError as exc:
+            self._send_json({"error": str(exc)}, status=404)
 
     def _read_json(self) -> dict:
         try:

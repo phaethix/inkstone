@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Inkstone — Agent</title>
+  <style>
+    :root {
+      --bg: #07070b; --panel: #111119; --line: #242432; --text: #ececf4;
+      --muted: #9a9aae; --accent: #7c5cff; --ok: #58d68d; --warn: #f4d03f; --bad: #ec7063;
+    }
+    html[data-theme="light"] {
+      --bg: #f5f5f9; --panel: #fff; --line: #ddd; --text: #17171f; --muted: #666;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 24px; }
+    header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+    h1 { font-size: 20px; margin: 0; }
+    h2 { font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+    .muted { color: var(--muted); }
+    a { color: var(--accent); }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    label { color: var(--muted); font-size: 12px; display: block; margin-bottom: 4px; }
+    select, textarea, button {
+      font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+      border-radius: 9px; padding: 8px 10px;
+    }
+    textarea { width: 100%; min-height: 76px; resize: vertical; }
+    button { cursor: pointer; }
+    button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+    .stat { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .stat b { display: block; font-size: 16px; }
+    .pill { display: inline-block; border-radius: 999px; padding: 2px 9px; font-size: 12px; border: 1px solid var(--line); }
+    .pass { color: var(--ok); } .warn { color: var(--warn); } .fail { color: var(--bad); }
+    pre { margin: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow: auto; max-height: 360px; font-size: 12px; }
+    .note { border-left: 3px solid var(--accent); padding-left: 12px; color: var(--muted); margin: 10px 0; }
+    .error { color: var(--bad); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Agent director</h1>
+    <span class="muted">local stdio-backed operator view · no streaming yet</span>
+    <a href="/" style="margin-left:auto">← Back to Inkstone</a>
+  </header>
+
+  <div class="panel">
+    <div class="row">
+      <div style="flex:1;min-width:220px">
+        <label for="run">Director run</label>
+        <select id="run" style="width:100%"></select>
+      </div>
+      <button id="refresh" type="button">Refresh</button>
+      <button id="theme" type="button" title="Toggle theme">☾</button>
+    </div>
+    <div class="note">
+      This page reads the same <code>agent_state.json</code> and
+      <code>agent_trace.jsonl</code> as <code>inkstone agent --status</code>.
+      Answering resumes the real director through the local provider and may
+      spend chat/image budget. Export/lettering remains CLI/MCP-confirmed; no
+      gate is cleared here.
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Status</h2>
+    <div id="status" class="grid"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Gates and pending question</h2>
+    <div id="gates" class="grid"></div>
+    <div id="questionBox" style="margin-top:14px;display:none">
+      <label for="answer">Pending question</label>
+      <div id="question" class="muted" style="margin-bottom:8px"></div>
+      <textarea id="answer" placeholder="Type the human decision; this resumes the director."></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="send" class="primary" type="button">Send answer and resume</button>
+        <span id="answerMsg" class="muted"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <h2>Recent trace</h2>
+    <pre id="trace">Select a run.</pre>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  let current = null;
+
+  const themeKey = "inkstone-theme";
+  const savedTheme = localStorage.getItem(themeKey);
+  if (savedTheme === "light") document.documentElement.dataset.theme = "light";
+  $("theme").onclick = () => {
+    const light = document.documentElement.dataset.theme === "light";
+    document.documentElement.dataset.theme = light ? "" : "light";
+    localStorage.setItem(themeKey, light ? "dark" : "light");
+  };
+
+  function stat(label, value, cls = "") {
+    return `<div class="stat"><span class="muted">${label}</span><b class="${cls}">${value ?? "—"}</b></div>`;
+  }
+
+  async function loadRuns() {
+    const res = await fetch("/api/agents");
+    if (!res.ok) throw new Error("cannot list agent runs");
+    const data = await res.json();
+    const select = $("run");
+    const prior = select.value;
+    select.innerHTML = "";
+    if (!data.runs.length) {
+      select.innerHTML = '<option value="">No director runs under comic_out</option>';
+      $("status").innerHTML = '<div class="muted">Run <code>inkstone agent --book ... --out comic_out/agent</code>, then refresh.</div>';
+      $("trace").textContent = "No run selected.";
+      return;
+    }
+    for (const row of data.runs) {
+      const opt = document.createElement("option");
+      opt.value = row.project_id;
+      opt.textContent = `${row.project_id} — ${row.status}`;
+      select.appendChild(opt);
+    }
+    select.value = prior && data.runs.some(row => row.project_id === prior) ? prior : data.runs[0].project_id;
+    current = select.value || null;
+    await loadStatus();
+  }
+
+  async function loadStatus() {
+    if (!current) return;
+    const res = await fetch(`/api/agent/${encodeURIComponent(current)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || "cannot read agent checkpoint");
+    }
+    const data = await res.json();
+    $("status").innerHTML = [
+      stat("status", data.status),
+      stat("images", data.spent.images),
+      stat("chat", data.spent.chat),
+      stat("turns", data.spent.turns),
+      stat("export", data.export_path || "not exported"),
+      stat("chapter", data.chapter_index == null ? "single run" : data.chapter_index),
+      stat("team", data.team.enabled ? `on · ${data.team.handoffs} handoff(s)` : "off"),
+    ].join("");
+    $("gates").innerHTML = [
+      stat("export blocked", data.gates.export_blocked ? "yes" : "no",
+           data.gates.export_blocked ? "fail" : "pass"),
+      stat("review coverage", `${Math.round((data.gates.review_coverage || 0) * 100)}%`),
+      stat("aliases pending", data.gates.alias_pending),
+      stat("stop reason", data.stop_reason || "—"),
+    ].join("");
+    const hasQuestion = !!data.pending_question && data.status === "awaiting_user";
+    $("questionBox").style.display = hasQuestion ? "block" : "none";
+    $("question").textContent = data.pending_question || "";
+    $("trace").textContent = (data.trace || []).map(row =>
+      `${row.ts || ""}  ${row.kind || "?"}  ${row.action || row.role || ""}  ${(row.observation || row.detail || row.answer || "").slice(0, 300)}`
+    ).join("\n") || "No trace rows yet.";
+  }
+
+  $("run").onchange = async () => {
+    current = $("run").value || null;
+    try { await loadStatus(); } catch (err) { $("trace").textContent = String(err); }
+  };
+
+  $("refresh").onclick = async () => {
+    const btn = $("refresh"); btn.disabled = true;
+    try { await loadRuns(); } catch (err) { $("trace").textContent = String(err); }
+    finally { btn.disabled = false; }
+  };
+
+  $("send").onclick = async () => {
+    const answer = $("answer").value.trim();
+    if (!current || !answer) return;
+    const btn = $("send"); btn.disabled = true;
+    $("answerMsg").textContent = "Resuming through the director loop; this can take minutes…";
+    try {
+      const res = await fetch(`/api/agent/${encodeURIComponent(current)}/answer`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({answer}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "answer failed");
+      $("answer").value = "";
+      $("answerMsg").textContent = "Resumed.";
+      await loadStatus();
+    } catch (err) {
+      $("answerMsg").innerHTML = `<span class="error">${String(err)}</span>`;
+    } finally { btn.disabled = false; }
+  };
+
+  loadRuns().catch(err => {
+    $("trace").textContent = String(err);
+  });
+})();
+</script>
+</body>
+</html>

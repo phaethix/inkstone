@@ -719,6 +719,7 @@
         <button class="tab" data-target="effect">Showcase</button>
         <button class="tab" data-target="generate">Generate</button>
         <button class="tab" data-target="experiment">A/B</button>
+        <a class="tab" id="agentTab" href="/agent" style="text-decoration:none;display:inline-flex;align-items:center;">Agent</a>
       </div>
       <div class="nav-extra">
         <button id="themeToggle" class="theme-toggle" type="button" aria-label="Toggle light/dark theme" title="Toggle light/dark theme">☾</button>
@@ -1441,7 +1442,11 @@
       if (target === "experiment") loadExperiments();
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-    document.querySelectorAll(".tab").forEach(t => {
+    if (location.hostname.endsWith("github.io")) {
+      const agentTab = document.getElementById("agentTab");
+      if (agentTab) agentTab.style.display = "none";
+    }
+    document.querySelectorAll(".tab[data-target]").forEach(t => {
       t.addEventListener("click", () => showTab(t.dataset.target));
     });
     window.addEventListener("load", () => {

@@ -77,4 +77,4 @@ addopts = "-q"
 
 [tool.setuptools.package-data]
 "core.harness" = ["data/*.json", "data/common/*.md", "data/stages/*.md", "data/genres/*.md"]
-"web" = ["index.html"]
+"web" = ["index.html", "agent.html"]
