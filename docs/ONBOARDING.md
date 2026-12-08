@@ -20,7 +20,7 @@ same stages.
 | Languages | Python 3.10+ |
 | Frameworks | pydantic, Pillow, requests, tenacity, stdlib `http.server` (web UI) |
 | Package | `inkstone` (`core.cli:main`) |
-| Version | 0.1.0 package version; **no Git tag / GitHub Release yet** |
+| Version | 0.2.0 package version and Git tag `v0.2.0` (first tagged release) |
 
 The product trade-off is explicit: free cloud Agnes cannot match GPU identity
 methods (IP-Adapter / InsightFace). Consistency uses L1 prompt hardening + L2

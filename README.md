@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/status-unreleased-lightgrey" alt="Unreleased — no Git tag yet" />
+  <a href="https://github.com/phaethix/inkstone/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue" alt="Release v0.2.0" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License" /></a>
   <a href="https://github.com/phaethix/inkstone/actions/workflows/ci.yml"><img src="https://github.com/phaethix/inkstone/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+" />
@@ -302,9 +302,10 @@ loads it automatically). Model overrides (`--chat-model`, `--image-model`,
 - The Agent, CAS/review parity, eval gate, and knowledge lifecycle are committed
   and tested. The **Web Agent tab** and deeper multi-chapter planning are the
   next milestones.
-- There is **no tagged GitHub Release yet**; the README badge says unreleased
-  until there is one. `version = "0.1.0"` in `pyproject.toml` is the package
-  version, not a published release.
+- **v0.2.0 is tagged and released** at
+  [github.com/phaethix/inkstone/releases/tag/v0.2.0](https://github.com/phaethix/inkstone/releases/tag/v0.2.0).
+  `pyproject.toml` and the tag agree on `0.2.0`. The release notes list the
+  known limits (Web Agent tab, multi-chapter planning) rather than hiding them.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for released / prototype / next with
 acceptance checks.

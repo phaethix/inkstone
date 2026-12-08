@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.2.0] - 2026-12-08
+
 ### Added
 - **The Agent is the product spine.** `inkstone agent` is documented and
   positioned as the primary control surface; `inkstone generate` is the batch

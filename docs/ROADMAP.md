@@ -62,7 +62,7 @@ gates are editorial decisions.
 | **E. Reposition** — README/ROADMAP/ONBOARDING + demo + production guide | Released | this document, [`README.md`](../README.md), [`ONBOARDING.md`](ONBOARDING.md), [`guides/agent-demo.md`](guides/agent-demo.md), [`guides/agent-production.md`](guides/agent-production.md) |
 | **F. Web Agent tab** — the same checkpoint, budgets and gates from the browser | Planned | acceptance: pause/answer/export from the UI; a browser run and a CLI resume share `agent_state.json`; review packet identical |
 | **G. Multi-chapter planning** — read/plan chapter by chapter without replacing the earlier plan | Planned | acceptance: a two-chapter run has one plan per chapter and no panel loss on replan |
-| **H. Tagged release** | Planned | a Git tag + GitHub Release whose notes link the CI evidence; remove the unreleased badge in the same change |
+| **H. Tagged release** | Released | `v0.2.0` annotated tag + GitHub Release at the CI-green commit; `pyproject.toml` and the tag agree; README badge links the release; notes list the known limits |
 
 ## Current implementation status
 
@@ -1289,9 +1289,9 @@ Historical verification at M3 completion: `pytest` → 67 passed (1 cv2-dependen
 
 ## M4 — Open-source readiness ✅ done (no tagged release yet)
 
-> M4 covers the open-source readiness work (license, docs, CI, contribution
-> guide). It is **not** a Git tag or a GitHub Release: neither exists yet, which
-> is why the README status badge says unreleased and milestone H is still open.
+> M4 covered open-source readiness (license, docs, CI, contribution guide). The
+> first actual tag, `v0.2.0`, was cut on 2026-12-08 with milestone H; M4 itself is
+> not that release.
 
 Goal: make Inkstone genuinely runnable and reviewable by an outside contributor.
 

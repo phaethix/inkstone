@@ -27,7 +27,7 @@ from typing import Any, TextIO
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "inkstone"
-FALLBACK_VERSION = "0.1.0"
+FALLBACK_VERSION = "0.2.0"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TIMEOUT_SECONDS = 120
 
