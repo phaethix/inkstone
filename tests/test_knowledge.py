@@ -556,7 +556,20 @@ def test_cli_list_and_search_json(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["root"] == str(root)
     assert [doc["id"] for doc in payload["docs"]] == ["ink-wash"]
-    assert set(payload["docs"][0]) == {"id", "title", "kind", "genre", "tags", "path", "chars"}
+    assert set(payload["docs"][0]) == {
+        "id",
+        "title",
+        "kind",
+        "genre",
+        "tags",
+        "path",
+        "chars",
+        "status",
+        "reviewed_by",
+        "reviewed_at",
+        "expires_at",
+        "digest",
+    }
 
     args = parser.parse_args(
         ["knowledge", "search", "ink", "wash", "--root", str(root), "--format", "json"]

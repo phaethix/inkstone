@@ -73,6 +73,13 @@ class Lesson(BaseModel):
     applies_to: Literal["page_plan", "storyboard", "bible", "system"] = "page_plan"
     genre: str = "general"
     harness_digest: str = ""
+    # Lifecycle audit. ``active`` is retrievable; ``proposed``/``retired`` are
+    # not. ``expires_at`` is an explicit ISO date after which retrieval ignores
+    # the lesson even while it stays on disk.
+    approved_by: str = ""
+    approved_at: str = ""
+    expires_at: str = ""
+    retired_reason: str = ""
     created_at: str
     updated_at: str
 
@@ -128,6 +135,19 @@ def format_craft_notes(lessons: list[Lesson]) -> str:
         cue = lesson.cue.strip().rstrip("。")
         lines.append(f"- When {cue}: {lesson.lesson.strip()}")
     return "\n".join(lines)
+
+
+def _lesson_expired(lesson: Lesson) -> bool:
+    text = (lesson.expires_at or "").strip()
+    if not text:
+        return False
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp <= datetime.now(timezone.utc)
 
 
 class LessonStore:
@@ -189,6 +209,8 @@ class LessonStore:
         harness: str | None = None,
         proposed: bool = False,
         lesson_id: str | None = None,
+        approved_by: str = "human:cli",
+        expires_at: str = "",
     ) -> Lesson:
         normalized = (decision or "").strip().lower().replace("-", "_")
         if normalized not in DECISIONS:
@@ -237,6 +259,9 @@ class LessonStore:
             applies_to=applies_to.strip().lower(),
             genre=name,
             harness_digest=harness or harness_digest(),
+            approved_by="" if proposed else approved_by,
+            approved_at="" if proposed else now,
+            expires_at=expires_at,
             created_at=now,
             updated_at=now,
         )
@@ -246,9 +271,15 @@ class LessonStore:
             encoding="utf-8",
         )
         self.rebuild_index(name)
+        self._append_audit(
+            "add",
+            lesson_id,
+            actor=approved_by or "human:cli",
+            reason=f"status={'proposed' if proposed else 'active'}",
+        )
         return record
 
-    def retire(self, lesson_id: str) -> Lesson:
+    def retire(self, lesson_id: str, *, actor: str = "human:cli", reason: str = "") -> Lesson:
         for genre in sorted(available_genres()):
             path = self.root / genre / f"{lesson_id}.json"
             if not path.is_file():
@@ -257,12 +288,15 @@ class LessonStore:
             if record is None:
                 raise LessonError(f"lesson is unreadable: {path}")
             record.status = "retired"
+            record.retired_reason = reason
+            record.approved_by = actor
             record.updated_at = _now_iso()
             path.write_text(
                 json.dumps(record.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
             self.rebuild_index(genre)
+            self._append_audit("retire", lesson_id, actor=actor, reason=reason)
             return record
         raise LessonError(f"lesson not found: {lesson_id}")
 
@@ -291,6 +325,8 @@ class LessonStore:
             for path in sorted(directory.glob("*.json")):
                 lesson = self._load(path)
                 if lesson is None or lesson.status != "active":
+                    continue
+                if _lesson_expired(lesson):
                     continue
                 if lesson.applies_to != applies_to:
                     continue
@@ -330,6 +366,39 @@ class LessonStore:
         if lesson.genre == genre:
             score *= 1.1
         return score
+
+    def audit_log(self) -> list[dict]:
+        path = self.root / "audit.jsonl"
+        if not path.is_file():
+            return []
+        rows: list[dict] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def _append_audit(self, action: str, lesson_id: str, *, actor: str, reason: str) -> None:
+        import os
+
+        path = self.root / "audit.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "ts": _now_iso(),
+            "action": action,
+            "lesson_id": lesson_id,
+            "actor": actor,
+            "reason": reason,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def rebuild_index(self, genre: str) -> Path:
         directory = self.root / genre

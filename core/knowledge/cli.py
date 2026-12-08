@@ -60,6 +60,10 @@ def add_parser(sub) -> argparse.ArgumentParser:
     p_list.add_argument("--kind", choices=KINDS, default=None, help="Only this kind")
     p_list.add_argument("--genre", default=None, help="Only this genre (exact match)")
     p_list.add_argument("--limit", type=int, default=None, help="Show at most N documents")
+    p_list.add_argument("--include-draft", action="store_true", help="Also list unreviewed drafts")
+    p_list.add_argument(
+        "--include-expired", action="store_true", help="Also list expired documents"
+    )
 
     p_search = k_sub.add_parser("search", help="Keyword-search the corpus for one scene")
     p_search.add_argument("query", nargs="+", help="Scene words to look for")
@@ -71,6 +75,12 @@ def add_parser(sub) -> argparse.ArgumentParser:
         help="Genre to search; general documents are the fallback for any genre",
     )
     p_search.add_argument("--limit", type=int, default=3, help="Keep at most N hits")
+    p_search.add_argument(
+        "--include-draft", action="store_true", help="Also search unreviewed drafts"
+    )
+    p_search.add_argument(
+        "--include-expired", action="store_true", help="Also search expired documents"
+    )
 
     p_index = k_sub.add_parser("index", help="Rebuild index.json from the Markdown files")
     _add_output_flags(p_index)
@@ -93,6 +103,40 @@ def add_parser(sub) -> argparse.ArgumentParser:
     )
     p_add.add_argument("--tag", action="append", default=[], help="Tag (repeatable)")
     p_add.add_argument("--id", default=None, help="Override the generated document id")
+    p_add.add_argument(
+        "--draft",
+        action="store_true",
+        help="Write a draft that retrieval ignores until `knowledge approve`",
+    )
+    p_add.add_argument(
+        "--reviewer",
+        default="human:cli",
+        help="Who approved this document (default: human:cli)",
+    )
+    p_add.add_argument(
+        "--expires-at",
+        default="",
+        help="Optional ISO date/time after which retrieval ignores this document",
+    )
+
+    p_approve = k_sub.add_parser(
+        "approve", help="Record a human review; the document becomes retrievable"
+    )
+    _add_output_flags(p_approve)
+    p_approve.add_argument("doc_id", help="Document id to approve")
+    p_approve.add_argument("--reviewer", default="human:cli", help="Reviewer identity")
+    p_approve.add_argument("--note", default="", help="Why it was approved (audited)")
+
+    p_expire = k_sub.add_parser(
+        "expire", help="Retire a document from retrieval; the Markdown stays on disk"
+    )
+    _add_output_flags(p_expire)
+    p_expire.add_argument("doc_id", help="Document id to expire")
+    p_expire.add_argument("--reviewer", default="human:cli", help="Who retired it")
+    p_expire.add_argument("--reason", default="", help="Why it was retired (audited)")
+
+    p_audit = k_sub.add_parser("audit", help="Show the append-only lifecycle log")
+    _add_output_flags(p_audit)
     return parser
 
 
@@ -109,6 +153,12 @@ def run(args: argparse.Namespace) -> int:
             return _run_index(store, args)
         if command == "add":
             return _run_add(store, args)
+        if command == "approve":
+            return _run_lifecycle(store, args, "approve")
+        if command == "expire":
+            return _run_lifecycle(store, args, "expire")
+        if command == "audit":
+            return _run_audit(store, args)
     except (KnowledgeError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -125,6 +175,11 @@ def _doc_json(doc: KnowledgeDoc) -> dict:
         "tags": list(doc.tags),
         "path": str(doc.path),
         "chars": doc.chars,
+        "status": doc.status,
+        "reviewed_by": doc.reviewed_by,
+        "reviewed_at": doc.reviewed_at,
+        "expires_at": doc.expires_at,
+        "digest": doc.digest,
     }
 
 
@@ -142,7 +197,12 @@ def _print_json(payload: dict) -> None:
 
 
 def _run_list(store: KnowledgeStore, args: argparse.Namespace) -> int:
-    docs = store.list(kind=args.kind, genre=args.genre)
+    docs = store.list(
+        kind=args.kind,
+        genre=args.genre,
+        include_draft=args.include_draft,
+        include_expired=args.include_expired,
+    )
     if args.limit is not None:
         docs = docs[: max(0, args.limit)]
     if args.format == "json":
@@ -157,7 +217,14 @@ def _run_list(store: KnowledgeStore, args: argparse.Namespace) -> int:
 
 def _run_search(store: KnowledgeStore, args: argparse.Namespace) -> int:
     query = " ".join(args.query)
-    hits = store.search(query, kind=args.kind, genre=args.genre, limit=args.limit)
+    hits = store.search(
+        query,
+        kind=args.kind,
+        genre=args.genre,
+        limit=args.limit,
+        include_draft=args.include_draft,
+        include_expired=args.include_expired,
+    )
     if args.format == "json":
         _print_json({"root": str(store.root), "hits": [_hit_json(hit) for hit in hits]})
         return 0
@@ -175,6 +242,34 @@ def _run_index(store: KnowledgeStore, args: argparse.Namespace) -> int:
         _print_json({"root": str(store.root), "index": str(path), "count": count})
         return 0
     print(f"indexed {count} documents -> {path}")
+    return 0
+
+
+def _run_lifecycle(store: KnowledgeStore, args: argparse.Namespace, action: str) -> int:
+    """Approve or expire one document and print the resulting lifecycle row."""
+    if action == "approve":
+        doc = store.approve(args.doc_id, reviewer=args.reviewer, note=args.note)
+    else:
+        doc = store.expire(args.doc_id, actor=args.reviewer, reason=args.reason)
+    if args.format == "json":
+        _print_json({"root": str(store.root), "doc": _doc_json(doc)})
+        return 0
+    print(f"{action}d {doc.id}: status={doc.status} reviewer={doc.reviewed_by}")
+    return 0
+
+
+def _run_audit(store: KnowledgeStore, args: argparse.Namespace) -> int:
+    rows = store.audit_log()
+    if args.format == "json":
+        _print_json({"root": str(store.root), "rows": rows})
+        return 0
+    for row in rows:
+        print(
+            f"{row.get('ts', '-')}  {row.get('action', '-'):8}  "
+            f"{row.get('doc_id', '-'):24}  {row.get('actor', '-')}  {row.get('reason', '')}"
+        )
+    if not rows:
+        print("no knowledge lifecycle rows")
     return 0
 
 
@@ -196,6 +291,9 @@ def _run_add(store: KnowledgeStore, args: argparse.Namespace) -> int:
         genre=args.genre,
         tags=args.tag,
         doc_id=args.id,
+        status="draft" if args.draft else "approved",
+        reviewer=args.reviewer,
+        expires_at=args.expires_at,
     )
     if args.format == "json":
         _print_json({"root": str(store.root), "doc": _doc_json(doc)})

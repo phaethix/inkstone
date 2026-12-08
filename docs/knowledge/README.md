@@ -22,6 +22,31 @@ The store resolves its directory in this order:
 user can author documents without a repo checkout. The Markdown files are always
 the source of truth; there is no database and nothing is uploaded.
 
+## Lifecycle
+
+A document is not retrievable just because a file exists. It carries an explicit
+review state:
+
+- **draft** — written but not reviewed; retrieval ignores it unless
+  `--include-draft` is passed;
+- **approved** — reviewed by a named human at a recorded time; retrieval sees it;
+- **expired** — retired; the Markdown stays on disk for the diff and the audit,
+  but retrieval ignores it.
+
+A document without a `status` field (the shipped samples) is treated as
+approved: it was reviewed before the lifecycle field existed. `expires_at` is an
+ISO date/time; after it, retrieval ignores the document even if its status is
+still `approved`.
+
+Every transition appends one line to `audit.jsonl` in the corpus root: time,
+action, document id, actor, reason, and the body digest. The log is append-only
+and is never rewritten by `index`.
+
+The director stores the retrieved document ids and their content digests on its
+checkpoint, and the run's `review/manifest.json` records the combined provenance
+digest. A page plan can therefore be traced back to the exact corpus state that
+fed it.
+
 ## How it is used
 
 The director asks for notes about one scene and gets back the few documents that
@@ -88,6 +113,11 @@ A page is one beat. ...
 | `kind` | yes | `style`, `cast`, or `craft`. |
 | `genre` | no | Defaults to `general`; a genre-specific document only serves that genre. |
 | `tags` | no | Comma separated; free text, useful for future filtering. |
+| `status` | no | `draft`, `approved` (default), or `expired`. |
+| `reviewed_by` | no | Who approved it; empty for drafts. |
+| `reviewed_at` | no | When it was approved (ISO timestamp). |
+| `expires_at` | no | ISO date/time after which retrieval ignores it. |
+| `supersedes` | no | Optional id of the document this one replaces. |
 
 A file without valid front matter, with an unknown `kind`, or with an illegal id
 is skipped with a warning. `README.md` is documentation, not a document, and is
@@ -104,6 +134,12 @@ inkstone knowledge search "identity lock" --kind cast --format json
 inkstone knowledge index                     # rebuild index.json
 inkstone knowledge add --title "Rain scenes" --kind craft --genre wuxia \
     --body "Rain is a pale wash and two vertical lines. ..."
+inkstone knowledge add --draft --title "Night market" --kind style --body "..."
+inkstone knowledge approve night-market --reviewer human:alice --note "reviewed"
+inkstone knowledge expire old-palette --reviewer human:alice --reason "superseded"
+inkstone knowledge audit                     # append-only lifecycle log
+inkstone knowledge list --include-draft      # only when reviewing
+inkstone knowledge search "rain ferry" --include-expired
 ```
 
 `--root DIR` points any command at another corpus (see *Where the corpus lives*

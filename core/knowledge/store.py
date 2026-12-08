@@ -68,14 +68,19 @@ USER_CORPUS_NAME = "knowledge"
 INDEX_NAME = "index.json"
 INDEX_VERSION = 1
 KINDS = ("style", "cast", "craft")
+STATUSES = ("draft", "approved", "expired")
 DEFAULT_KIND = "craft"
 DEFAULT_GENRE = "general"
+DEFAULT_STATUS = "approved"
+AUDIT_NAME = "audit.jsonl"
+DEFAULT_REVIEWER = "human:cli"
 # A corpus README documents the directory; it is not itself a document.
 CORPUS_README = "readme.md"
 MAX_EXCERPT_CHARS = 240
 MAX_SCENE_NOTES_CHARS = 1500
 
 Kind = Literal["style", "cast", "craft"]
+DocStatus = Literal["draft", "approved", "expired"]
 Retrieval = Literal["keyword", "embedding"]
 Embed = Callable[[str], Sequence[float]]
 
@@ -100,6 +105,14 @@ class KnowledgeDoc:
     path: Path
     text: str
     chars: int
+    # Lifecycle metadata. A document without front-matter status is treated as
+    # approved: the shipped corpus was reviewed before lifecycle fields existed.
+    status: DocStatus = "approved"
+    reviewed_by: str = ""
+    reviewed_at: str = ""
+    expires_at: str = ""
+    supersedes: str = ""
+    digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -280,6 +293,10 @@ def _parse_doc_source(source: str, *, fallback_id: str, path: Path) -> Knowledge
         return None
     title = _one_line(meta.get("title") or "") or _heading(body) or doc_id
     genre = _normalize_genre(meta.get("genre")) or DEFAULT_GENRE
+    status = (meta.get("status") or DEFAULT_STATUS).strip().lower()
+    if status not in STATUSES:
+        logger.warning("skipping knowledge doc %s: unknown status %r", path, status)
+        return None
     return KnowledgeDoc(
         id=doc_id,
         title=title,
@@ -289,6 +306,12 @@ def _parse_doc_source(source: str, *, fallback_id: str, path: Path) -> Knowledge
         path=path,
         text=body,
         chars=len(body),
+        status=status,  # type: ignore[arg-type]
+        reviewed_by=_one_line(meta.get("reviewed_by") or ""),
+        reviewed_at=_one_line(meta.get("reviewed_at") or ""),
+        expires_at=_one_line(meta.get("expires_at") or ""),
+        supersedes=_one_line(meta.get("supersedes") or ""),
+        digest=_digest(body),
     )
 
 
@@ -308,6 +331,12 @@ def _render_doc(
     genre: str,
     tags: tuple[str, ...],
     body: str,
+    *,
+    status: str = DEFAULT_STATUS,
+    reviewed_by: str = "",
+    reviewed_at: str = "",
+    expires_at: str = "",
+    supersedes: str = "",
 ) -> str:
     lines = [
         "---",
@@ -315,11 +344,34 @@ def _render_doc(
         f"title: {_one_line(title)}",
         f"kind: {kind}",
         f"genre: {genre}",
+        f"status: {status}",
     ]
     if tags:
         lines.append("tags: " + ", ".join(_one_line(tag) for tag in tags))
+    if reviewed_by:
+        lines.append(f"reviewed_by: {_one_line(reviewed_by)}")
+    if reviewed_at:
+        lines.append(f"reviewed_at: {_one_line(reviewed_at)}")
+    if expires_at:
+        lines.append(f"expires_at: {_one_line(expires_at)}")
+    if supersedes:
+        lines.append(f"supersedes: {_one_line(supersedes)}")
     lines.extend(["---", "", body.rstrip()])
     return "\n".join(lines) + "\n"
+
+
+def _visible(
+    doc: KnowledgeDoc,
+    include_draft: bool,
+    include_expired: bool,
+    now: datetime | None,
+) -> bool:
+    """Approved and unexpired by default; draft/expired are explicit opt-ins."""
+    if doc.status == "expired" or _is_expired(doc, now):
+        return include_expired
+    if doc.status == "draft":
+        return include_draft
+    return doc.status == "approved"
 
 
 def _doc_allowed(doc: KnowledgeDoc, kind: str | None, genre: str | None) -> bool:
@@ -404,6 +456,30 @@ def _default_root() -> Path:
     return data_dir() / USER_CORPUS_NAME
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_stamp(value: str) -> datetime | None:
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp
+
+
+def _is_expired(doc: KnowledgeDoc, now: datetime | None = None) -> bool:
+    stamp = _parse_stamp(doc.expires_at)
+    if stamp is None:
+        return False
+    return stamp <= (now or datetime.now(timezone.utc))
+
+
 class KnowledgeStore:
     """The Markdown corpus on disk. Files are the truth; ``index.json`` is a cache."""
 
@@ -436,15 +512,29 @@ class KnowledgeStore:
             docs.append(doc)
         return docs
 
-    def list(self, kind: str | None = None, genre: str | None = None) -> list[KnowledgeDoc]:
-        """Documents in the corpus. Unlike ``search``, genre is an exact filter here."""
+    def list(
+        self,
+        kind: str | None = None,
+        genre: str | None = None,
+        *,
+        include_draft: bool = False,
+        include_expired: bool = False,
+    ) -> list[KnowledgeDoc]:
+        """Documents in the corpus. Unlike ``search``, genre is an exact filter here.
+
+        Retrieval and listing see approved, unexpired documents by default.
+        Drafts and expired documents are explicit opt-ins, so an unreviewed note
+        never reaches a page plan by accident.
+        """
         kind_name = _filter_kind(kind)
         genre_name = _normalize_genre(genre)
+        now = datetime.now(timezone.utc)
         docs = [
             doc
             for doc in self._docs()
             if (kind_name is None or doc.kind == kind_name)
             and (genre_name is None or doc.genre == genre_name)
+            and _visible(doc, include_draft, include_expired, now)
         ]
         return sorted(docs, key=lambda doc: (doc.kind, doc.id))
 
@@ -457,6 +547,8 @@ class KnowledgeStore:
         limit: int = 3,
         max_chars: int = 1500,
         embed: Embed | None = None,
+        include_draft: bool = False,
+        include_expired: bool = False,
     ) -> list[KnowledgeHit]:
         """Rank documents for one scene.
 
@@ -470,7 +562,13 @@ class KnowledgeStore:
             return []
         kind_name = _filter_kind(kind)
         genre_name = _normalize_genre(genre)
-        docs = [doc for doc in self._docs() if _doc_allowed(doc, kind_name, genre_name)]
+        now = datetime.now(timezone.utc)
+        docs = [
+            doc
+            for doc in self._docs()
+            if _doc_allowed(doc, kind_name, genre_name)
+            and _visible(doc, include_draft, include_expired, now)
+        ]
         if not docs:
             return []
         if embed is None:
@@ -488,6 +586,9 @@ class KnowledgeStore:
         genre: str = DEFAULT_GENRE,
         tags: Iterable[str] = (),
         doc_id: str | None = None,
+        status: str = DEFAULT_STATUS,
+        reviewer: str = DEFAULT_REVIEWER,
+        expires_at: str = "",
     ) -> KnowledgeDoc:
         """Write one Markdown document (front matter included), then reindex."""
         title_text = _one_line(title)
@@ -498,6 +599,11 @@ class KnowledgeStore:
             raise KnowledgeError("a knowledge document needs a body")
         kind_name = _filter_kind(kind) or DEFAULT_KIND
         genre_name = _normalize_genre(genre) or DEFAULT_GENRE
+        status_name = (status or DEFAULT_STATUS).strip().lower()
+        if status_name not in STATUSES:
+            raise KnowledgeError(f"unknown knowledge status: {status}")
+        if expires_at and _parse_stamp(expires_at) is None:
+            raise KnowledgeError(f"expires_at is not an ISO date/time: {expires_at}")
         clean_tags: list[str] = []
         for raw in tags:
             tag = _one_line(str(raw))
@@ -512,7 +618,20 @@ class KnowledgeStore:
         path = self.root / f"{name}.md"
         if path.exists():
             raise KnowledgeError(f"knowledge doc id already exists: {name}")
-        source = _render_doc(name, title_text, kind_name, genre_name, tuple(clean_tags), body_text)
+        reviewed_by = reviewer.strip() if status_name == "approved" else ""
+        reviewed_at = _now_iso() if status_name == "approved" else ""
+        source = _render_doc(
+            name,
+            title_text,
+            kind_name,
+            genre_name,
+            tuple(clean_tags),
+            body_text,
+            status=status_name,
+            reviewed_by=reviewed_by,
+            reviewed_at=reviewed_at,
+            expires_at=expires_at.strip(),
+        )
         doc = _parse_doc_source(source, fallback_id=name, path=path)
         if doc is None or doc.id != name:
             raise KnowledgeError(f"could not render a readable knowledge doc: {name}")
@@ -521,7 +640,124 @@ class KnowledgeStore:
         except OSError as exc:
             raise KnowledgeError(f"could not write {path}: {exc}") from exc
         self.reindex()
+        self._append_audit(
+            "add",
+            doc_id=name,
+            actor=reviewed_by or reviewer.strip() or "human:cli",
+            reason=f"status={status_name}",
+            digest=doc.digest if doc is not None else "",
+        )
         return doc
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def approve(
+        self, doc_id: str, *, reviewer: str = DEFAULT_REVIEWER, note: str = ""
+    ) -> KnowledgeDoc:
+        """Mark one document reviewed and retrievable. A human action, audited."""
+        doc = self.require(doc_id, include_draft=True, include_expired=True)
+        updated = self._rewrite(
+            doc,
+            status="approved",
+            reviewed_by=reviewer.strip() or DEFAULT_REVIEWER,
+            reviewed_at=_now_iso(),
+        )
+        self._append_audit(
+            "approve",
+            doc_id=doc.id,
+            actor=reviewer or DEFAULT_REVIEWER,
+            reason=note,
+            digest=updated.digest,
+        )
+        return updated
+
+    def expire(
+        self, doc_id: str, *, actor: str = DEFAULT_REVIEWER, reason: str = ""
+    ) -> KnowledgeDoc:
+        """Retire one document from retrieval without deleting its text."""
+        doc = self.require(doc_id, include_draft=True, include_expired=True)
+        updated = self._rewrite(
+            doc, status="expired", reviewed_by=actor.strip() or DEFAULT_REVIEWER
+        )
+        self._append_audit(
+            "expire",
+            doc_id=doc.id,
+            actor=actor or DEFAULT_REVIEWER,
+            reason=reason,
+            digest=updated.digest,
+        )
+        return updated
+
+    def require(
+        self,
+        doc_id: str,
+        *,
+        include_draft: bool = False,
+        include_expired: bool = False,
+    ) -> KnowledgeDoc:
+        for doc in self._docs():
+            if doc.id == doc_id and _visible(doc, include_draft, include_expired, None):
+                return doc
+        raise KnowledgeError(f"no knowledge document with id {doc_id!r}")
+
+    def audit_log(self) -> list[dict]:
+        path = self.root / AUDIT_NAME
+        if not path.is_file():
+            return []
+        rows: list[dict] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+        return rows
+
+    def _rewrite(self, doc: KnowledgeDoc, **changes: str) -> KnowledgeDoc:
+        source = _render_doc(
+            doc.id,
+            doc.title,
+            doc.kind,
+            doc.genre,
+            doc.tags,
+            doc.text,
+            status=changes.get("status", doc.status),
+            reviewed_by=changes.get("reviewed_by", doc.reviewed_by),
+            reviewed_at=changes.get("reviewed_at", doc.reviewed_at),
+            expires_at=changes.get("expires_at", doc.expires_at),
+            supersedes=changes.get("supersedes", doc.supersedes),
+        )
+        try:
+            doc.path.write_text(source, encoding="utf-8")
+        except OSError as exc:
+            raise KnowledgeError(f"could not write {doc.path}: {exc}") from exc
+        self.reindex()
+        updated = _parse_doc(doc.path)
+        if updated is None:
+            raise KnowledgeError(f"could not re-read {doc.path}")
+        return updated
+
+    def _append_audit(
+        self, action: str, *, doc_id: str, actor: str, reason: str, digest: str
+    ) -> None:
+        """Append one lifecycle row and fsync it; the write stays reviewable."""
+        path = self.root / AUDIT_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "ts": _now_iso(),
+            "action": action,
+            "doc_id": doc_id,
+            "actor": actor,
+            "reason": reason,
+            "digest": digest,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def reindex(self) -> Path:
         """Rewrite ``index.json`` from the Markdown files; valid vectors are kept."""
