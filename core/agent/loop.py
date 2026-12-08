@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import (
     ChatBudgetExceeded,
     CountingChat,
@@ -92,6 +93,8 @@ async def run_comic_agent(
     and the loop continues. The director sees that reply in the next state view.
     """
     touch_started(state)
+    artifacts = AgentArtifacts(state)
+    artifacts.start()
     stop_path = resolve_stop_file(state, stop_file)
     counted = CountingChat(chat, state)
 
@@ -101,6 +104,7 @@ async def run_comic_agent(
             state.status = "error"
             state.stop_reason = "error"
             _persist(state, state_path)
+            artifacts.finish()
             return state
         state.observations.append(f"user: {answer.strip()}")
         append_answer(state, answer)
@@ -138,6 +142,7 @@ async def run_comic_agent(
             action=decision.action,
             observation=observation,
             duration_ms=int((time.monotonic() - started) * 1000),
+            arguments=decision.model_dump(exclude_defaults=True),
         )
         if on_event is not None:
             on_event(decision.action, observation)
@@ -153,6 +158,7 @@ async def run_comic_agent(
             stop or StopDecision("turn_limit", f"turn limit reached ({state.max_turns})"),
             state_path,
         )
+    artifacts.finish()
     return state
 
 

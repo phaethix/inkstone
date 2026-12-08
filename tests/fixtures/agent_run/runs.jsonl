@@ -1,0 +1,3 @@
+{"kind":"intent","key":"p1","stage":"render","prompt_hash":"90e064223fcfe3613d845816adc82cd6c468e4121458b7a9a12278f7f0a7406a","size":"1024x1024","ts":"2026-12-08T08:36:42.889229+00:00"}
+{"kind":"result","key":"p1","stage":"render","duration_ms":4,"status":"ok","ts":"2026-12-08T08:36:42.893784+00:00"}
+{"kind":"export","source":"agent","format":"pdf","pages":1,"path":"/tmp/inkstone_fixture_build/comic.pdf"}

@@ -1,0 +1,23 @@
+{
+  "schema": 2,
+  "key": "sha256:7dc717c79688a3d420893af2337681c64d50c704aa9fc94a996bf01dce3c1e41",
+  "stage": "agent.render_panel",
+  "outcome": "ok",
+  "reason": null,
+  "inputs": [
+    "sha256:90e064223fcfe3613d845816adc82cd6c468e4121458b7a9a12278f7f0a7406a"
+  ],
+  "outputs": [
+    {
+      "name": "p1.png",
+      "content": "sha256:e82cd9d972d03cdc629a98cc9324dd358c71b9b236de41168b03109630f3ad0c"
+    }
+  ],
+  "stage_src": "core.agent.tools",
+  "env": "7108f1f9f34403a5277610f06c47498a0342291060201e413471b91607e40995",
+  "created_at": "2026-12-08T08:36:42.894418+00:00",
+  "supersedes": [],
+  "cost": {
+    "calls": 0
+  }
+}

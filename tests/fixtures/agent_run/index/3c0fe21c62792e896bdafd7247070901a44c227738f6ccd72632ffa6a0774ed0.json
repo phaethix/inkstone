@@ -1,0 +1,23 @@
+{
+  "schema": 2,
+  "key": "sha256:3c0fe21c62792e896bdafd7247070901a44c227738f6ccd72632ffa6a0774ed0",
+  "stage": "agent.export",
+  "outcome": "ok",
+  "reason": null,
+  "inputs": [
+    "sha256:485656f49424bb79507753a65e7c6ecc698254934530f7447ed5d11c8871a084"
+  ],
+  "outputs": [
+    {
+      "name": "comic.pdf",
+      "content": "sha256:5aa26c5a8cc114fc25015200f6cb86c0475397f1134f78370f8166f5874659a2"
+    }
+  ],
+  "stage_src": "core.agent.tools",
+  "env": "9df0c04d6f38b8948b935e9c36c2d76ef51d2e3df37bf693a29cadc22c9dbe11",
+  "created_at": "2026-12-08T08:36:42.966832+00:00",
+  "supersedes": [],
+  "cost": {
+    "calls": 0
+  }
+}

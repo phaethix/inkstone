@@ -190,7 +190,7 @@ def evaluate_agent_run(run_dir: str | Path) -> EvalReport:
     return EvalReport(
         run_dir=str(path),
         kind="agent",
-        metrics=agent_metrics(state, trace_lines=trace_lines),
+        metrics=agent_metrics(state, trace_lines=trace_lines, run_dir=path),
         notes=notes,
     )
 

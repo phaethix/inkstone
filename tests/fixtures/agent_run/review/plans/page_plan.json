@@ -1,0 +1,36 @@
+{
+  "unit_id": "u0000",
+  "pages": [
+    {
+      "page_id": "page1",
+      "purpose": "arrival",
+      "layout_intent": "environmental_wide",
+      "timeline": "",
+      "panels": [
+        {
+          "panel_id": "p1",
+          "role": "action",
+          "shape_hint": "rect",
+          "shot": "",
+          "action": "he looks at the camel",
+          "characters": [
+            "祥子"
+          ],
+          "setting_ref": "",
+          "dialogue": "骆驼祥子笑了",
+          "caption": "祥子望着骆驼。",
+          "sfx": null,
+          "lettering_notes": "",
+          "speaker": "",
+          "timeline": "",
+          "beat_ids": []
+        }
+      ],
+      "lettering_boxes": [],
+      "reference_characters": [],
+      "setting_refs": [],
+      "covers_beats": []
+    }
+  ],
+  "action_key": ""
+}

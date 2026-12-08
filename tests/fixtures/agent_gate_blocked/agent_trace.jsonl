@@ -1,0 +1,2 @@
+{"kind":"turn","turn":1,"ts":"2026-01-06T09:00:10+00:00","action":"read_chapter","observation":"read chapter 0","status":"running","stop_reason":"","image_calls":0,"chat_calls":1,"duration_ms":5}
+{"kind":"turn","turn":8,"ts":"2026-01-06T09:04:20+00:00","action":"finish","observation":"one page, aliases unresolved","status":"completed","stop_reason":"","image_calls":2,"chat_calls":8,"duration_ms":5}

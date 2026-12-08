@@ -1,0 +1,53 @@
+{
+  "schema_version": 3,
+  "status": "completed",
+  "source_path": "tests/fixtures/agent_gate_blocked/source.txt",
+  "source_text": "第一章\n祥子望着骆驼。\n骆驼祥子笑了。\n",
+  "out_dir": "tests/fixtures/agent_gate_blocked",
+  "image_budget": 8,
+  "image_calls": 2,
+  "chat_budget": 32,
+  "chat_calls": 8,
+  "max_turns": 20,
+  "turns": 8,
+  "started_at": "2026-01-06T09:00:00+00:00",
+  "stop_reason": "",
+  "pending_question": "",
+  "chapters": [
+    {"index": 0, "heading": "第一章", "chars": 19, "read": true, "text": "第一章\n祥子望着骆驼。\n骆驼祥子笑了。\n"}
+  ],
+  "characters": [
+    {"name": "祥子", "l1_prompt": "a young rickshaw puller"},
+    {"name": "骆驼祥子", "l1_prompt": "the same man after the camel trade"}
+  ],
+  "alias_candidates": [
+    {"alias": "祥子", "canonical": "骆驼祥子", "reason": "'祥子' is contained in '骆驼祥子'", "confidence": "human", "decision": ""}
+  ],
+  "alias_decisions": [],
+  "pages": {
+    "unit_id": "u0000",
+    "pages": [
+      {
+        "page_id": "page1",
+        "purpose": "arrival",
+        "panels": [
+          {"panel_id": "p1", "action": "he looks at the camel", "characters": ["骆驼祥子"]}
+        ],
+        "reference_characters": ["骆驼祥子"]
+      }
+    ]
+  },
+  "panels": [
+    {"panel_id": "p1", "page_id": "page1", "prompt": "manhua panel", "path": "tests/fixtures/agent_gate_blocked/agent_panels/p1.png", "consistent": true, "redraws": 0, "issues": []}
+  ],
+  "lettering": [
+    {"page_id": "page1", "boxes": 2, "valid_spans": 2, "invalid_spans": 0, "issues": []}
+  ],
+  "structure": {"ok": true, "checks": [{"name": "pages_planned", "status": "pass", "detail": "page planned"}], "checked_at": "2026-01-06T09:04:00+00:00"},
+  "gates": {"require_review": true, "min_review_coverage": 1.0, "review_coverage": 1.0, "export_blocked": true, "alias_pending": 1, "blocked_reason": "1 alias pair(s) still undecided (first: 祥子 / 骆驼祥子); call resolve_alias"},
+  "export_path": "tests/fixtures/agent_gate_blocked/comic.pdf",
+  "export_format": "pdf",
+  "observations": ["export: exported 1 page(s) as pdf", "finish: one page, aliases unresolved"],
+  "summary": "exported with one alias pair unresolved",
+  "error": ""
+}

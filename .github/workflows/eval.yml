@@ -26,5 +26,12 @@ jobs:
       - name: Evaluate the committed agent run
         run: uv run inkstone eval --run tests/fixtures/agent_run --strict --format text
 
-      - name: Run the eval tests
-        run: uv run pytest tests/test_eval.py -q
+      - name: Gate regression — an unresolved human gate fails strict
+        run: |
+          if uv run inkstone eval --run tests/fixtures/agent_gate_blocked --strict --format text; then
+            echo "::error::the gate-blocked fixture passed; the export gate metric is not enforced"
+            exit 1
+          fi
+
+      - name: Run the eval and agent-artifact tests
+        run: uv run pytest tests/test_eval.py tests/test_agent_artifacts.py -q

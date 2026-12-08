@@ -45,8 +45,9 @@ def turn_record(
     action: str,
     observation: str,
     duration_ms: int = 0,
+    arguments: dict | None = None,
 ) -> dict:
-    return {
+    record = {
         "kind": "turn",
         "turn": state.turns,
         "ts": now_iso(),
@@ -58,6 +59,9 @@ def turn_record(
         "chat_calls": state.chat_calls,
         "duration_ms": int(duration_ms),
     }
+    if arguments:
+        record["arguments"] = arguments
+    return record
 
 
 def stop_record(state: AgentState, *, reason: str, detail: str) -> dict:
@@ -73,10 +77,23 @@ def stop_record(state: AgentState, *, reason: str, detail: str) -> dict:
     }
 
 
-def append_turn(state: AgentState, *, action: str, observation: str, duration_ms: int = 0) -> Path:
+def append_turn(
+    state: AgentState,
+    *,
+    action: str,
+    observation: str,
+    duration_ms: int = 0,
+    arguments: dict | None = None,
+) -> Path:
     return _append(
         state.out_dir,
-        turn_record(state, action=action, observation=observation, duration_ms=duration_ms),
+        turn_record(
+            state,
+            action=action,
+            observation=observation,
+            duration_ms=duration_ms,
+            arguments=arguments,
+        ),
     )
 
 

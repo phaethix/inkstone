@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.comic.atomic import atomic_write_text
 from core.schemas import CharacterAsset, ComicPagePlanSet, Setting
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # The model view is a prompt, so it is bounded even when a long source adds
 # pages and cast faster than the budget would suggest.
 MAX_PROMPT_PAGES = 30
@@ -75,6 +75,10 @@ class PanelArt(BaseModel):
     page_id: str
     prompt: str = ""
     path: str = ""
+    # Content-addressed key + prompt digest written by ``core.agent.artifacts``.
+    # Empty on a panel drawn before this field existed, or with the packet off.
+    cas_key: str = ""
+    prompt_digest: str = ""
     consistent: bool | None = None
     redraw_requested: bool = False
     redraws: int = 0
@@ -147,6 +151,7 @@ class KnowledgeRef(BaseModel):
     score: float = 0.0
     matched: list[str] = Field(default_factory=list)
     retrieval: str = "keyword"
+    digest: str = ""
 
 
 class StructureCheck(BaseModel):
@@ -227,6 +232,8 @@ class AgentState(BaseModel):
     summary: str = ""
     export_path: str = ""
     export_format: str = ""
+    export_cas_key: str = ""
+    review_path: str = ""
     error: str = ""
     trace_path: str = ""
 

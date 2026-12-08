@@ -20,6 +20,14 @@ Thresholds live next to the code that applies them:
 * ``budget_headroom`` — zero image calls left warns, negative fails.
 * ``turns_used`` — at most ``max_turns`` passes, above warns.
 * ``trace_completeness`` — at least one trace line per turn passes, fewer warn.
+* ``export_gate_clear`` — a run that exported while a human gate was unresolved
+  fails. No export attempt is ``absent``, not a pass.
+* ``artifact_cas_coverage`` — every rendered panel must have a CAS manifest in
+  the run's ``index/``. A run that records no key at all is ``absent``.
+* ``review_packet`` — ``review/manifest.json`` must exist for a run that claims
+  artifacts. Missing is ``absent``, not a pass.
+* ``knowledge_provenance`` — retrieved documents must carry a digest and the
+  review manifest must record the same digest. No retrieval is ``absent``.
 * ``pages_stored`` — zero stored pages fails.
 * ``human_redraw_rate`` — at most 0.25 passes, above warns.
 * ``stop_count`` / ``failure_count`` — a log that recorded one warns; a log
@@ -28,7 +36,9 @@ Thresholds live next to the code that applies them:
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 Status = Literal["pass", "warn", "fail", "absent"]
@@ -344,7 +354,169 @@ def _trace_completeness(state: dict, trace_lines: int | None) -> Metric:
     return Metric(name=name, value=value, unit=unit, status=status, target=target, detail=detail)
 
 
-def agent_metrics(state: dict, *, trace_lines: int | None = None) -> list[Metric]:
+def _pending_alias_count(state: dict) -> int:
+    candidates = state.get("alias_candidates")
+    if not isinstance(candidates, list):
+        return 0
+    return sum(
+        1
+        for item in candidates
+        if isinstance(item, dict) and not str(item.get("decision") or "").strip()
+    )
+
+
+def _export_gate_clear(state: dict) -> Metric:
+    """A run that exported under an unresolved human gate is a release failure."""
+    name, unit, target = "export_gate_clear", "bool", "True"
+    export_path = str(state.get("export_path") or "").strip()
+    if not export_path:
+        return absent(name, unit, target, "the run did not export (no export_path)")
+    gates = state.get("gates")
+    gates = gates if isinstance(gates, dict) else {}
+    blocked = gates.get("export_blocked")
+    reason = str(gates.get("blocked_reason") or "").strip()
+    pending = _pending_alias_count(state)
+    if blocked is True or reason or pending:
+        detail = reason or f"{pending} alias pair(s) still undecided"
+        return Metric(
+            name=name,
+            value=False,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail=f"exported {export_path} while a gate was unresolved: {detail}",
+        )
+    return Metric(
+        name=name,
+        value=True,
+        unit=unit,
+        status="pass",
+        target=target,
+        detail=f"exported {export_path} with no unresolved gate",
+    )
+
+
+def _artifact_cas_coverage(state: dict, run_dir: Path | None) -> Metric:
+    name, unit, target = "artifact_cas_coverage", "ratio", "1.0"
+    rendered = _rendered_panels(_panel_records(state))
+    if not rendered:
+        return absent(name, unit, target, "no rendered panel to look up in the store")
+    keyed = [panel for panel in rendered if str(panel.get("cas_key") or "").strip()]
+    if not keyed:
+        return absent(
+            name,
+            unit,
+            target,
+            "no rendered panel records a CAS key (run predates artifact recording)",
+        )
+    if run_dir is None:
+        return absent(name, unit, target, "no run directory to verify index/ manifests")
+    missing = []
+    for panel in keyed:
+        key = str(panel["cas_key"])
+        digest = key.removeprefix("sha256:")
+        if not (Path(run_dir) / "index" / f"{digest}.json").is_file():
+            missing.append(key)
+    value = (len(keyed) - len(missing)) / len(rendered)
+    status: Status = "pass" if value >= 1.0 and len(keyed) == len(rendered) else "fail"
+    detail = f"{len(keyed) - len(missing)}/{len(rendered)} rendered panel(s) have a CAS manifest"
+    if len(keyed) != len(rendered):
+        detail += f"; {len(rendered) - len(keyed)} panel(s) record no key"
+    return Metric(name=name, value=value, unit=unit, status=status, target=target, detail=detail)
+
+
+def _review_packet(state: dict, run_dir: Path | None) -> Metric:
+    name, unit, target = "review_packet", "bool", "True"
+    if run_dir is None:
+        return absent(name, unit, target, "no run directory")
+    manifest = Path(run_dir) / "review" / "manifest.json"
+    if not manifest.is_file():
+        return absent(name, unit, target, "no review/manifest.json (packet disabled or absent)")
+    return Metric(
+        name=name,
+        value=True,
+        unit=unit,
+        status="pass",
+        target=target,
+        detail="review/manifest.json is present",
+    )
+
+
+def _knowledge_provenance(state: dict, run_dir: Path | None) -> Metric:
+    name, unit, target = "knowledge_provenance", "bool", "True"
+    raw = state.get("knowledge_refs")
+    refs = [ref for ref in raw if isinstance(ref, dict)] if isinstance(raw, list) else []
+    if not refs:
+        return absent(name, unit, target, "the run retrieved no scene knowledge")
+    missing = [str(ref.get("doc_id") or "?") for ref in refs if not ref.get("digest")]
+    if missing:
+        return Metric(
+            name=name,
+            value=False,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail=f"retrieved document(s) without a digest: {', '.join(missing)}",
+        )
+    digest = hashlib.sha256()
+    for ref in refs:
+        digest.update(f"{ref.get('doc_id')}:{ref.get('digest')}".encode())
+    expected = "sha256:" + digest.hexdigest()
+    if run_dir is None:
+        return absent(name, unit, target, "no run directory to read the review manifest")
+    manifest = Path(run_dir) / "review" / "manifest.json"
+    if not manifest.is_file():
+        return Metric(
+            name=name,
+            value=False,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail="retrieved knowledge has no review manifest to record its provenance",
+        )
+    try:
+        import json
+
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return Metric(
+            name=name,
+            value=False,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail="review/manifest.json is unreadable",
+        )
+    recorded = (
+        payload.get("agent", {}).get("knowledge", {}).get("digest")
+        if isinstance(payload.get("agent"), dict)
+        else ""
+    )
+    if recorded != expected:
+        return Metric(
+            name=name,
+            value=False,
+            unit=unit,
+            status="fail",
+            target=target,
+            detail=f"manifest digest {recorded or '(none)'} does not match {expected}",
+        )
+    return Metric(
+        name=name,
+        value=True,
+        unit=unit,
+        status="pass",
+        target=target,
+        detail=f"{len(refs)} document(s) provenance recorded",
+    )
+
+
+def agent_metrics(
+    state: dict,
+    *,
+    trace_lines: int | None = None,
+    run_dir: str | Path | None = None,
+) -> list[Metric]:
     """Every agent metric, in report order. ``state`` is the parsed JSON object.
 
     ``trace_lines`` is the number of non-blank lines in ``agent_trace.jsonl``,
@@ -362,6 +534,10 @@ def agent_metrics(state: dict, *, trace_lines: int | None = None) -> list[Metric
         _turns_used(state),
         _chat_headroom(state),
         _trace_completeness(state, trace_lines),
+        _export_gate_clear(state),
+        _artifact_cas_coverage(state, Path(run_dir) if run_dir is not None else None),
+        _review_packet(state, Path(run_dir) if run_dir is not None else None),
+        _knowledge_provenance(state, Path(run_dir) if run_dir is not None else None),
     ]
 
 

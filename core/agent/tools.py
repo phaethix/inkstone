@@ -14,9 +14,12 @@ engine. The agent decides the order; the stage implementations are shared.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import logging
 import re
 import shutil
+import time
 import unicodedata
 from pathlib import Path
 from typing import Literal
@@ -24,6 +27,7 @@ from typing import Literal
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import charge_image
 from core.agent.gates import (
     apply_merge,
@@ -48,6 +52,7 @@ from core.agent.state import (
 from core.comic.export import ExportEngine
 from core.comic.lettering_lang import retain_source_lettering
 from core.comic.page_compose import compose_page_panels
+from core.comic.runs import append_run, image_failure, image_intent, image_result
 from core.comic.visual_bible import (
     deterministic_outfit_lock,
     format_identity_line,
@@ -55,6 +60,7 @@ from core.comic.visual_bible import (
     infer_narrative_function,
     normalize_face_lock,
 )
+from core.config import panel_size
 from core.schemas import (
     CharacterAsset,
     CharacterCanon,
@@ -82,6 +88,8 @@ ActionName = Literal[
     "export",
     "finish",
 ]
+
+logger = logging.getLogger(__name__)
 
 EXCERPT_CHARS = 2000
 PANEL_BUDGET = 4
@@ -299,14 +307,36 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
     if state.remaining_images() <= 0:
         return "image budget is spent; export the panels already drawn, or finish"
     prompt = panel_prompt(state, spec, note)
+    size = panel_size()
     try:
         charge_image(state)
     except Exception as exc:  # noqa: BLE001 — a refusal is an observation
         return str(exc)
     try:
-        output = await image.generate_single_image(prompt)
+        image_intent(
+            Path(state.out_dir), stage="render", key=spec.panel_id, prompt=prompt, size=size
+        )
+    except OSError:
+        pass
+    started = time.monotonic()
+    try:
+        output = await image.generate_single_image(prompt, size=size)
     except Exception as exc:  # noqa: BLE001 — the director must see a failed draw
+        try:
+            image_failure(Path(state.out_dir), stage="render", key=spec.panel_id, error=exc)
+        except OSError:
+            pass
         return f"render failed: {type(exc).__name__}: {exc}"
+    try:
+        image_result(
+            Path(state.out_dir),
+            stage="render",
+            key=spec.panel_id,
+            duration_ms=round((time.monotonic() - started) * 1000),
+            status="ok",
+        )
+    except OSError:
+        pass
     directory = Path(state.out_dir) / "agent_panels"
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{spec.panel_id}.png"
@@ -319,7 +349,12 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
     art.review_note = ""
     # A new draw invalidates any letters composed for that page.
     state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
-    return f"drew {spec.panel_id} ({state.remaining_images()} image calls left)"
+    detail = f"drew {spec.panel_id} ({state.remaining_images()} image calls left)"
+    try:
+        AgentArtifacts(state).record_panel(art, prompt=prompt, size=size)
+    except Exception as exc:  # noqa: BLE001 — evidence must not drop a drawn panel
+        detail += f"; artifact not recorded: {type(exc).__name__}"
+    return detail
 
 
 def _read_chapter(state: AgentState, index: int) -> str:
@@ -469,6 +504,7 @@ async def _build_bible(state: AgentState, chat) -> str:
             ],
         )
     refresh_gates(state)
+    AgentArtifacts(state).record_plan("bible", recon.model_dump(mode="json"))
     rows = len(state.bible)
     detail = f"bible: {rows} row(s)"
     if state.era:
@@ -517,6 +553,7 @@ async def _plan_pages(state: AgentState, chat) -> str:
     if not pages.pages or not any(page.panels for page in pages.pages):
         return "planner returned no panels"
     _keep_existing_plans(state, pages)
+    AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
     plan = "planned panels: " + ", ".join(ids)
     if state.knowledge_refs:
@@ -664,6 +701,10 @@ def _letter_pages(state: AgentState) -> str:
                         page_valid += 1
                     else:
                         page_issues.append(f"{spec.panel_id}: not a source span: {text[:40]}")
+            try:
+                AgentArtifacts(state).record_page(lettered_path, page_id=page.page_id)
+            except Exception:  # noqa: BLE001 — a missing CAS record is not a failed page
+                pass
             state.lettering.append(
                 PageLettering(
                     page_id=page.page_id,
@@ -808,6 +849,8 @@ def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
             score=round(float(hit.score), 4),
             matched=list(hit.matched),
             retrieval=hit.retrieval,
+            digest="sha256:"
+            + hashlib.sha256(getattr(hit.doc, "text", "").encode("utf-8")).hexdigest(),
         )
         for hit in hits
     ]
@@ -866,6 +909,13 @@ def _export(state: AgentState, decision: Decision) -> str:
         return "plan pages before exporting"
     reason = refresh_gates(state)
     if reason:
+        try:
+            append_run(
+                Path(state.out_dir),
+                {"kind": "gate", "source": "agent", "gate": "export", "reason": reason[:400]},
+            )
+        except OSError:
+            pass
         return f"export refused: {reason}"
     fmt = (decision.export_format or state.export_format or "pdf").strip().lower()
     if fmt not in EXPORT_FORMATS:
@@ -891,6 +941,24 @@ def _export(state: AgentState, decision: Decision) -> str:
     state.export_path = target
     state.export_format = fmt
     refresh_gates(state)
+    pages = sorted(page_dir.glob("page_*.png"))
+    try:
+        AgentArtifacts(state).record_export(target, pages, fmt=fmt)
+    except Exception as exc:  # noqa: BLE001 — the export already exists on disk
+        logger.warning("export artifact not recorded (%s)", exc)
+    try:
+        append_run(
+            Path(state.out_dir),
+            {
+                "kind": "export",
+                "source": "agent",
+                "format": fmt,
+                "pages": written,
+                "path": target,
+            },
+        )
+    except OSError:
+        pass
     extra = f"; {art_only} page(s) exported art-only (run letter_pages first)" if art_only else ""
     return f"exported {written} page(s) as {fmt} to {target}{extra}"
 

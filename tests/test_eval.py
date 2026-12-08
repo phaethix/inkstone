@@ -13,9 +13,10 @@ import pytest
 
 from core.eval import EvalError, evaluate, evaluate_agent_run, evaluate_project_run
 from core.eval import cli as eval_cli
-from core.eval.metrics import Metric
+from core.eval.metrics import Metric, agent_metrics
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+FIXTURE_GATE_BLOCKED = Path(__file__).parent / "fixtures" / "agent_gate_blocked"
 FIXTURE_RUN = REPO_ROOT / "tests" / "fixtures" / "agent_run"
 
 
@@ -118,7 +119,9 @@ def test_a_completed_run_passes_every_metric_with_exact_values(tmp_path):
     run = _write_agent_run(tmp_path, _agent_state(), trace_lines=6)
     report = evaluate(run)
     assert report.kind == "agent"
-    assert report.counts == {"pass": 10, "warn": 0, "fail": 0, "absent": 0}
+    # The synthetic run predates the CAS/review packet and exports nothing, so
+    # the artifact and gate metrics are absent — never a fabricated pass.
+    assert report.counts == {"pass": 10, "warn": 0, "fail": 0, "absent": 4}
     assert report.failed is False
 
     assert report.metric("panel_completion").value == 1.0
@@ -373,9 +376,30 @@ def test_a_malformed_agent_state_is_a_clean_error(tmp_path, capsys):
 def test_the_committed_fixture_passes_strict_and_has_no_absent_metric(capsys):
     report = evaluate(FIXTURE_RUN)
     assert report.kind == "agent"
-    assert report.counts == {"pass": 10, "warn": 0, "fail": 0, "absent": 0}
+    assert report.counts == {"pass": 14, "warn": 0, "fail": 0, "absent": 0}
     assert _cli(FIXTURE_RUN, "--strict", "--format", "text") == 0
-    assert "16 trace line(s)" in capsys.readouterr().out
+    assert "11 trace line(s)" in capsys.readouterr().out
+
+
+def test_a_run_that_exported_under_a_human_gate_fails(capsys):
+    """Release contract: an unresolved human gate must make `--strict` fail."""
+    report = evaluate(FIXTURE_GATE_BLOCKED)
+    assert report.kind == "agent"
+    gate_metric = report.metric("export_gate_clear")
+    assert gate_metric.status == "fail"
+    assert "alias" in gate_metric.detail
+    assert report.failed is True
+    assert _cli(FIXTURE_GATE_BLOCKED, "--strict", "--format", "text") == 1
+    assert "export_gate_clear" in capsys.readouterr().out
+
+
+def test_absent_artifact_evidence_is_not_a_pass():
+    """No CAS key at all is `absent`; silently calling it a pass hides the gap."""
+    state = _agent_state(panels=[_panel("p1", "page1", path="p1.png")])
+    metrics = {metric.name: metric for metric in agent_metrics(state, run_dir="/tmp/nope")}
+    assert metrics["artifact_cas_coverage"].status == "absent"
+    assert metrics["review_packet"].status == "absent"
+    assert metrics["knowledge_provenance"].status == "absent"
 
 
 # Project metrics

@@ -161,7 +161,7 @@ def test_full_production_run_records_bible_lettering_structure_and_trace(tmp_pat
     state, image = _run(tmp_path, chat)
 
     assert state.status == "completed"
-    assert state.schema_version == 2
+    assert state.schema_version == 3
     assert image.calls == 1
     # The bible stage locked one identity and recorded the merge it applied.
     assert list(state.bible) == ["祥子"]

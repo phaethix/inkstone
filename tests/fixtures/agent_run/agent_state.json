@@ -1,190 +1,238 @@
 {
-  "schema_version": 2,
-  "status": "completed",
+  "schema_version": 3,
   "source_path": "examples/scene1.txt",
-  "source_text": "第一章\n叶文洁望着雷达峰的天线。\n",
+  "source_text": "第一章\n祥子望着骆驼。\n骆驼祥子笑了。",
   "out_dir": "tests/fixtures/agent_run",
   "image_budget": 8,
-  "image_calls": 4,
-  "chat_budget": 32,
-  "chat_calls": 23,
+  "image_calls": 1,
+  "chat_budget": 40,
+  "chat_calls": 16,
   "max_turns": 20,
-  "turns": 16,
+  "turns": 11,
   "max_redraws": 2,
   "deadline_minutes": 0,
-  "started_at": "2026-01-05T09:00:00+00:00",
+  "started_at": "2026-12-08T08:36:42.879517+00:00",
+  "stop_file": "",
   "stop_reason": "",
+  "status": "completed",
   "pending_question": "",
-  "trace_path": "tests/fixtures/agent_run/agent_trace.jsonl",
-  "style_guide": "clean black ink line art, soft cel shading, flat colors, cinematic comic panel",
+  "style_guide": "manhua ink",
+  "era": "",
   "chapters": [
     {
       "index": 0,
       "heading": "第一章",
-      "chars": 15,
+      "chars": 19,
       "read": true,
-      "text": "第一章\n叶文洁望着雷达峰的天线。\n"
+      "text": "第一章\n祥子望着骆驼。\n骆驼祥子笑了。"
     }
   ],
-  "gates": {
-    "require_review": true,
-    "min_review_coverage": 1.0,
-    "review_coverage": 1.0,
-    "export_blocked": false,
-    "alias_pending": 0,
-    "blocked_reason": ""
-  },
+  "characters": [
+    {
+      "name": "祥子",
+      "role": "",
+      "appearance": {
+        "hair": "",
+        "eyewear": "",
+        "outfit_top": "",
+        "outfit_bottom": "",
+        "shoes": "",
+        "body_type": "",
+        "distinguishing": "",
+        "appearance_evidence": []
+      },
+      "l1_prompt": "a young rickshaw puller",
+      "portrait_prompt": "",
+      "aliases": [],
+      "portrait_local": null,
+      "portrait_action_key": ""
+    }
+  ],
+  "settings": [
+    {
+      "name": "村口",
+      "description": "",
+      "scene_prompt": "a village gate"
+    }
+  ],
   "bible": {
-    "叶文洁": {
-      "name": "叶文洁",
-      "identity_line": "a woman with short black hair and a grey field jacket",
-      "face_lock": "short black hair, dark eyes, calm face",
-      "hair_lock": "short black hair",
-      "outfit_lock": "grey field jacket",
-      "role": "protagonist",
-      "gender": "female",
+    "祥子": {
+      "name": "祥子",
+      "identity_line": "identity: 祥子 (unknown, extra)",
+      "face_lock": "a young rickshaw puller",
+      "hair_lock": "",
+      "outfit_lock": "a brown cardigan over a cream shirt with grey trousers",
+      "role": "",
+      "gender": "unknown",
       "aliases": [],
       "source": "reconcile"
     }
   },
+  "alias_candidates": [],
+  "alias_decisions": [],
   "pages": {
+    "unit_id": "u0000",
     "pages": [
       {
         "page_id": "page1",
         "purpose": "arrival",
+        "layout_intent": "environmental_wide",
+        "timeline": "",
         "panels": [
           {
             "panel_id": "p1",
-            "action": "叶文洁 looks up at the antenna",
-            "characters": ["叶文洁"],
-            "setting_ref": "雷达峰"
-          },
-          {
-            "panel_id": "p2",
-            "action": "the radar dish turns against the sky",
-            "characters": [],
-            "setting_ref": "雷达峰"
+            "role": "action",
+            "shape_hint": "rect",
+            "shot": "",
+            "action": "he looks at the camel",
+            "characters": [
+              "祥子"
+            ],
+            "setting_ref": "",
+            "dialogue": "骆驼祥子笑了",
+            "caption": "祥子望着骆驼。",
+            "sfx": null,
+            "lettering_notes": "",
+            "speaker": "",
+            "timeline": "",
+            "beat_ids": []
           }
-        ]
-      },
-      {
-        "page_id": "page2",
-        "purpose": "signal",
-        "panels": [
-          {
-            "panel_id": "p3",
-            "action": "a green light blinks on the console",
-            "characters": [],
-            "setting_ref": "雷达峰"
-          },
-          {
-            "panel_id": "p4",
-            "action": "she takes off her headset",
-            "characters": ["叶文洁"],
-            "setting_ref": "雷达峰"
-          }
-        ]
+        ],
+        "lettering_boxes": [],
+        "reference_characters": [],
+        "setting_refs": [],
+        "covers_beats": []
       }
-    ]
+    ],
+    "action_key": ""
   },
   "panels": [
     {
       "panel_id": "p1",
       "page_id": "page1",
-      "prompt": "clean black ink line art. 叶文洁: a woman with short black hair and a grey field jacket. 雷达峰. 叶文洁 looks up at the antenna. single comic panel, no speech balloons, no captions, no letters",
+      "prompt": "manhua ink. identity: 祥子 (unknown, extra). 祥子: a young rickshaw puller. outfit: a brown cardigan over a cream shirt with grey trousers. 祥子: a young rickshaw puller. he looks at the camel. single comic panel, no speech balloons, no captions, no letters",
       "path": "tests/fixtures/agent_run/agent_panels/p1.png",
+      "cas_key": "sha256:7dc717c79688a3d420893af2337681c64d50c704aa9fc94a996bf01dce3c1e41",
+      "prompt_digest": "sha256:90e064223fcfe3613d845816adc82cd6c468e4121458b7a9a12278f7f0a7406a",
       "consistent": true,
       "redraw_requested": false,
       "redraws": 0,
       "issues": [],
-      "review_note": "matches the cast"
-    },
-    {
-      "panel_id": "p2",
-      "page_id": "page1",
-      "prompt": "clean black ink line art. 雷达峰. the radar dish turns against the sky. single comic panel, no speech balloons, no captions, no letters",
-      "path": "tests/fixtures/agent_run/agent_panels/p2.png",
-      "consistent": true,
-      "redraw_requested": false,
-      "redraws": 0,
-      "issues": [],
-      "review_note": "matches the cast"
-    },
-    {
-      "panel_id": "p3",
-      "page_id": "page2",
-      "prompt": "clean black ink line art. 雷达峰. a green light blinks on the console. single comic panel, no speech balloons, no captions, no letters",
-      "path": "tests/fixtures/agent_run/agent_panels/p3.png",
-      "consistent": true,
-      "redraw_requested": false,
-      "redraws": 0,
-      "issues": [],
-      "review_note": "matches the cast"
-    },
-    {
-      "panel_id": "p4",
-      "page_id": "page2",
-      "prompt": "clean black ink line art. 叶文洁: a woman with short black hair and a grey field jacket. 雷达峰. she takes off her headset. single comic panel, no speech balloons, no captions, no letters",
-      "path": "tests/fixtures/agent_run/agent_panels/p4.png",
-      "consistent": true,
-      "redraw_requested": false,
-      "redraws": 0,
-      "issues": [],
-      "review_note": "matches the cast"
+      "review_note": "matches"
     }
   ],
   "lettering": [
     {
       "page_id": "page1",
-      "boxes": 3,
-      "valid_spans": 3,
+      "boxes": 2,
+      "valid_spans": 2,
       "invalid_spans": 0,
-      "blank_path": "tests/fixtures/agent_run/agent_pages/blank_01.png",
+      "blank_path": "tests/fixtures/agent_run/agent_pages/page_01.png",
       "lettered_path": "tests/fixtures/agent_run/agent_pages/lettered_01.png",
-      "issues": []
-    },
-    {
-      "page_id": "page2",
-      "boxes": 3,
-      "valid_spans": 3,
-      "invalid_spans": 0,
-      "blank_path": "tests/fixtures/agent_run/agent_pages/blank_02.png",
-      "lettered_path": "tests/fixtures/agent_run/agent_pages/lettered_02.png",
       "issues": []
     }
   ],
   "structure": {
     "ok": true,
     "checks": [
-      {"name": "pages_planned", "status": "pass", "detail": "4 panel(s) planned"},
-      {"name": "panels_drawn", "status": "pass", "detail": "4/4 planned panel(s) drawn"},
-      {"name": "panels_reviewed", "status": "pass", "detail": "4/4 drawn panel(s) reviewed"},
-      {"name": "lettering_fidelity", "status": "pass", "detail": "6/6 lettering span(s) faithful"},
-      {"name": "alias_gate", "status": "pass", "detail": "0 alias pair(s) pending"},
-      {"name": "exported", "status": "pass", "detail": "tests/fixtures/agent_run/comic.pdf"}
+      {
+        "name": "pages_planned",
+        "status": "pass",
+        "detail": "1 panel(s) planned"
+      },
+      {
+        "name": "panels_drawn",
+        "status": "pass",
+        "detail": "1/1 planned panel(s) drawn"
+      },
+      {
+        "name": "panels_reviewed",
+        "status": "pass",
+        "detail": "1/1 drawn panel(s) reviewed"
+      },
+      {
+        "name": "lettering_fidelity",
+        "status": "pass",
+        "detail": "2/2 lettering span(s) faithful"
+      },
+      {
+        "name": "alias_gate",
+        "status": "pass",
+        "detail": "0 alias pair(s) pending"
+      },
+      {
+        "name": "exported",
+        "status": "pass",
+        "detail": "tests/fixtures/agent_run/comic.pdf"
+      }
     ],
-    "checked_at": "2026-01-05T09:02:08+00:00"
+    "checked_at": "2026-12-08T08:36:42.967568+00:00"
   },
+  "knowledge_refs": [
+    {
+      "doc_id": "craft-panel-rhythm",
+      "title": "Panel rhythm and page turns",
+      "kind": "craft",
+      "score": 0.009,
+      "matched": [
+        "ink",
+        "wash"
+      ],
+      "retrieval": "keyword",
+      "digest": "sha256:d767b4f0a051b24d2ab5a6ad78406a6c595cf66f081baf5d732945f1da431e66"
+    },
+    {
+      "doc_id": "cast-identity-locks",
+      "title": "Cast bible — identity locks",
+      "kind": "cast",
+      "score": 0.0077,
+      "matched": [
+        "ink",
+        "wash"
+      ],
+      "retrieval": "keyword",
+      "digest": "sha256:c318e92c167d07f1761bca3f5a1d0fadcb1fc14e2f5f1ef2ea97ac67b014d4b5"
+    },
+    {
+      "doc_id": "craft-lettering-captions",
+      "title": "Lettering and captions — page-level rules",
+      "kind": "craft",
+      "score": 0.0041,
+      "matched": [
+        "ink"
+      ],
+      "retrieval": "keyword",
+      "digest": "sha256:fd3edfbe07677dbeac68f8091baa8655ef2378a06e36558b21c563b79a5bf626"
+    }
+  ],
+  "knowledge_enabled": true,
+  "knowledge_notes": "Scene knowledge (comic craft reference; apply only when relevant):\n- Panel rhythm and page turns [craft-panel-rhythm]: A page is one beat. The reader should feel the page end before turning it, and should want to turn it. Panel count and panel size are the two levers; use them deliberately. Panel count per page Four panels is the default. Three reads as a…\n- Cast bible — identity locks [cast-identity-locks]: A cast-bible row exists so that page 2 and page 90 describe the same person. Write it as locks (never change) and variables (change with the scene). Every lock must be one short, positive sentence, because it is pasted into image prompts v…\n- Lettering and captions — page-level rules [craft-lettering-captions]: Lettering is the layer the reader actually reads. Art can be beautiful and a page still fails if the text order is wrong, the bubbles collide, or the narration explains what the art just showed. Reading order Order is decided at layout tim…",
+  "gates": {
+    "require_review": false,
+    "min_review_coverage": 1.0,
+    "review_coverage": 1.0,
+    "export_blocked": false,
+    "alias_pending": 0,
+    "blocked_reason": ""
+  },
+  "observations": [
+    "read_chapter: read chapter 0. 第一章: 第一章\n祥子望着骆驼。\n骆驼祥子笑了。",
+    "retrieve_knowledge: retrieved 3 document(s): Panel rhythm and page turns, Cast bible — identity locks, Lettering and captions — page-level rules; plan_pages will receive them",
+    "extract_cast: cast: 祥子",
+    "build_bible: bible: 1 row(s)",
+    "plan_pages: planned panels: p1 (scene knowledge injected: Panel rhythm and page turns, Cast bible — identity locks, Lettering and captions — page-level rules)",
+    "render_panel: drew p1 (7 image calls left)",
+    "review_panel: p1: keep. matches",
+    "letter_pages: lettered 1 page(s): 2/2 lettering text(s) are source spans",
+    "export: exported 1 page(s) as pdf to tests/fixtures/agent_run/comic.pdf",
+    "check_structure: structure: ok (6/6 pass)",
+    "finish: one lettered page, sourced knowledge recorded"
+  ],
+  "summary": "one lettered page, sourced knowledge recorded",
   "export_path": "tests/fixtures/agent_run/comic.pdf",
   "export_format": "pdf",
+  "export_cas_key": "sha256:3c0fe21c62792e896bdafd7247070901a44c227738f6ccd72632ffa6a0774ed0",
+  "review_path": "tests/fixtures/agent_run/review/manifest.json",
   "error": "",
-  "observations": [
-    "read_chapter: read chapter 0. 第一章: 叶文洁望着雷达峰的天线。",
-    "extract_cast: cast: 叶文洁",
-    "build_bible: bible: 1 row(s), 0 alias pair(s) pending",
-    "plan_pages: planned panels: p1, p2, p3, p4",
-    "render_panel: drew p1 (7 image calls left)",
-    "review_panel: p1: keep. matches the cast",
-    "render_panel: drew p2 (6 image calls left)",
-    "review_panel: p2: keep. matches the cast",
-    "render_panel: drew p3 (5 image calls left)",
-    "review_panel: p3: keep. matches the cast",
-    "render_panel: drew p4 (4 image calls left)",
-    "review_panel: p4: keep. matches the cast",
-    "letter_pages: lettered 2/2 page(s); 6/6 box(es) source-faithful",
-    "export: exported 2 page(s) as pdf to tests/fixtures/agent_run/comic.pdf",
-    "check_structure: structure: ok (6/6 pass)",
-    "finish: two pages, four panels, exported"
-  ],
-  "summary": "two pages, four panels, exported"
+  "trace_path": ""
 }

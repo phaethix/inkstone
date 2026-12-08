@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "source": "agent.check_structure",
+  "ok": true,
+  "checked_at": "2026-12-08T08:36:42.967568+00:00",
+  "checks": [
+    {
+      "name": "pages_planned",
+      "status": "pass",
+      "detail": "1 panel(s) planned"
+    },
+    {
+      "name": "panels_drawn",
+      "status": "pass",
+      "detail": "1/1 planned panel(s) drawn"
+    },
+    {
+      "name": "panels_reviewed",
+      "status": "pass",
+      "detail": "1/1 drawn panel(s) reviewed"
+    },
+    {
+      "name": "lettering_fidelity",
+      "status": "pass",
+      "detail": "2/2 lettering span(s) faithful"
+    },
+    {
+      "name": "alias_gate",
+      "status": "pass",
+      "detail": "0 alias pair(s) pending"
+    },
+    {
+      "name": "exported",
+      "status": "pass",
+      "detail": "/tmp/inkstone_fixture_build/comic.pdf"
+    }
+  ]
+}

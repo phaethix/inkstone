@@ -1,0 +1,9 @@
+{
+  "stage": "agent.render_panel",
+  "panel_id": "p1",
+  "key": "sha256:7dc717c79688a3d420893af2337681c64d50c704aa9fc94a996bf01dce3c1e41",
+  "prompt": "manhua ink. identity: 祥子 (unknown, extra). 祥子: a young rickshaw puller. outfit: a brown cardigan over a cream shirt with grey trousers. 祥子: a young rickshaw puller. he looks at the camel. single comic panel, no speech balloons, no captions, no letters",
+  "prompt_digest": "sha256:90e064223fcfe3613d845816adc82cd6c468e4121458b7a9a12278f7f0a7406a",
+  "size": "1024x1024",
+  "reference_images": []
+}

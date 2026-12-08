@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "project_id": "inkstone_fixture_build",
+  "status": "completed",
+  "updated_at": "2026-12-08T08:36:42.968263+00:00",
+  "source_path": "examples/scene1.txt",
+  "source_sha256": "a8de02e62e5c19466357dfd0a1c994a2a779c58912452a920361b24b7ec7a692",
+  "source_chars": 19,
+  "genre": "general",
+  "render_mode": "panel_compose",
+  "harness_digest": "sha256:bcf3012f67ea4db71adf17fd1236d2a3283d371b573dcd64026a5b88872ff036",
+  "model_snapshot": {
+    "chat": "agnes-3.0-flash",
+    "t2i": "",
+    "i2i": ""
+  },
+  "surface": "agent",
+  "started_at": "2026-12-08T08:36:42.879517+00:00",
+  "agent_state": {
+    "schema_version": 3,
+    "image_budget": 8,
+    "chat_budget": 40,
+    "max_turns": 20,
+    "deadline_minutes": 0,
+    "stop_file": ""
+  },
+  "stop_reason": "",
+  "summary": "one lettered page, sourced knowledge recorded",
+  "agent": {
+    "turns": 11,
+    "image_calls": 1,
+    "chat_calls": 16,
+    "image_budget": 8,
+    "chat_budget": 40,
+    "max_turns": 20,
+    "gates": {
+      "require_review": false,
+      "min_review_coverage": 1.0,
+      "review_coverage": 1.0,
+      "export_blocked": false,
+      "alias_pending": 0,
+      "blocked_reason": ""
+    },
+    "knowledge": {
+      "enabled": true,
+      "doc_ids": [
+        "craft-panel-rhythm",
+        "cast-identity-locks",
+        "craft-lettering-captions"
+      ],
+      "digest": "sha256:6ca36a65700ed2a7424679b7c5071193bc89b8ac388ec694e89b95b3c9dbcfb1",
+      "retrieval": [
+        "keyword"
+      ]
+    },
+    "cas": {
+      "panels": [
+        "sha256:7dc717c79688a3d420893af2337681c64d50c704aa9fc94a996bf01dce3c1e41"
+      ],
+      "export": "sha256:3c0fe21c62792e896bdafd7247070901a44c227738f6ccd72632ffa6a0774ed0",
+      "objects": 3
+    }
+  },
+  "export_path": "tests/fixtures/agent_run/comic.pdf",
+  "export_cas_key": "sha256:3c0fe21c62792e896bdafd7247070901a44c227738f6ccd72632ffa6a0774ed0",
+  "pages_done": [
+    "page1"
+  ],
+  "finished_at": "2026-12-08T08:36:42.968481+00:00",
+  "structure_ok": true
+}
