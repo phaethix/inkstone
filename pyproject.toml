@@ -5,12 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "inkstone"
 version = "0.2.0"
-description = "Local-first, open-source novel-to-comic generator built on the free Agnes multimodal API."
+description = "Vertical comic-production Agent: model-directed, budgeted, gated novel-to-comic production on the free Agnes multimodal API."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Inkstone contributors" }]
-keywords = ["comic", "manga", "ai", "agnes", "image-generation", "novel"]
+keywords = [
+    "comic",
+    "manga",
+    "ai-agent",
+    "llm-agent",
+    "comic-production",
+    "agnes",
+    "image-generation",
+    "novel",
+]
 dependencies = [
     "requests>=2.34.2,<3.0.0",
     "tenacity>=9.2.1,<10.0.0",

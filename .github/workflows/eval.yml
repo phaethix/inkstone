@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 # Offline only: no secrets and no API calls. The committed fixture is a
-# completed director run; eval reads its local JSON and nothing else.
+# scripted run (scripted chat + fake image provider); eval and the demo read its
+# local JSON/artifacts and nothing else.
 jobs:
   offline-eval:
     runs-on: ubuntu-latest
@@ -35,3 +36,8 @@ jobs:
 
       - name: Run the eval and agent-artifact tests
         run: uv run pytest tests/test_eval.py tests/test_agent_artifacts.py -q
+
+      - name: Offline demo path (scripted fixture, no key)
+        run: |
+          ./examples/agent_demo.sh inspect
+          ./examples/agent_demo.sh gates
