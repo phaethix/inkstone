@@ -1,7 +1,7 @@
 # Design note — the comic-production Agent refactor
 
 - Date: 2026-12-08
-- Status: approved for implementation (Phase 0 → 4)
+- Status: implemented (Phase 0 → 4); see the [self-check report](../reports/2026-12-08-agent-refactor-self-check.md)
 - Scope: `phaethix/inkstone` `main`
 - Related: [`docs/ROADMAP.md`](../ROADMAP.md), [`docs/guides/agent-production.md`](../guides/agent-production.md), issues #96–#103
 
