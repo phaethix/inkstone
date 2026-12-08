@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Agentic retrieval controller.** `core/knowledge/agentic.py` runs bounded
+  retrieve → judge sufficiency → reformulate/retrieve-again with a hard
+  `--knowledge-rounds` cap, approved-doc filtering and per-round reasons in
+  state/trace/review. Keyword remains the default.
+- **Local/offline embeddings.** `INKSTONE_KNOWLEDGE_EMBEDDINGS=local` selects a
+  deterministic lexical hashing backend for tests and no-network practice; the
+  HTTP OpenAI-compatible backend remains explicit and optional.
+- **Audited intervention events.** `core/comic/interventions.py` defines the
+  closed vocabulary; `rebuild`, web `redraw`, `alias_resolve`,
+  `review_confirm` and agent `ask_user` producers now write it. Eval adds
+  honest `export_clearance` and `intervention_density`, and
+  `human_intervention_count` consumes the events instead of dead rebuild rows.
+- **MCP confirmed plan/draw.** `inkstone_agent_plan` and `_draw` reuse the
+  director tools under confirm, budgets and the stop file; Skill documents the
+  plan → draw → letter → gates → export → eval host episode.
+- **Chapter-scoped checkpoints.** `inkstone agent --chapter N` writes
+  `<out>/chapters/chapter_NNNN/agent_state.json` with a parent index; chapter
+  resume/gates/budgets are per chapter. Combined binding is explicitly next.
+- **Web Agent skeleton.** Local `/agent` page lists director runs, shows
+  status/gates/trace and can answer a waiting director through
+  `core.agent.operator.run_answer`; starting runs/streaming/export buttons wait
+  for the next tag.
 - **Optional specialist workers (`--team`).** One supervisor can delegate a
   bounded task to a fixed screenwriter, painter, letterer or reviewer role. The
   worker uses the same `AgentState`, tools and budgets; it cannot ask the user,

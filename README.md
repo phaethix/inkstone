@@ -149,6 +149,10 @@ uv run inkstone agent --book examples/scene1.txt --out comic_out/agent \
 # Optional: fixed specialist workers over the same checkpoint and tools
 uv run inkstone agent --book examples/scene1.txt --out comic_out/team \
   --team --max-delegations 2 --max-worker-turns 3 --image-budget 4
+
+# Optional: one chapter, one checkpoint (repeat with --chapter 1, 2, ...)
+uv run inkstone agent --book examples/scene1.txt --out comic_out/book \
+  --chapter 0 --image-budget 4 --chat-budget 20 --max-turns 16
 ```
 
 Inspect without paying for a turn, resume after a pause, or evaluate the run:
@@ -231,7 +235,9 @@ keys, and the knowledge provenance digest.
 | `knowledge_provenance` | retrieved documents carry a digest recorded in the manifest |
 | `handoff_completeness` | every specialist handoff records role, task, status and actions |
 | `gate_refusal_rate` | gate refusals over gate + export events; above half warns |
-| `human_intervention_count` | answers, gate refusals and rebuilds; zero passes |
+| `human_intervention_count` | explicit answers, rebuilds, human redraws, alias resolutions, review confirmations; zero passes |
+| `export_clearance` | exports over exports + gate refusals; below half warns |
+| `intervention_density` | human events over planned/stored pages; no page denominator is absent |
 
 `--strict` exits non-zero on any `fail`. CI runs it on
 `tests/fixtures/agent_run`, and `tests/fixtures/agent_gate_blocked` asserts that
@@ -267,10 +273,12 @@ The comic domain is the runtime the Agent drives:
 ## Web UI, harness A/B, knowledge
 
 - **Web UI** — `uv run inkstone web` starts the zero-dependency local UI (no new
-  pip package) around the batch pipeline. Paste a novel and hit Generate. The
-  same `web/index.html` runs in demo mode on
-  [GitHub Pages](https://phaethix.github.io/inkstone/). The Agent is CLI-first;
-  a Web Agent tab is the next surface, not a shipped one.
+  pip package). Paste a novel and hit Generate, or open `/agent` for the local
+  Agent skeleton: run status, budgets, gates, recent trace and an answer form
+  that resumes a waiting director through the same loop. Starting runs,
+  streaming turns and confirmed export buttons from the browser are next-tag
+  work. The same `web/index.html` runs in demo mode on
+  [GitHub Pages](https://phaethix.github.io/inkstone/).
 - **Harness A/B** — the editable prompt tree under `core/harness/data/` can be
   compared planning-only, picked blind, and composed into a candidate
   (`inkstone experiment ...`). The picked tree is validated before the first
@@ -311,7 +319,7 @@ loads it automatically). Model overrides (`--chat-model`, `--image-model`,
 | `INKSTONE_HARNESS_DIR` / `INKSTONE_HARNESS` | | — / `1` | Run with a harness tree; `0` forces the builtin tree. |
 | `INKSTONE_DATA_DIR` | | `~/.inkstone` | Shared quota, budget, lesson and data files. |
 | `INKSTONE_KNOWLEDGE_DIR` | | `docs/knowledge` (checkout) or `<data>/knowledge` | Markdown corpus for `inkstone knowledge` and the director. |
-| `INKSTONE_KNOWLEDGE_EMBEDDINGS` | | `0` | Optional vector retrieval. `1` requires `INKSTONE_EMBEDDINGS_BASE_URL` + `INKSTONE_EMBEDDINGS_MODEL` (OpenAI-compatible `/embeddings`); keyword remains the default. |
+| `INKSTONE_KNOWLEDGE_EMBEDDINGS` | | `0` | Optional vector retrieval. `1` = HTTP (`INKSTONE_EMBEDDINGS_BASE_URL` + `INKSTONE_EMBEDDINGS_MODEL`); `local` = deterministic offline hashing backend for tests/no-network practice; keyword remains the default. |
 | `INKSTONE_RENDER_MODE` | | `panel_compose` | `finished_page` and `storyboard` are explicit alternatives. |
 | `INKSTONE_PANEL_SIZE` / `INKSTONE_PAGE_SIZE` | | `1024x1024` / `1024x1536` | Canvas sizes; both fall back to `1024x1024` once when the provider rejects a size. |
 | `INKSTONE_LETTERING` | | `0` | Art-only pages by default; `1` / `--export-lettered` opts into text overlay. |
@@ -324,16 +332,19 @@ loads it automatically). Model overrides (`--chat-model`, `--image-model`,
 
 - `main` is CI-covered: lint, format, the full offline test suite, the offline
   Agent eval, and the gate regression.
-- The Agent, CAS/review parity, eval gate, and knowledge lifecycle are committed
-  and tested. The **Web Agent tab** and deeper multi-chapter planning are the
-  next milestones.
+- The Agent, CAS/review parity, eval gate, knowledge lifecycle, agentic RAG
+  controller, confirmed MCP plan/draw, the Web Agent skeleton and chapter-scoped
+  checkpoints are committed and tested. The next release adds Web streaming and
+  starting runs, combined multi-chapter binding, and a tag.
 - **v0.2.0 is tagged and released** at
   [github.com/phaethix/inkstone/releases/tag/v0.2.0](https://github.com/phaethix/inkstone/releases/tag/v0.2.0).
   `pyproject.toml` and the tag agree on `0.2.0`. The release notes list the
-  known limits (Web Agent tab, multi-chapter planning) rather than hiding them.
-- Optional specialist workers, embedding retrieval, the expanded MCP tools and
-  the new eval proxies landed **after** `v0.2.0`. They are on `main` and
-  unreleased until the next tag; the release notes above do not claim them.
+  known limits (Web streaming/start, combined chapter binding) rather than
+  hiding them.
+- Optional specialist workers, agentic/embedding retrieval, confirmed MCP
+  plan/draw, the new eval proxies, chapter-scoped checkpoints and the Web Agent
+  skeleton landed **after** `v0.2.0`. They are on `main` and unreleased until
+  the next tag; the release notes above do not claim them.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for released / prototype / next with
 acceptance checks.
@@ -342,6 +353,9 @@ acceptance checks.
 
 - **Agent production guide** — [docs/guides/agent-production.md](docs/guides/agent-production.md)
 - **Reproducible demo** — [docs/guides/agent-demo.md](docs/guides/agent-demo.md)
+- **Multi-chapter workflow** — [docs/guides/multi-chapter.md](docs/guides/multi-chapter.md)
+- **Web Agent skeleton** — [docs/guides/web-agent.md](docs/guides/web-agent.md)
+- **Intervention/audit events** — [docs/guides/interventions.md](docs/guides/interventions.md)
 - **Design note** — [docs/design/2026-12-08-agent-director-refactor.md](docs/design/2026-12-08-agent-director-refactor.md)
 - **Implementation status** — [docs/ROADMAP.md](docs/ROADMAP.md)
 - **Developer onboarding** — [docs/ONBOARDING.md](docs/ONBOARDING.md)

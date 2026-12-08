@@ -30,9 +30,11 @@ review_packet               true  pass    target True      review/manifest.json 
 knowledge_provenance        true  pass    target True      3 document(s) provenance recorded
 handoff_completeness       1.000  pass    target 1.0       single-director run (team mode off)
 gate_refusal_rate          0.000  pass    target <=0.5     0 gate refusal(s) and 1 export(s) recorded
-human_intervention_count       0  pass    target 0         0 answer(s), 0 gate refusal(s), 0 rebuild(s)
+human_intervention_count       0  pass    target 0         none
+export_clearance           1.000  pass    target >=0.5     1 export(s), 0 gate refusal(s) in runs.jsonl
+intervention_density       0.000  pass    target <=0.5     0 human event(s) over 1 page(s)
 
-17 pass, 0 warn, 0 fail, 0 absent
+19 pass, 0 warn, 0 fail, 0 absent
 ```
 
 Read the evidence directly:
@@ -85,7 +87,7 @@ Then open `tests/fixtures/agent_run/review/manifest.json` and point at the
 
 | Command | Evidence it prints |
 |---|---|
-| `./examples/agent_demo.sh inspect` | 17-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first scripted trace turn |
+| `./examples/agent_demo.sh inspect` | 19-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first scripted trace turn |
 | `./examples/agent_demo.sh gates` | clean fixture exit 0; gate-blocked fixture exit 1 with `export_gate_clear` failing |
 | `uv run inkstone verify --out tests/fixtures/agent_run` | `ok` — every `index/` manifest agrees with its `cas/` bytes |
 
@@ -161,9 +163,15 @@ uv run inkstone knowledge backend
 uv run inkstone knowledge search "lonely rain" --embeddings
 ```
 
-The director uses the same backend in `retrieve_knowledge` and records the
-retrieval rounds and provenance digest. If the endpoint fails, it reports the
-failure and falls back to keyword retrieval.
+Or use the deterministic local/offline backend (no network, no model, no
+training): `INKSTONE_KNOWLEDGE_EMBEDDINGS=local`.
+
+The director uses the same backend in `retrieve_knowledge` and records every
+agentic round (query, backend, decision, stop reason) and provenance digest. A
+failed HTTP request is reported and falls back to keyword; the default install
+stays keyword-only. See
+[multi-chapter.md](multi-chapter.md) and [web-agent.md](web-agent.md) for the
+chapter-scoped and browser skeletons.
 
 ### What can pause the run — and how to resume
 

@@ -116,6 +116,7 @@ Operator flags:
 | `--team` / `--no-team` | Opt in/out of bounded specialist workers (screenwriter, painter, letterer, reviewer); default off |
 | `--max-delegations N` | Supervisor delegation cap (default 6) |
 | `--max-worker-turns N` | Worker turns per delegation (default 4) |
+| `--knowledge-rounds N` | Agentic retrieval rounds per query (1-4, default 2) |
 | `--no-knowledge` | Do not retrieve local scene knowledge for this run |
 | `--answer TEXT` | Reply to `ask_user` and continue |
 | `--status` | Print the checkpoint status; never calls a model |
@@ -237,7 +238,7 @@ uv run inkstone mcp        # newline-delimited JSON-RPC 2.0 on stdin/stdout
 ```
 
 The server is an optional **surface over the commands above**, not a second
-implementation. It publishes ten tools:
+implementation. It publishes twelve tools:
 
 | Tool | Argument(s) | Underlying surface |
 |---|---|---|
@@ -245,6 +246,8 @@ implementation. It publishes ten tools:
 | `inkstone_agent_gates` | `run_dir` | read-only gate/budget/team snapshot from the checkpoint |
 | `inkstone_agent_roles` | none | the fixed specialist catalog and allowed tools |
 | `inkstone_agent_structure` | `run_dir` | the director's `check_structure`; writes evidence, no model call |
+| `inkstone_agent_plan` | `run_dir`, `confirm=true` | one confirmed `plan_pages` chat call through the director tool |
+| `inkstone_agent_draw` | `run_dir`, `confirm=true`, optional `panel_id` | one confirmed panel image call through the director tool |
 | `inkstone_agent_letter` | `run_dir`, `confirm=true` | composes planned lettering; writes pages, no model call |
 | `inkstone_agent_export` | `run_dir`, `confirm=true`, optional `format` | binds pdf/cbz/png; gates still refuse, no model call |
 | `inkstone_structure` | `project_dir`, optional `source` | `inkstone structure --out DIR --format json` |
@@ -263,13 +266,27 @@ Rules when you are the host agent calling it:
 - The CLI-backed tools start a child process with a 120-second timeout. A long
   `agent --answer` run can hit it; report the timeout instead of claiming the
   run finished, then inspect the checkpoint.
-- `inkstone_agent_export` and `inkstone_agent_letter` are local production
-  operations: they require `confirm: true`, write files, and export still
-  refuses on an unresolved alias, undrawn-panel or review gate. They do not call
-  a model and do not clear a gate for you.
+- `inkstone_agent_plan` / `inkstone_agent_draw` spend chat/image budget through
+  the director tools. `inkstone_agent_export` and `inkstone_agent_letter` are
+  local production operations: they require `confirm: true`, write files, and
+  export still refuses on an unresolved alias, undrawn-panel or review gate.
+  None of them clears a gate for you.
 - The MCP server never draws, plans, or scores anything itself. If a tool
   surface is missing a capability, the answer is "run the CLI command", not
   "reimplement it here".
+
+## Recommended MCP host episode
+
+1. `inkstone_agent_status` / `inkstone_agent_gates` — inspect first; no model.
+2. `inkstone_agent_plan` (`confirm=true`) — one planner chat call.
+3. `inkstone_agent_draw` (`confirm=true`, optional `panel_id`) — one image call.
+4. `inkstone_agent_letter` (`confirm=true`) — local compose.
+5. `inkstone_agent_structure` — local evidence; inspect gates again.
+6. `inkstone_agent_export` (`confirm=true`) — still refuses on a gate.
+7. `inkstone_eval` — comic metrics; `absent` is not pass.
+
+A host must not claim a run is complete when `inkstone_agent_gates` says export
+is blocked.
 
 ## Honesty rules for this repo
 
@@ -284,10 +301,11 @@ Rules when you are the host agent calling it:
 4. **Quote status accurately.** Per `docs/ROADMAP.md`: the core pipeline,
    providers, Web UI, consistency layers, the director loop, CAS/review parity,
    eval gate and knowledge lifecycle are released/committed and CI-covered.
-   Still open: the Web Agent tab and multi-chapter planning, plus the prototype
-   labels on the density estimate, PageScript/coverage, and chapter-complete
-   adaptation. `v0.2.0` is tagged, but do not describe later unreleased commits
-   as part of it.
+   Still open: Web start/streaming and combined multi-chapter binding; the
+   `/agent` status/answer skeleton and `--chapter` checkpoints are on `main` but
+   unreleased. Keep the prototype labels on the density estimate,
+   PageScript/coverage, and chapter-complete adaptation. `v0.2.0` is tagged, but
+   do not describe later unreleased commits as part of it.
 5. **No invented numbers, paths, or flags.** Cite the exact command and the
    artifact path you read. If you did not run it, don't report it.
 6. **Human review stays in the loop.** Literary quality, page rhythm and art

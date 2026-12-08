@@ -159,9 +159,19 @@ export INKSTONE_EMBEDDINGS_MODEL=your-embedding-model
 # optional for a local server:
 export INKSTONE_EMBEDDINGS_API_KEY=...
 
+# Or deterministic local/offline embeddings (no HTTP, no model, no training):
+export INKSTONE_KNOWLEDGE_EMBEDDINGS=local
+
 inkstone knowledge backend                 # non-secret status
 inkstone knowledge search "lonely rain" --embeddings
 ```
+
+The director's `retrieve_knowledge` calls the bounded controller in
+`core/knowledge/agentic.py`: retrieve → judge sufficiency → reformulate and
+retrieve again, up to `--knowledge-rounds` (default 2). Each round’s query,
+backend, doc ids and stop reason are in `knowledge_rounds`, the trace and the
+review manifest. A failed HTTP request falls back to keyword for that round and
+records why.
 
 Only approved, unexpired documents are ranked. Vectors are cached by document
 text digest in `index.json`; a malformed or stale vector is recomputed. The

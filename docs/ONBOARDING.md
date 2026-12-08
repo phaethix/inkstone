@@ -57,7 +57,7 @@ ChatProvider / ImageProvider  (Agnes default; openai_compat optional)
 | Lessons | Human-approved craft notes, retrieval, and `{{craft_notes}}` injection | `core/lessons.py` |
 | Experiments | External harness loading, candidate-level A/B probes, compose/merge, sequential recursion, human selection; Web A/B + sequence view | `core/experiment.py`, `web/server.py` |
 | Agent director | Primary surface: one model-chosen step per turn over a resumable checkpoint; budget/stop policy, human gates, trace, CAS + review packet, shared stage calls; optional fixed-role specialist workers | `core/agent/` (`loop.py`, `team.py`, `roles.py`, `tools.py`, `operator.py`, `state.py`, `budget.py`, `gates.py`, `trace.py`, `artifacts.py`, `cli.py`) |
-| Scene knowledge | Authored style/cast/craft documents; keyword retrieval by default, optional explicit OpenAI-compatible embeddings (approved docs only) | `core/knowledge/`, `docs/knowledge/` |
+| Scene knowledge | Authored style/cast/craft documents; keyword default, bounded agentic retrieve/decide loop, optional HTTP or local/offline embeddings (approved docs only) | `core/knowledge/` (`store.py`, `agentic.py`, `embeddings.py`), `docs/knowledge/` |
 | App-local eval | Comic-native metrics over a run's own artifacts; absent is never pass | `core/eval/` |
 | MCP + Agent Skill | Optional stdio surface over the same commands; prose operator skill | `core/mcp/`, `skills/` |
 | Surfaces | CLI, local web UI, examples, launch scripts | `core/cli.py`, `web/`, `examples/`, `scripts/` |
@@ -139,7 +139,7 @@ policy skips are recorded (`skipped` / `skipped_pages`), not retried blindly.
 `check_structure`, `retrieve_knowledge`, `ask_user`, `export`, `finish`, plus
 opt-in `delegate`). The loop owns what the model must not: the image/chat
 budgets, the wall-clock deadline, the operator stop file, the human gates, and
-the checkpoint (`agent_state.json`, schema 4). `agent_trace.jsonl` is the
+the checkpoint (`agent_state.json`, schema 6). `agent_trace.jsonl` is the
 append-only audit (supervisor turns, worker_turn and handoff records, plus
 stop/answer lines) and `runs.jsonl` records the stop with `source: "agent"`.
 `--team` enables bounded fixed-role workers (`core/agent/team.py`,
@@ -161,10 +161,14 @@ decision and retrieves it by cue keywords into `{{craft_notes}}`.
 `core/knowledge/` holds authored reference documents (style guide, cast bible,
 craft notes) and retrieves them by keyword into `{{scene_notes}}` through the
 director's `retrieve_knowledge` tool. Keyword retrieval is the default and
-offline. `core/knowledge/embeddings.py` wires the optional OpenAI-compatible
-`/embeddings` backend when explicitly configured (`INKSTONE_KNOWLEDGE_EMBEDDINGS=1`
-plus base URL/model); retrieved docs stay approved-only and the query rounds +
-provenance digest are recorded. Lessons remain a separate, non-vector corpus.
+offline. `core/knowledge/agentic.py` is the bounded retrieve → judge sufficiency
+→ reformulate/retrieve-again controller; every round records backend, decision
+and stop reason. `core/knowledge/embeddings.py` offers an explicit
+OpenAI-compatible `/embeddings` backend (`INKSTONE_KNOWLEDGE_EMBEDDINGS=1` plus
+base URL/model) and a deterministic local/offline hashing backend
+(`INKSTONE_KNOWLEDGE_EMBEDDINGS=local`) for tests and no-network practice.
+Retrieved docs stay approved-only and provenance digests are recorded. Lessons
+remain a separate, non-vector corpus.
 
 **App-local eval** — `inkstone eval --run DIR` reads a run's own artifacts and
 reports comic-native metrics (panel completion, review coverage, model redraw
@@ -287,6 +291,7 @@ comic_out/<project_id>/
 | `core/cli_generate.py` | tqdm + credential checks; packaged entry (not `examples/`) |
 | `web/server.py` | Local UI backend (launched via `uv run inkstone web`); jobs in memory; artifacts on disk. `/files/<id>/reader.html` writes the reader when pages are stored |
 | `web/index.html` | Tailwind SPA; GitHub Pages demo mode if `/api/health` is absent |
+| `web/agent.html` | Local Agent skeleton at `/agent`: run list, status/gates/trace, answer form |
 | `examples/generate_comic.py` | Thin wrapper around `cli_generate` |
 
 ### Agent surfaces
@@ -298,15 +303,16 @@ comic_out/<project_id>/
 | `core/agent/team.py` | Bounded specialist worker loop and handoff record; same state/tools, no export/finish/ask/alias/delegate |
 | `core/agent/roles.py` | Closed role catalog (screenwriter, painter, letterer, reviewer) and allowed actions |
 | `core/agent/operator.py` | Model-free local export/letter/structure/gates/roles operations for MCP and operators |
-| `core/agent/state.py` | `agent_state.json` schema 4: budgets, bible rows, panels + CAS keys, lettering, gates, knowledge refs/rounds + digests, handoffs, structure evidence |
+| `core/agent/state.py` | `agent_state.json` schema 6: budgets, bible rows, panels + CAS keys, lettering, gates, knowledge refs/rounds + digests, handoffs, chapter scope, structure evidence |
 | `core/agent/budget.py` | Image/chat accounting, `CountingChat`, stop decisions, stop-file resolution |
 | `core/agent/gates.py` | Alias candidates, review/coverage/export gates |
 | `core/agent/trace.py` | `agent_trace.jsonl` writer/reader (turn/worker_turn/handoff; action + arguments + observation + budgets) and the deterministic episode summary |
 | `core/agent/artifacts.py` | CAS manifests for panels/pages/export and the `review/` packet; knowledge provenance digest |
-| `core/agent/cli.py` | `inkstone agent` flags, `--status`, resume/answer handling |
-| `core/knowledge/` | Corpus loader, lifecycle, keyword retrieval, optional OpenAI-compatible embeddings (`embeddings.py`), `inkstone knowledge` |
+| `core/agent/cli.py` | `inkstone agent` flags, `--status`, `--chapter`, resume/answer handling |
+| `core/knowledge/` | Corpus loader, lifecycle, keyword retrieval, agentic controller (`agentic.py`), HTTP/local embeddings (`embeddings.py`), `inkstone knowledge` |
 | `core/eval/` | Metrics, report, `inkstone eval` |
-| `core/mcp/` | stdio JSON-RPC server with read/answer/eval/knowledge plus gated local export/letter/structure tools; `inkstone mcp` |
+| `core/mcp/` | stdio JSON-RPC server with read/answer/eval/knowledge, confirmed plan/draw, and gated local export/letter/structure tools; `inkstone mcp` |
+| `web/agent.html` | Local Agent skeleton: run list, status/gates/trace, answer form; served at `/agent` |
 | `skills/inkstone-comic/SKILL.md` | Agent Skill packaging the comic workflow as operator instructions |
 | `examples/harness_candidates/` | Validated A/B candidate harnesses (currently `beat_coverage`) |
 | `docs/knowledge/` | The shipped scene-knowledge corpus (Markdown + front matter) |
@@ -368,8 +374,10 @@ The agent surfaces (`core/agent/`, `core/knowledge/`, `core/eval/`, `core/mcp/`,
 **committed on `main`** and covered by offline tests. The director now writes
 the same CAS + review evidence as `generate` (`core/agent/artifacts.py`), and
 `inkstone eval --strict` runs in CI on a committed fixture plus a gate
-regression. The remaining gaps are the Web Agent tab, multi-chapter planning,
-and a tagged release — milestones F–H in [`ROADMAP.md`](ROADMAP.md).
+regression. A Web Agent skeleton (`/agent`) and chapter-scoped checkpoints
+(`--chapter`) are on `main` post-`v0.2.0`; Web run start/streaming and combined
+chapter binding are the next-tag gaps — milestones F–H in
+[`ROADMAP.md`](ROADMAP.md).
 
 **Next approved product work** (see roadmap):
 

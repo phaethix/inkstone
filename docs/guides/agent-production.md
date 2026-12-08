@@ -14,7 +14,7 @@ For a first run in under 15 minutes see
 ```mermaid
 flowchart TD
     CLI["inkstone agent"] --> LOOP["director loop<br/>core/agent/loop.py"]
-    WEB["Web Agent tab<br/>(next milestone)"] -.-> LOOP
+    WEB["Web Agent skeleton<br/>/agent"] -.-> LOOP
     LOOP -->|"decide(action, args)"| MODEL["chat model"]
     LOOP --> BUDGET["budgets + deadline<br/>core/agent/budget.py"]
     LOOP --> GATES["human gates<br/>core/agent/gates.py"]
@@ -136,7 +136,7 @@ truth.
 
 ```text
 comic_out/agent/
-├── agent_state.json      checkpoint (schema 4): budgets, cast, bible rows,
+├── agent_state.json      checkpoint (schema 6): budgets, cast, bible rows,
 │                         pages, panels + review verdicts, lettering stats,
 │                         gates, knowledge refs/rounds + digests, handoffs,
 │                         structure evidence
@@ -189,29 +189,36 @@ Two corpora, deliberately separate:
 A write is never implicit: `add` creates a draft (`--draft`) or an approved
 document with a named reviewer, and every transition appends an audit row.
 
-### Optional embedding retrieval
+### Agentic retrieval and optional embeddings
 
-Keyword retrieval is the default and the only path in a default install.
-Embeddings are explicit:
+Keyword retrieval is the default and the only path in a default install. The
+bounded controller in `core/knowledge/agentic.py` runs retrieve → judge
+sufficiency → reformulate/retrieve-again, with a hard `--knowledge-rounds` cap
+(state default 2). Every round records query, backend, doc ids, scores,
+decision and reason in `agent_state.json`, `agent_trace.jsonl` and
+`review/manifest.json`; the loop stops on sufficiency, max rounds or empty query.
+It never treats a failed embedding request as vector evidence.
 
 ```bash
+# Optional HTTP embeddings
 export INKSTONE_KNOWLEDGE_EMBEDDINGS=1
 export INKSTONE_EMBEDDINGS_BASE_URL=https://host/v1
 export INKSTONE_EMBEDDINGS_MODEL=text-embedding-...
 export INKSTONE_EMBEDDINGS_API_KEY=...          # optional for a local server
+
+# Or deterministic local/offline embeddings (no network, no model, no training)
+export INKSTONE_KNOWLEDGE_EMBEDDINGS=local
+
 uv run inkstone knowledge backend               # non-secret status
 uv run inkstone knowledge search "lonely rain" --embeddings
 ```
 
-`core/knowledge/embeddings.py` calls an OpenAI-compatible `/embeddings`
-endpoint. Document vectors are cached in `index.json` under a text digest, and
-only approved, unexpired documents are ranked. The director's
-`retrieve_knowledge` uses the same backend when configured; each call appends a
-`KnowledgeRound` (query, retrieval mode, doc ids, digest) and merges provenance
-with prior rounds, so retrieve → decide → retrieve again stays auditable while
-the latest notes feed the next `plan_pages`. A failed embedding call is reported
-and falls back to keyword retrieval; it is not silently treated as vector
-evidence.
+`core/knowledge/embeddings.py` calls the HTTP endpoint or the local hashing
+backend. It is a lexical baseline locally, not a trained semantic model.
+Document vectors are cached in `index.json` under a text digest, and only
+approved, unexpired documents are ranked. A failed HTTP call is reported and
+falls back to keyword for that round; configuration errors are surfaced, not
+silently ignored.
 
 ## Demo
 
@@ -266,7 +273,9 @@ Agent metrics and failure modes:
 | `knowledge_provenance` | retrieved docs have digests and the manifest matches | corpus changed after planning; packet missing |
 | `handoff_completeness` | every handoff records role, task, status and actions | malformed checkpoint; team mode on with no handoff is `absent` |
 | `gate_refusal_rate` | ≤0.5 gate refusals per gate+export event | gates repeatedly refuse; no event is `absent` |
-| `human_intervention_count` | zero answers/gates/rebuilds | any recorded human intervention warns |
+| `human_intervention_count` | zero answers/rebuilds/human redraws/alias resolutions/review confirmations | any recorded human intervention warns |
+| `export_clearance` | ≥0.5 exports per export+gate event | gates repeatedly refuse; no event is `absent` |
+| `intervention_density` | ≤0.5 human events per planned page | no page denominator is `absent` |
 
 Rules:
 
@@ -282,8 +291,9 @@ Rules:
 `inkstone_agent_status`, `_gates`, `_roles`, `_structure` (local evidence),
 `inkstone_structure`, `inkstone_eval` and `inkstone_knowledge_search` make no
 model call. `inkstone_agent_answer` resumes a waiting director and can spend
-budget. `inkstone_agent_letter` and `inkstone_agent_export` are local production
-operations: they require `confirm: true`, write files, reuse
+budget. `inkstone_agent_plan` and `_draw` make one confirmed director chat/image
+call under the same budgets. `inkstone_agent_letter` and `_export` are local
+production operations: they require `confirm: true`, write files, reuse
 `core/agent/operator.py`, and export still refuses on an unresolved alias,
 undrawn-panel or review gate. The server never clears a gate, plans pages, or
 draws a panel itself; those remain director/CLI actions.
@@ -302,20 +312,24 @@ and only then ask for a confirmed local export. The Agent Skill
 
 ## Known limits
 
-- **Web Agent tab** is not shipped. The director is CLI-first; the local Web UI
-  still drives the batch pipeline and the harness A/B surface.
+- **Web Agent skeleton only.** `/agent` lists runs, shows status/gates/trace and
+  answers a waiting director; starting a run, streaming turns and confirmed
+  export/letter buttons are next-tag work. The CLI/MCP remain the full surface.
 - **Multi-agent mode is opt-in and fixed-role.** It is one supervisor with a
   bounded worker catalog, not a general agent runtime. Workers share the
   supervisor's model/provider and budget; per-role model routing is not
   implemented.
 - **Embedding retrieval is optional and operator-configured.** No default
-  endpoint, model or key ships; the default install stays keyword-only and
-  offline.
+  endpoint, model or key ships; local `local-hash` embeddings are a lexical
+  baseline, not a trained semantic model. Keyword remains the default.
+- **Chapter-scoped checkpoints only.** `--chapter N` isolates one chapter's
+  state/export; combined PDF/CBZ binding and shared cross-chapter budgets are
+  not implemented. See [multi-chapter.md](multi-chapter.md).
 - **Panel budget is 4 per plan**, an experience value like the batch path.
-- **Long books**: `plan_pages` plans everything read in one chat call and the new
-  plan replaces the previous one. Read and plan chapter by chapter; the director
-  does not chunk a 40k-character chapter the way `generate` does.
+- **Long books**: `plan_pages` plans everything read in one chapter in one chat
+  call and replaces the previous plan; use `--chapter` for isolation.
 - **Model view is bounded** (30 pages, 40 bible rows); beyond that the director
   sees counts, not every row.
-- **Release train:** `v0.2.0` is tagged; later `main` commits are unreleased
-  until the next tag. The Web Agent tab remains the next surface.
+- **Release train:** `v0.2.0` is tagged; later `main` commits (agentic RAG,
+  interventions, MCP plan/draw, chapter scaffolding, Web skeleton) are
+  unreleased until the next tag.

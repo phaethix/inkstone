@@ -60,12 +60,33 @@ gates are editorial decisions.
 | **C. Eval is the release contract** — new agent metrics, strict CI gate, gate regression | Released | `.github/workflows/ci.yml` and `eval.yml`; `tests/test_eval.py::test_a_run_that_exported_under_a_human_gate_fails`; blocked fixture |
 | **D. Memory lifecycle** — draft/approved/expired documents, audit log, provenance digest; lesson audit/expiry | Released | `tests/test_knowledge_lifecycle.py`; `review/manifest.json` knowledge block |
 | **E. Reposition** — README/ROADMAP/ONBOARDING + demo + production guide | Released | this document, [`README.md`](../README.md), [`ONBOARDING.md`](ONBOARDING.md), [`guides/agent-demo.md`](guides/agent-demo.md), [`guides/agent-production.md`](guides/agent-production.md) |
-| **F. Web Agent tab** — the same checkpoint, budgets and gates from the browser | Planned | acceptance: pause/answer/export from the UI; a browser run and a CLI resume share `agent_state.json`; review packet identical |
-| **G. Multi-chapter planning** — read/plan chapter by chapter without replacing the earlier plan | Planned | acceptance: a two-chapter run has one plan per chapter and no panel loss on replan |
+| **F. Web Agent tab** — status/gates/trace + answer in the local UI | Skeleton on `main` (post-`v0.2.0`) | `/agent` serves `web/agent.html`; `/api/agents`, `/api/agent/<id>`, `POST /api/agent/<id>/answer` reuse `core.agent.operator`; export/start/streaming wait for the tag. Acceptance: `tests/test_web_agent.py` |
+| **G. Multi-chapter workflow** — chapter-scoped checkpoints and resume | Scaffolding on `main` (post-`v0.2.0`) | `--chapter`/`--chapter-list`; `<out>/chapters/chapter_NNNN/` checkpoints + parent index; no combined binding yet. Acceptance: `tests/test_agent_chapters.py`, `docs/guides/multi-chapter.md` |
 | **H. Tagged release** | Released | `v0.2.0` annotated tag + GitHub Release at the CI-green commit; `pyproject.toml` and the tag agree; README badge links the release; notes list the known limits |
 | **I. Optional specialist workers** | Committed on `main`; post-`v0.2.0` (unreleased) | `--team` delegation to fixed screenwriter/painter/letterer/reviewer roles over one state; handoffs in checkpoint/trace/review; supervisor keeps budgets/gates/export. Acceptance: `tests/test_agent_team.py`; default single-director unchanged |
 | **J. Optional embedding retrieval** | Committed on `main`; post-`v0.2.0` (unreleased) | Explicit OpenAI-compatible `/embeddings` backend for approved knowledge docs; keyword default and offline; rounds/provenance recorded. Acceptance: `tests/test_knowledge_embeddings.py`, no live service in CI |
 | **K. MCP production ops + delivery proxies** | Committed on `main`; post-`v0.2.0` (unreleased) | MCP gates/roles/structure/letter/export tools reuse `core/agent`; export/letter require `confirm` and still honor gates. Eval adds handoff completeness, gate-refusal rate, human-intervention count. Acceptance: MCP and eval tests |
+
+### Next tagged release checklist
+
+Ships on `main` now, but not in `v0.2.0`:
+
+- [x] Agentic retrieval controller with keyword default, HTTP embeddings and a
+  local/offline hashing backend; rounds and stop reasons in state/trace/review.
+- [x] Intervention events written for rebuild, web redraw, alias resolution and
+  review confirmation; `human_intervention_count`, `export_clearance` and
+  `intervention_density` consume them.
+- [x] MCP confirmed `plan` / `draw` tools and the host episode in the Skill.
+- [x] Chapter-scoped checkpoints (`--chapter`, parent index) and a written
+  workflow.
+- [x] Web Agent skeleton (`/agent`) for status/gates/trace/answer.
+
+Still required before the next tag:
+
+- [ ] Combined multi-chapter binding into one PDF/CBZ with an order manifest.
+- [ ] Web start-run, trace streaming and confirmed export/letter buttons.
+- [ ] A tag whose version matches `pyproject.toml` and release notes that list
+  these limits.
 
 ## Current implementation status
 
@@ -83,10 +104,10 @@ gates are editorial decisions.
 | Content-addressed store and governance | Released | `cas/` objects and `index/` manifests, `inkstone verify` / `migrate` / `gc` / `prune`, quota budget (`--budget`), sample gate, consistency ledger, stage catalog (`inkstone stages`). See the P0 content-addressed migration checklist below |
 | Prompt harness and A/B experiments | Released | External harness tree, `inkstone harness` / `prompt` / `experiment` / `lesson`, Web A/B tab, `INKSTONE_HARNESS=0` fallback |
 | CBZ, chapter reader, identity CLI | Prototype on `main` | `--format cbz`, `inkstone read`, the web Read pages link, and `identity --view` are in tree. They are not a validated-chapter gate |
-| Agent director loop (primary surface) | Released | `inkstone agent` is the primary control surface: a model chooses one production step per turn over a fixed fourteen-action set plus opt-in `delegate` (read, extract, bible, plan, draw, review, redraw, alias, letter, structure, knowledge, ask, export, finish). `--team` adds bounded fixed-role workers; handoffs are in the checkpoint, trace and review manifest. The loop owns image/chat/turn/deadline budgets, the stop file, alias/completeness/review gates, the atomic `agent_state.json`, and the append-only `agent_trace.jsonl`. A run writes CAS manifests and a `review/` packet with the same layout and semantics as `generate`, audits image calls/exports/stops into `runs.jsonl`, and is scored by `inkstone eval --strict` in CI. Remaining: Web Agent tab (F) and multi-chapter planning (G) |
+| Agent director loop (primary surface) | Released | `inkstone agent` is the primary control surface: a model chooses one production step per turn over a fixed fourteen-action set plus opt-in `delegate` (read, extract, bible, plan, draw, review, redraw, alias, letter, structure, knowledge, ask, export, finish). `--team` adds bounded fixed-role workers; handoffs are in the checkpoint, trace and review manifest. The loop owns image/chat/turn/deadline budgets, the stop file, alias/completeness/review gates, the atomic `agent_state.json`, and the append-only `agent_trace.jsonl`. A run writes CAS manifests and a `review/` packet with the same layout and semantics as `generate`, audits image calls/exports/stops into `runs.jsonl`, and is scored by `inkstone eval --strict` in CI. Remaining: Web start/streaming (F), combined chapter binding (G), next tag. |
 | Comic-scene knowledge store | Released | `core/knowledge/` + `docs/knowledge/` + `inkstone knowledge list/search/index/add`. Keyword retrieval by default; embeddings are explicit and opt-in through an OpenAI-compatible `/embeddings` endpoint (cached vectors, approved docs only), never claimed as default vector RAG. Documents have draft/approved/expired status, reviewer, expiry, `supersedes`, and an append-only `audit.jsonl`; retrieval sees approved, unexpired entries. The director records retrieved ids and content digests, and the review manifest carries the provenance digest. A different corpus from `core/lessons.py` (human-approved, cue-keyword lessons) |
 | App-local evaluation | Released | `core/eval/` + `inkstone eval --run DIR [--strict]`: panel completion, review coverage, model redraw rate, lettering span fidelity, completion under budget, structure evidence, trace completeness; plus `export_gate_clear`, `artifact_cas_coverage`, `review_packet`, and `knowledge_provenance`; project runs read `state.json` / `runs.jsonl` / review packets. A metric with nothing to read is `absent`, never a pass. `--strict` runs in CI on a committed fixture, and the gate-blocked fixture must fail. |
-| MCP surface and Agent Skill | Released (optional surface) | `inkstone mcp` serves ten MCP tools over stdio: read-only status/gates/roles/eval/knowledge search, local structure evidence, answer, and gated local letter/export with `confirm=true`. Export still refuses on unresolved gates. Standard library only; no auth because local stdio. `skills/inkstone-comic/SKILL.md` teaches the comic episode including team mode and eval. Both are surfaces over the existing commands, not a second product |
+| MCP surface and Agent Skill | Released (optional surface) | `inkstone mcp` serves twelve MCP tools over stdio: read-only status/gates/roles/eval/knowledge search, local structure evidence, answer, confirmed plan/draw, and gated local letter/export with `confirm=true`. Export still refuses on unresolved gates. Standard library only; no auth because local stdio. `skills/inkstone-comic/SKILL.md` teaches the comic episode including team mode and eval. Both are surfaces over the existing commands, not a second product |
 | Harness scene-knowledge slot and candidate | Released | `{{scene_notes}}` joins `{{craft_notes}}` on the page-plan stage, so retrieved scene knowledge lands in the harness instead of a side prompt; `examples/harness_candidates/beat_coverage` is a validated A/B candidate for the experiment command |
 
 ### Prototype guardrail (D1/D2 on `main`)
@@ -111,7 +132,7 @@ Committed on `main`, tested offline, and wired into CI:
 - **Storage parity** — every drawn panel, composed page and export is stored in
   `cas/` with an `index/` manifest; `review/` follows the batch layout and adds
   the agent block (budgets, gates, model snapshot, CAS keys, knowledge digest).
-- **Evidence** — `agent_state.json` (schema 4), `agent_trace.jsonl` (arguments +
+- **Evidence** — `agent_state.json` (schema 6), `agent_trace.jsonl` (arguments +
   observation + budgets per turn), `runs.jsonl` (image intent/result/failure,
   gate refusals, export, stops with `source: "agent"`).
 - **Evaluation** — `inkstone eval --strict` runs in CI on a committed fixture;
@@ -128,8 +149,9 @@ Deliberately not done, so it is not mistaken for shipped:
 - **No general multi-agent runtime.** Team mode is one supervisor plus four
   fixed comic roles over the same state and tools. It is not a message bus,
   per-role model router, or separate pipeline; default remains single-director.
-- **No Web Agent tab.** The Agent is CLI-first; the local UI still drives the
-  batch pipeline and the harness A/B surface. Milestone F above.
+- **Web Agent skeleton only.** `/agent` reads the checkpoint, shows gates/trace
+  and resumes a waiting run. Starting a run, streaming turns and confirmed
+  export/letter buttons are not there yet; the CLI/MCP remain the full surface.
 - **Embedding retrieval is optional and operator-configured.** Keyword retrieval
   is the default and offline. `core/knowledge/embeddings.py` calls only an
   explicitly configured OpenAI-compatible endpoint; no default model or key
@@ -1145,7 +1167,7 @@ ledger enters no `action_key` or fingerprint (guarded by a test).
     `generate` run because the two surfaces use different action-key stages
     (`agent.render_panel` vs `render.page_panel`); sharing those keys is a
     separate migration and is not claimed.
-  - `agent_state.json` is schema 4. Older checkpoints load because unknown keys
+  - `agent_state.json` is schema 6. Older checkpoints load because unknown keys
     are ignored, but there is no migration step and no schema gate; a field
     rename would be silent. Add a `schema_version` check before the next field
     rename.
