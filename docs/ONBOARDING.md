@@ -142,8 +142,7 @@ deadline, the operator stop file, the human gates, and the checkpoint
 (`agent_state.json`, schema 3). `agent_trace.jsonl` is the append-only audit
 (one line per turn, plus stop/answer lines) and `runs.jsonl` records the stop
 with `source: "agent"`. The stage tools call the same `screenwriter` / `comic/*`
-functions as the pipeline; the agent is a second control surface, not a second
-generator.
+functions as the pipeline; the agent is the primary control surface, not a second generator.
 
 **Gates and budgets** — three gates can refuse `export`: an undecided alias pair
 (`resolve_alias`), an undrawn planned panel, and (with `--require-review`) an
