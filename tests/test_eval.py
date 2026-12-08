@@ -121,7 +121,7 @@ def test_a_completed_run_passes_every_metric_with_exact_values(tmp_path):
     assert report.kind == "agent"
     # The synthetic run predates the CAS/review packet and exports nothing, so
     # the artifact and gate metrics are absent — never a fabricated pass.
-    assert report.counts == {"pass": 12, "warn": 0, "fail": 0, "absent": 5}
+    assert report.counts == {"pass": 13, "warn": 0, "fail": 0, "absent": 6}
     assert report.failed is False
 
     assert report.metric("panel_completion").value == 1.0
@@ -376,7 +376,7 @@ def test_a_malformed_agent_state_is_a_clean_error(tmp_path, capsys):
 def test_the_committed_fixture_passes_strict_and_has_no_absent_metric(capsys):
     report = evaluate(FIXTURE_RUN)
     assert report.kind == "agent"
-    assert report.counts == {"pass": 17, "warn": 0, "fail": 0, "absent": 0}
+    assert report.counts == {"pass": 19, "warn": 0, "fail": 0, "absent": 0}
     assert _cli(FIXTURE_RUN, "--strict", "--format", "text") == 0
     assert "11 trace line(s)" in capsys.readouterr().out
 
@@ -595,8 +595,31 @@ def test_gate_refusal_and_intervention_metrics_use_the_audit_logs():
     assert metrics["gate_refusal_rate"].status == "pass"
     assert metrics["gate_refusal_rate"].value == pytest.approx(1 / 3)
     assert metrics["human_intervention_count"].status == "warn"
-    assert metrics["human_intervention_count"].value == 2
+    assert metrics["human_intervention_count"].value == 1
+    assert metrics["export_clearance"].status == "pass"
+    assert metrics["export_clearance"].value == pytest.approx(2 / 3)
+    # One human answer over two planned pages.
+    assert metrics["intervention_density"].status == "pass"
+    assert metrics["intervention_density"].value == pytest.approx(0.5)
 
     no_events = {m.name: m for m in agent_metrics(_agent_state(), trace_records=[], runs=[])}
     assert no_events["gate_refusal_rate"].status == "absent"
     assert no_events["human_intervention_count"].status == "absent"
+
+
+def test_human_interventions_count_rebuilds_and_human_redraws_not_gates():
+    runs = [
+        {"kind": "rebuild", "source": "cli", "keys": ["c0000-p0000"]},
+        {"kind": "redraw", "source": "web", "keys": ["c0000-p0001"]},
+        {"kind": "gate", "gate": "export", "reason": "alias"},
+        {"kind": "gate", "gate": "export", "reason": "review"},
+        {"kind": "export", "pages": 1},
+    ]
+    metrics = {m.name: m for m in agent_metrics(_agent_state(), trace_records=[], runs=runs)}
+    assert metrics["human_intervention_count"].value == 2
+    assert metrics["human_intervention_count"].status == "warn"
+    assert "rebuild" in metrics["human_intervention_count"].detail
+    assert "redraw" in metrics["human_intervention_count"].detail
+    assert "gate refusal" not in metrics["human_intervention_count"].detail
+    assert metrics["gate_refusal_rate"].status == "warn"
+    assert metrics["export_clearance"].status == "warn"

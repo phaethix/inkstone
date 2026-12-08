@@ -51,6 +51,7 @@ from core.agent.state import (
     now_iso,
 )
 from core.comic.export import ExportEngine
+from core.comic.interventions import append_intervention
 from core.comic.lettering_lang import retain_source_lettering
 from core.comic.page_compose import compose_page_panels
 from core.comic.runs import append_run, image_failure, image_intent, image_result
@@ -114,6 +115,7 @@ class Decision(BaseModel):
     alias_decision: str = ""
     knowledge_query: str = ""
     knowledge_kind: str = ""
+    knowledge_max_rounds: int = 0
     export_format: str = ""
     # Multi-agent fields. ``worker_role``/``task`` are the supervisor's
     # delegation request; ``done`` is set by a worker to end its bounded run.
@@ -644,13 +646,27 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
 def _resolve_alias(state: AgentState, decision: Decision) -> str:
     if not decision.alias.strip() or not decision.canonical.strip():
         return "resolve_alias needs alias and canonical"
-    return resolve_alias(
+    result = resolve_alias(
         state,
         alias=decision.alias.strip(),
         canonical=decision.canonical.strip(),
         decision=decision.alias_decision.strip().lower(),
         reason=decision.note.strip(),
     )
+    if result.startswith(("merged ", "kept ")):
+        try:
+            append_intervention(
+                state.out_dir,
+                "alias_resolve",
+                source="agent",
+                alias=decision.alias.strip(),
+                canonical=decision.canonical.strip(),
+                decision=decision.alias_decision.strip().lower(),
+                reason=decision.note.strip(),
+            )
+        except OSError:
+            pass
+    return result
 
 
 def _source_span_ok(text: str, source: str) -> bool:
@@ -853,75 +869,134 @@ def _digest_text(doc) -> str:
 
 
 def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
+    """Run the bounded agentic retrieval controller and record every round."""
     query = decision.knowledge_query.strip() or _knowledge_query(state)
     if not query.strip():
         return "pass knowledge_query, or read a chapter so one can be derived"
     if not state.knowledge_enabled:
         return "scene knowledge retrieval is disabled for this run"
     try:
-        from core.knowledge import default_store, format_scene_notes
-        from core.knowledge.embeddings import EmbeddingError, embedder_from_env
+        from core.agent.trace import append_knowledge_round
+        from core.knowledge import AgenticRetriever, default_store, format_scene_notes
+        from core.knowledge.embeddings import (
+            EmbeddingError,
+            LocalHashEmbedder,
+            embedder_from_env,
+            settings_from_env,
+        )
     except ImportError:
         return "the knowledge package is not installed in this build"
+
     kind = decision.knowledge_kind.strip() or None
+    backend = "keyword"
     embedder = None
-    embedding_error = ""
+    config_error = ""
     try:
+        settings = settings_from_env()
         embedder = embedder_from_env()
+        if settings is not None:
+            backend = settings.backend
+        elif isinstance(embedder, LocalHashEmbedder):
+            backend = "local"
+        elif embedder is not None:
+            backend = "embedding"
     except EmbeddingError as exc:
-        embedding_error = str(exc)
+        config_error = str(exc)
+
+    context_terms = [
+        *[character.name for character in state.characters],
+        *[setting.name for setting in state.settings],
+        _knowledge_genre(),
+    ]
+    rounds = decision.knowledge_max_rounds or state.knowledge_max_rounds
+    rounds = max(1, min(4, int(rounds)))
+    controller = AgenticRetriever(
+        default_store(),
+        embed=embedder,
+        backend=backend,
+        max_rounds=rounds,
+    )
     try:
-        hits = default_store().search(
+        result = controller.run(
             query,
-            genre=_knowledge_genre(),
             kind=kind,
+            genre=_knowledge_genre(),
             limit=3,
-            embed=embedder,
+            context_terms=context_terms,
         )
     except Exception as exc:  # noqa: BLE001 — retrieval must not kill the run
         return f"knowledge search failed: {type(exc).__name__}: {exc}"
-    retrieval = hits[0].retrieval if hits else ("embedding" if embedder else "keyword")
-    if embedding_error:
-        retrieval = "keyword_fallback"
-    if hits:
+
+    if result.hits:
         merged = {ref.doc_id: ref for ref in state.knowledge_refs}
-        for hit in hits:
+        for hit in result.hits:
             merged[hit.doc.id] = KnowledgeRef(
                 doc_id=hit.doc.id,
                 title=hit.doc.title,
                 kind=hit.doc.kind,
                 score=round(float(hit.score), 4),
                 matched=list(hit.matched),
-                retrieval=retrieval if not embedding_error else hit.retrieval,
+                retrieval=hit.retrieval,
                 digest=_digest_text(hit.doc),
             )
         state.knowledge_refs = list(merged.values())
-        state.knowledge_notes = format_scene_notes(hits)
-        state.knowledge_mode = "embedding" if embedder else "keyword"
-    state.knowledge_rounds.append(
-        KnowledgeRound(
-            round=len(state.knowledge_rounds) + 1,
-            query=query,
-            kind=kind or "",
-            retrieval=retrieval,
-            doc_ids=[hit.doc.id for hit in hits],
-            digest=_knowledge_round_digest(hits),
-            error=embedding_error,
-            at=now_iso(),
+        state.knowledge_notes = format_scene_notes(result.hits)
+    state.knowledge_mode = result.backend
+    base = len(state.knowledge_rounds)
+    for index, round_row in enumerate(result.rounds, start=1):
+        state.knowledge_rounds.append(
+            KnowledgeRound(
+                round=base + index,
+                query=round_row.query,
+                kind=kind or "",
+                retrieval=(
+                    "keyword_fallback"
+                    if (config_error or round_row.fallback) and round_row.backend == "keyword"
+                    else round_row.backend
+                ),
+                backend=round_row.backend,
+                decision=round_row.decision,
+                reason=round_row.reason,
+                doc_ids=round_row.doc_ids,
+                digest=(
+                    "sha256:" + hashlib.sha256("".join(round_row.digests).encode()).hexdigest()
+                    if round_row.digests
+                    else ""
+                ),
+                error=config_error or round_row.fallback,
+                at=now_iso(),
+            )
         )
-    )
+        try:
+            append_knowledge_round(
+                state,
+                round_number=base + index,
+                query=round_row.query,
+                backend=round_row.backend,
+                decision=round_row.decision,
+                reason=round_row.reason,
+                doc_ids=round_row.doc_ids,
+                fallback=round_row.fallback,
+            )
+        except OSError:
+            pass
     state.knowledge_rounds = state.knowledge_rounds[-12:]
+
     prefix = (
-        f"embedding retrieval failed ({embedding_error}); keyword fallback. "
-        if embedding_error
+        f"embedding configuration failed ({config_error}); keyword fallback. "
+        if config_error
         else ""
     )
-    if not hits:
-        return prefix + "no scene knowledge matched the query; nothing will be injected"
-    titles = ", ".join(hit.doc.title for hit in hits)
-    mode = "embedding" if embedder and not embedding_error else "keyword"
+    if not result.hits:
+        return (
+            prefix + f"no scene knowledge matched over {len(result.rounds)} round(s); "
+            "nothing will be injected"
+        )
+    titles = ", ".join(hit.doc.title for hit in result.hits)
+    stop = result.stop_reason
     return (
-        f"{prefix}retrieved {len(hits)} document(s) via {mode}: {titles}; "
+        f"{prefix}retrieved {len(result.hits)} document(s) via {result.backend} "
+        f"over {len(result.rounds)} round(s) (stop: {stop}): {titles}; "
         "plan_pages will receive them"
     )
 
@@ -1048,6 +1123,16 @@ def _ask_user(state: AgentState, decision: Decision) -> str:
         return "ask_user needs a question"
     state.pending_question = question
     state.status = "awaiting_user"
+    try:
+        append_intervention(
+            state.out_dir,
+            "ask_user",
+            source="agent",
+            question=question,
+            actor="director",
+        )
+    except OSError:
+        pass
     return f"paused for the user: {question}"
 
 

@@ -289,7 +289,9 @@ def _run_backend(store: KnowledgeStore, args: argparse.Namespace) -> int:
         return 0
     print(
         "embedding backend: configured "
-        f"(model {status.get('model')}, base {status.get('base_url')})"
+        f"(backend {status.get('backend')}, model {status.get('model')}"
+        + (f", base {status.get('base_url')}" if status.get("base_url") else "")
+        + ")"
     )
     return 0
 

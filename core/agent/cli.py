@@ -12,13 +12,22 @@ import asyncio
 import sys
 from pathlib import Path
 
+from core.agent.chapters import (
+    ChapterError,
+    chapter_slice,
+    chapter_state_path,
+    read_chapter_index,
+    write_chapter_entry,
+)
 from core.agent.loop import fresh_state, run_comic_agent, status_text
 from core.agent.state import SCHEMA_VERSION, AgentState
 from core.api import get_chat_provider, get_image_provider
 from core.cli_generate import _default_scene, _missing_credentials_message, _providers_configured
 
 
-def _state_path(out_dir: Path) -> Path:
+def _state_path(out_dir: Path, chapter: int | None = None) -> Path:
+    if chapter is not None:
+        return chapter_state_path(out_dir, chapter)
     return out_dir / "agent_state.json"
 
 
@@ -54,6 +63,8 @@ def _apply_cli_policy(state: AgentState, args) -> None:
         state.max_delegations = args.max_delegations
     if getattr(args, "max_worker_turns", None) is not None:
         state.max_worker_turns = args.max_worker_turns
+    if getattr(args, "knowledge_rounds", None) is not None:
+        state.knowledge_max_rounds = args.knowledge_rounds
     state.max_redraws = args.max_redraws
 
 
@@ -75,13 +86,45 @@ def _validate(args) -> str:
         return "max delegations must be >= 1"
     if args.max_worker_turns is not None and args.max_worker_turns < 1:
         return "max worker turns must be >= 1"
+    if args.knowledge_rounds is not None and not 1 <= args.knowledge_rounds <= 4:
+        return "knowledge rounds must be between 1 and 4"
     if getattr(args, "team", False) and getattr(args, "no_team", False):
         return "pass either --team or --no-team, not both"
     if args.fresh and args.answer:
         return "pass either --fresh or --answer, not both"
     if args.fresh and args.status:
         return "pass either --fresh or --status, not both"
+    if getattr(args, "chapter", None) is not None and args.chapter < 0:
+        return "chapter index must be >= 0"
     return ""
+
+
+def _write_chapter_index(out_dir: Path, chapter: int | None, path: Path, state: AgentState) -> None:
+    """Record one chapter run's status in the parent index; no-op for root runs."""
+    if chapter is None:
+        return
+    try:
+        relative = path.relative_to(out_dir)
+    except ValueError:
+        relative = path
+    try:
+        write_chapter_entry(
+            out_dir,
+            chapter,
+            {
+                "index": chapter,
+                "heading": state.chapter_heading,
+                "status": state.status,
+                "state_path": str(relative),
+                "export_path": state.export_path,
+                "turns": state.turns,
+                "image_calls": state.image_calls,
+                "chat_calls": state.chat_calls,
+                "stop_reason": state.stop_reason,
+            },
+        )
+    except OSError:
+        pass
 
 
 def run_agent_command(args) -> int:
@@ -92,7 +135,21 @@ def run_agent_command(args) -> int:
         return 2
 
     out_dir = Path(args.out)
-    path = _state_path(out_dir)
+    chapter = getattr(args, "chapter", None)
+    path = _state_path(out_dir, chapter)
+
+    if getattr(args, "chapter_list", False):
+        payload = read_chapter_index(out_dir)
+        chapters = payload.get("chapters") or {}
+        if not chapters:
+            print(f"no chapter index under {out_dir}")
+            return 1
+        for key, row in chapters.items():
+            print(
+                f"chapter {key}: {row.get('status', '?')}  "
+                f"export={row.get('export_path') or '-'}  turns={row.get('turns', 0)}"
+            )
+        return 0
 
     if args.status:
         if not path.is_file():
@@ -120,10 +177,23 @@ def run_agent_command(args) -> int:
         if not book.is_file():
             print(f"book file not found: {source}", file=sys.stderr)
             return 1
+        source_text = book.read_text(encoding="utf-8")
+        chapter_heading = ""
+        selected_text = source_text
+        if chapter is not None:
+            try:
+                selected = chapter_slice(source_text, chapter)
+            except ChapterError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            selected_text = selected.text
+            chapter_heading = selected.heading
         state = fresh_state(
-            book.read_text(encoding="utf-8"),
+            selected_text,
             source_path=str(book),
             out_dir=str(out_dir),
+            chapter_index=chapter,
+            chapter_heading=chapter_heading,
             image_budget=args.image_budget if args.image_budget is not None else 4,
             max_turns=args.max_turns if args.max_turns is not None else 16,
             chat_budget=args.chat_budget or 0,
@@ -138,6 +208,9 @@ def run_agent_command(args) -> int:
             team_enabled=args.team,
             max_delegations=(args.max_delegations if args.max_delegations is not None else 6),
             max_worker_turns=(args.max_worker_turns if args.max_worker_turns is not None else 4),
+            knowledge_max_rounds=(
+                args.knowledge_rounds if args.knowledge_rounds is not None else 2
+            ),
         )
         state.save(path)
 
@@ -149,17 +222,21 @@ def run_agent_command(args) -> int:
         state.stop_reason = ""
     if state.status == "completed" and not args.answer:
         print(f"already completed: {state.export_path or path}")
+        _write_chapter_index(out_dir, chapter, path, state)
         return 0
     if state.status == "awaiting_user" and not args.answer:
         print(state.pending_question)
         print(f'resume: inkstone agent --out {out_dir} --answer "..."')
+        _write_chapter_index(out_dir, chapter, path, state)
         return 0
     if state.status == "error" and not args.fresh:
         print(state.error or "previous run failed", file=sys.stderr)
+        _write_chapter_index(out_dir, chapter, path, state)
         return 1
 
     if not _providers_configured():
         print(_missing_credentials_message(), file=sys.stderr)
+        _write_chapter_index(out_dir, chapter, path, state)
         return 1
 
     def _print(action: str, observation: str) -> None:
@@ -178,9 +255,11 @@ def run_agent_command(args) -> int:
     )
     if state.status == "error":
         print(state.error, file=sys.stderr)
+        _write_chapter_index(out_dir, chapter, path, state)
         return 1
     if state.status == "awaiting_user":
         print(state.pending_question)
+        _write_chapter_index(out_dir, chapter, path, state)
         return 0
     if state.export_path:
         print(f"wrote {state.export_path} ({state.export_format})")
@@ -191,4 +270,5 @@ def run_agent_command(args) -> int:
     print(f"status: {state.status}")
     if state.summary:
         print(f"summary: {state.summary}")
+    _write_chapter_index(out_dir, chapter, path, state)
     return 0

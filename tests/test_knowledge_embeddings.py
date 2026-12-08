@@ -183,10 +183,20 @@ def test_retrieve_again_keeps_prior_provenance_and_appends_a_round(tmp_path, mon
     state = _agent_state(tmp_path)
 
     _retrieve_knowledge(
-        state, Decision(action="retrieve_knowledge", knowledge_query="lonely weather")
+        state,
+        Decision(
+            action="retrieve_knowledge",
+            knowledge_query="lonely weather",
+            knowledge_max_rounds=1,
+        ),
     )
     _retrieve_knowledge(
-        state, Decision(action="retrieve_knowledge", knowledge_query="character face hair")
+        state,
+        Decision(
+            action="retrieve_knowledge",
+            knowledge_query="character face hair",
+            knowledge_max_rounds=1,
+        ),
     )
 
     assert len(state.knowledge_rounds) == 2
@@ -208,3 +218,24 @@ def test_backend_status_never_prints_the_key(monkeypatch):
     )
     assert status["configured"] is True
     assert "super-secret" not in json.dumps(status)
+
+
+def test_agent_can_use_the_local_offline_backend(tmp_path, monkeypatch):
+    root = _corpus(tmp_path)
+    monkeypatch.setenv("INKSTONE_KNOWLEDGE_DIR", str(root))
+    monkeypatch.setenv("INKSTONE_KNOWLEDGE_EMBEDDINGS", "local")
+    state = _agent_state(tmp_path)
+
+    _retrieve_knowledge(
+        state,
+        Decision(
+            action="retrieve_knowledge",
+            knowledge_query="rain paper street",
+            knowledge_max_rounds=1,
+        ),
+    )
+
+    assert state.knowledge_mode == "local"
+    assert state.knowledge_refs
+    assert state.knowledge_rounds[-1].backend == "local"
+    assert state.knowledge_rounds[-1].retrieval == "local"

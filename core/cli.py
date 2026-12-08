@@ -21,6 +21,7 @@ from pathlib import Path
 
 from core.comic.coverage import compute_coverage_report, write_coverage_report
 from core.comic.identity import clear_tombstones
+from core.comic.interventions import append_intervention
 from core.comic.ledger import LEDGER_ESCALATION_THRESHOLD, ConsistencyLedger
 from core.comic.prune import apply_prune, parse_older_than, plan_prune
 from core.comic.reader import chapter_pages, write_reader
@@ -121,6 +122,7 @@ Common agent flags:
   --deadline-minutes N   wall-clock cap; a resume keeps the original start
   --require-review       refuse export until every drawn panel was reviewed
   --team                 opt in to fixed specialist workers (default: single director)
+  --knowledge-rounds N   agentic retrieval rounds per query (1-4, default 2)
   --stop-file PATH       pause cleanly at the next turn boundary when PATH exists
   --answer TEXT          resume a run that is waiting for a human decision
 
@@ -793,6 +795,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Maximum worker turns per delegation (default 4)",
     )
     p_agent.add_argument(
+        "--knowledge-rounds",
+        type=int,
+        default=None,
+        help="Maximum agentic retrieval rounds per retrieve_knowledge call (1-4, default 2)",
+    )
+    p_agent.add_argument(
         "--no-knowledge",
         dest="knowledge",
         action="store_false",
@@ -802,6 +810,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--answer",
         default=None,
         help="Reply to a question the director asked, then continue the run",
+    )
+    p_agent.add_argument(
+        "--chapter",
+        type=int,
+        default=None,
+        help="Run one chapter with its own checkpoint under <out>/chapters/chapter_NNNN/",
+    )
+    p_agent.add_argument(
+        "--chapter-list",
+        action="store_true",
+        help="List chapter checkpoints in <out>/chapters/index.json, no model call",
     )
     p_agent.add_argument(
         "--status",
@@ -1151,6 +1170,18 @@ def _run_rebuild_manifests(args: argparse.Namespace) -> int:
     keys = list(args.key)
     released = release_tombstones(out, stage=args.stage, keys=keys or None)
     missing = [key for key in keys if key not in released]
+    if released:
+        try:
+            append_intervention(
+                out,
+                "rebuild",
+                source="cli",
+                stage=args.stage,
+                keys=released,
+                missing=missing,
+            )
+        except OSError:
+            pass
     for key in released:
         print(f"已释放墓碑 {key}：下次运行将重做该步。")
     for key in missing:
@@ -1188,6 +1219,20 @@ def _run_rebuild(args: argparse.Namespace) -> int:
     released = clear_tombstones(state, keys)
     missing = [k for k in keys if k not in released]
     state.save(state_path)
+    if released:
+        try:
+            append_intervention(
+                out,
+                "rebuild",
+                source="cli",
+                stage=args.stage,
+                keys=released,
+                missing=missing,
+            )
+        except OSError:
+            # The repair already landed in state.json; a failed audit append
+            # must not turn it into a failure.
+            pass
 
     for key in released:
         print(f"已释放墓碑 {key}：下次运行将重绘该页。")

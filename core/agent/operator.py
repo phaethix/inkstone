@@ -11,14 +11,24 @@ No model call, no provider credential, no second pipeline.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
 from core.agent.artifacts import AgentArtifacts
+from core.agent.budget import ChatBudgetExceeded, CountingChat, stop_before_turn
 from core.agent.gates import refresh_gates
+from core.agent.loop import run_comic_agent, status_text
 from core.agent.roles import ROLE_SPECS
 from core.agent.state import AgentState
-from core.agent.tools import export_checkpoint, letter_checkpoint, structure_checkpoint
+from core.agent.tools import (
+    Decision,
+    execute,
+    export_checkpoint,
+    letter_checkpoint,
+    structure_checkpoint,
+)
+from core.api import get_chat_provider, get_image_provider
 
 STATE_NAME = "agent_state.json"
 
@@ -87,6 +97,121 @@ def roles_snapshot() -> dict:
     }
 
 
+def _operator_stop(state: AgentState):
+    stop_file = Path(state.stop_file).expanduser() if state.stop_file else None
+    return stop_before_turn(state, stop_file=stop_file)
+
+
+def run_plan(
+    run_dir: str | Path,
+    *,
+    confirm: bool = False,
+    chat=None,
+) -> OperatorResult:
+    """Plan pages for an existing checkpoint; one chat call, same budgets/gates."""
+    if not confirm:
+        return OperatorResult(False, "planning needs confirm=true; it spends a chat call")
+    try:
+        state = load_state(run_dir)
+    except OperatorError as exc:
+        return OperatorResult(False, str(exc))
+    if state.status == "completed":
+        return OperatorResult(False, "run is completed; start a new run to replan")
+    stop = _operator_stop(state)
+    if stop is not None:
+        return OperatorResult(False, f"plan refused: {stop.reason}: {stop.detail}")
+    try:
+        provider = chat or get_chat_provider()
+    except Exception as exc:  # noqa: BLE001 — no credentials is a readable operator failure
+        return OperatorResult(False, f"plan failed: {type(exc).__name__}: {exc}")
+    counted = CountingChat(provider, state)
+    try:
+        message = asyncio.run(execute(state, Decision(action="plan_pages"), counted, None))
+    except ChatBudgetExceeded as exc:
+        return OperatorResult(False, str(exc))
+    except Exception as exc:  # noqa: BLE001 — the caller gets a readable failure
+        return OperatorResult(False, f"plan failed: {type(exc).__name__}: {exc}")
+    state.save(Path(state.out_dir) / STATE_NAME)
+    AgentArtifacts(state).finish()
+    return OperatorResult(message.startswith("planned panels"), message)
+
+
+def run_draw(
+    run_dir: str | Path,
+    *,
+    panel_id: str = "",
+    confirm: bool = False,
+    image=None,
+) -> OperatorResult:
+    """Draw one planned panel for an existing checkpoint; gates/budgets still apply."""
+    if not confirm:
+        return OperatorResult(False, "drawing needs confirm=true; it spends an image call")
+    try:
+        state = load_state(run_dir)
+    except OperatorError as exc:
+        return OperatorResult(False, str(exc))
+    if state.status == "completed":
+        return OperatorResult(False, "run is completed; start a new run to draw")
+    stop = _operator_stop(state)
+    if stop is not None:
+        return OperatorResult(False, f"draw refused: {stop.reason}: {stop.detail}")
+    try:
+        provider = image or get_image_provider()
+    except Exception as exc:  # noqa: BLE001 — no credentials is a readable operator failure
+        return OperatorResult(False, f"draw failed: {type(exc).__name__}: {exc}")
+    try:
+        message = asyncio.run(
+            execute(
+                state,
+                Decision(action="render_panel", panel_id=panel_id),
+                None,
+                provider,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — the caller gets a readable failure
+        return OperatorResult(False, f"draw failed: {type(exc).__name__}: {exc}")
+    state.save(Path(state.out_dir) / STATE_NAME)
+    AgentArtifacts(state).finish()
+    return OperatorResult(message.startswith("drew "), message)
+
+
+def run_answer(
+    run_dir: str | Path,
+    answer: str,
+    *,
+    chat=None,
+    image=None,
+) -> OperatorResult:
+    """Answer a waiting director and resume it through the real loop."""
+    try:
+        state = load_state(run_dir)
+    except OperatorError as exc:
+        return OperatorResult(False, str(exc))
+    if state.status != "awaiting_user":
+        return OperatorResult(False, "the run is not waiting for an answer")
+    if not (answer or "").strip():
+        return OperatorResult(False, "answer must not be empty")
+    try:
+        chat_provider = chat or get_chat_provider()
+        image_provider = image or get_image_provider()
+    except Exception as exc:  # noqa: BLE001 — no credentials is a readable failure
+        return OperatorResult(False, f"answer failed: {type(exc).__name__}: {exc}")
+    try:
+        state = asyncio.run(
+            run_comic_agent(
+                state,
+                chat_provider,
+                image_provider,
+                state_path=Path(state.out_dir) / STATE_NAME,
+                answer=answer,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001 — the checkpoint is already persisted
+        return OperatorResult(False, f"answer failed: {type(exc).__name__}: {exc}")
+    AgentArtifacts(state).finish()
+    return OperatorResult(state.status != "error", status_text(state))
+
+
 def run_export(run_dir: str | Path, *, fmt: str = "pdf", confirm: bool = False) -> OperatorResult:
     if not confirm:
         return OperatorResult(False, "export needs confirm=true; it writes a book file")
@@ -136,7 +261,10 @@ __all__ = [
     "gates_snapshot",
     "load_state",
     "roles_snapshot",
+    "run_answer",
+    "run_draw",
     "run_export",
     "run_letter",
+    "run_plan",
     "run_structure",
 ]

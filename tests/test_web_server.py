@@ -1216,3 +1216,11 @@ def test_regen_releases_the_lock_before_starting_the_job(tmp_path, monkeypatch):
     assert started and started[0]["project_id"] == "demo"
     state = ProjectState.load(out / "state.json")
     assert state.stale_panels == ["c0000-p0000"]
+    rows = [
+        json.loads(line)
+        for line in (out / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert rows[-1]["kind"] == "redraw"
+    assert rows[-1]["source"] == "web"
+    assert rows[-1]["keys"] == ["c0000-p0000"]

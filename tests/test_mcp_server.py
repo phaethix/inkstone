@@ -15,6 +15,8 @@ TOOL_NAMES = {
     "inkstone_agent_gates",
     "inkstone_agent_roles",
     "inkstone_agent_structure",
+    "inkstone_agent_plan",
+    "inkstone_agent_draw",
     "inkstone_agent_letter",
     "inkstone_agent_export",
     "inkstone_structure",
@@ -182,7 +184,7 @@ def test_serve_round_trip_over_stringio():
     replies = [json.loads(line) for line in _serve_text(stdin).splitlines()]
     assert [reply["id"] for reply in replies] == [1, 2, 3]
     assert replies[0]["result"]["serverInfo"]["name"] == "inkstone"
-    assert len(replies[1]["result"]["tools"]) == 10
+    assert len(replies[1]["result"]["tools"]) == 12
     assert replies[2]["error"]["code"] == -32601
 
 
@@ -485,3 +487,77 @@ def test_agent_export_reuses_the_checkpoint_and_gate_path(tmp_path):
     assert (run_dir / "comic.pdf").is_file()
     # The export is recorded through the same CAS/review path.
     assert (run_dir / "index").is_dir()
+
+
+def test_agent_plan_and_draw_reuse_the_director_tools_with_fake_providers(tmp_path, monkeypatch):
+    """MCP plan/draw are confirmed operator calls, not a second pipeline."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.api import ChatProvider, ImageOutput
+
+    class PlanChat(ChatProvider):
+        def __init__(self):
+            self.calls = 0
+
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            self.calls += 1
+            assert tool_choice["function"]["name"] == "plan_comic_pages"
+            return {
+                "unit_id": "u0",
+                "pages": [
+                    {
+                        "page_id": "page1",
+                        "panels": [{"panel_id": "p1", "action": "she looks up"}],
+                    }
+                ],
+            }
+
+    class DrawImage:
+        def __init__(self):
+            self.calls = 0
+
+        async def generate_single_image(self, prompt, reference_image_paths=None, **kwargs):
+            self.calls += 1
+            buf = io.BytesIO()
+            Image.new("RGB", (8, 8), (1, 2, 3)).save(buf, format="PNG")
+            return ImageOutput("b64", "png", base64.b64encode(buf.getvalue()).decode("ascii"))
+
+    chat, image = PlanChat(), DrawImage()
+    monkeypatch.setattr("core.agent.operator.get_chat_provider", lambda: chat)
+    monkeypatch.setattr("core.agent.operator.get_image_provider", lambda: image)
+    _write_checkpoint(
+        tmp_path,
+        {
+            "out_dir": str(tmp_path),
+            "status": "paused",
+            "chapters": [{"index": 0, "heading": "one", "chars": 4, "read": True, "text": "text"}],
+            "characters": [{"name": "A", "l1_prompt": "a woman"}],
+            "source_text": "text",
+        },
+    )
+
+    refused = _call_tool(
+        McpServer(), "inkstone_agent_plan", {"run_dir": str(tmp_path), "confirm": False}
+    )
+    assert refused["isError"] is True
+
+    planned = _call_tool(
+        McpServer(), "inkstone_agent_plan", {"run_dir": str(tmp_path), "confirm": True}
+    )
+    assert planned["isError"] is False
+    assert "planned panels" in _text(planned)
+
+    drawn = _call_tool(
+        McpServer(),
+        "inkstone_agent_draw",
+        {"run_dir": str(tmp_path), "confirm": True, "panel_id": "p1"},
+    )
+    assert drawn["isError"] is False
+    assert "drew p1" in _text(drawn)
+    assert chat.calls == 1
+    assert image.calls == 1
+    state = json.loads((tmp_path / "agent_state.json").read_text(encoding="utf-8"))
+    assert state["panels"][0]["path"]

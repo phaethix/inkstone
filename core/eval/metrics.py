@@ -33,8 +33,13 @@ Thresholds live next to the code that applies them:
   team mode with no handoff is ``absent``.
 * ``gate_refusal_rate`` — gate refusals over gate refusals + successful exports
   from ``runs.jsonl``; above half warns. No event is ``absent``.
-* ``human_intervention_count`` — answers, gate refusals and rebuilds recorded in
-  the trace/audit; zero passes, any intervention warns. No log is ``absent``.
+* ``human_intervention_count`` — explicit answers, rebuilds, human redraws,
+  alias resolutions and review confirmations recorded in the trace/audit; zero
+  passes, any intervention warns. Gate refusals are counted separately. No log
+  is ``absent``.
+* ``export_clearance`` — exports over exports + gate refusals; below half warns.
+* ``intervention_density`` — human events over planned/stored pages; above half
+  warns. No page denominator is ``absent``.
 * ``pages_stored`` — zero stored pages fails.
 * ``human_redraw_rate`` — at most 0.25 passes, above warns.
 * ``stop_count`` / ``failure_count`` — a log that recorded one warns; a log
@@ -604,6 +609,26 @@ def _gate_refusal_rate(runs: list[dict] | None) -> Metric:
     )
 
 
+_HUMAN_RUN_KINDS = frozenset({"rebuild", "redraw", "alias_resolve", "review_confirm"})
+
+
+def _human_events(trace_records: list[dict] | None, runs: list[dict] | None) -> list[str]:
+    """Explicit human actions, not gate refusals or model-initiated redraws.
+
+    Producers write these through ``core.comic.interventions``. A model redraw
+    has no event; a web/manual redraw does. ``gate`` is measured separately.
+    """
+    events: list[str] = []
+    for row in trace_records or []:
+        if row.get("kind") == "answer":
+            events.append("answer")
+    for row in runs or []:
+        kind = row.get("kind")
+        if kind in _HUMAN_RUN_KINDS:
+            events.append(str(kind))
+    return events
+
+
 def _human_intervention_count(
     trace_records: list[dict] | None,
     runs: list[dict] | None,
@@ -611,11 +636,12 @@ def _human_intervention_count(
     name, unit, target = "human_intervention_count", "events", "0"
     if not trace_records and not runs:
         return absent(name, unit, target, "no trace or runs.jsonl records")
-    answers = sum(1 for row in trace_records or [] if row.get("kind") == "answer")
-    gates = sum(1 for row in runs or [] if row.get("kind") == "gate")
-    rebuilds = sum(1 for row in runs or [] if row.get("kind") == "rebuild")
-    value = answers + gates + rebuilds
-    detail = f"{answers} answer(s), {gates} gate refusal(s), {rebuilds} rebuild(s)"
+    events = _human_events(trace_records, runs)
+    value = len(events)
+    counts: dict[str, int] = {}
+    for event in events:
+        counts[event] = counts.get(event, 0) + 1
+    detail = ", ".join(f"{count} {kind}" for kind, count in sorted(counts.items())) or "none"
     return Metric(
         name=name,
         value=value,
@@ -623,6 +649,63 @@ def _human_intervention_count(
         status="pass" if value == 0 else "warn",
         target=target,
         detail=detail,
+    )
+
+
+def _export_clearance(runs: list[dict] | None) -> Metric:
+    name, unit, target = "export_clearance", "ratio", ">=0.5"
+    if not runs:
+        return absent(name, unit, target, "no runs.jsonl records to count exports/gates")
+    gate = sum(1 for row in runs if row.get("kind") == "gate")
+    export = sum(1 for row in runs if row.get("kind") == "export")
+    total = gate + export
+    if total == 0:
+        return absent(name, unit, target, "runs.jsonl records no export or gate refusal")
+    value = export / total
+    status: Status = "pass" if value >= 0.5 else "warn"
+    return Metric(
+        name=name,
+        value=value,
+        unit=unit,
+        status=status,
+        target=target,
+        detail=f"{export} export(s), {gate} gate refusal(s) in runs.jsonl",
+    )
+
+
+def _planned_page_count(state: dict) -> int:
+    pages = state.get("pages")
+    if isinstance(pages, dict):
+        entries = pages.get("pages")
+        if isinstance(entries, list):
+            return sum(1 for page in entries if isinstance(page, dict))
+    pages_done = state.get("pages_done")
+    if isinstance(pages_done, list):
+        return sum(1 for page in pages_done if isinstance(page, str))
+    return 0
+
+
+def _intervention_density(
+    state: dict,
+    trace_records: list[dict] | None,
+    runs: list[dict] | None,
+) -> Metric:
+    name, unit, target = "intervention_density", "ratio", "<=0.5"
+    if not trace_records and not runs:
+        return absent(name, unit, target, "no trace or runs.jsonl records")
+    events = len(_human_events(trace_records, runs))
+    pages = _planned_page_count(state)
+    if pages <= 0:
+        return absent(name, unit, target, "no planned or stored page to use as denominator")
+    value = events / pages
+    status: Status = "pass" if value <= 0.5 else "warn"
+    return Metric(
+        name=name,
+        value=value,
+        unit=unit,
+        status=status,
+        target=target,
+        detail=f"{events} human event(s) over {pages} page(s)",
     )
 
 
@@ -658,6 +741,8 @@ def agent_metrics(
         _handoff_completeness(state),
         _gate_refusal_rate(runs),
         _human_intervention_count(trace_records, runs),
+        _export_clearance(runs),
+        _intervention_density(state, trace_records, runs),
     ]
 
 

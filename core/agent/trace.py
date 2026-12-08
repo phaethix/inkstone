@@ -128,6 +128,36 @@ def worker_turn_record(
     return record
 
 
+def append_knowledge_round(
+    state: AgentState,
+    *,
+    round_number: int,
+    query: str,
+    backend: str,
+    decision: str,
+    reason: str = "",
+    doc_ids: list[str] | None = None,
+    fallback: str = "",
+) -> Path:
+    """Record one agentic retrieval round, including why it retried or stopped."""
+    return _append(
+        state.out_dir,
+        {
+            "kind": "knowledge_round",
+            "turn": state.turns,
+            "round": round_number,
+            "ts": now_iso(),
+            "query": query[:MAX_OBSERVATION_CHARS],
+            "backend": backend,
+            "decision": decision,
+            "reason": reason[:MAX_OBSERVATION_CHARS],
+            "doc_ids": list(doc_ids or []),
+            "fallback": fallback[:MAX_OBSERVATION_CHARS],
+            "retrieval": state.knowledge_mode,
+        },
+    )
+
+
 def append_worker_turn(
     state: AgentState,
     *,

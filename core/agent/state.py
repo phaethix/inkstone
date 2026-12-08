@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.comic.atomic import atomic_write_text
 from core.schemas import CharacterAsset, ComicPagePlanSet, Setting
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 # The model view is a prompt, so it is bounded even when a long source adds
 # pages and cast faster than the budget would suggest.
 MAX_PROMPT_PAGES = 30
@@ -183,6 +183,9 @@ class KnowledgeRound(BaseModel):
     query: str = ""
     kind: str = ""
     retrieval: str = "keyword"
+    backend: str = ""
+    decision: str = ""
+    reason: str = ""
     doc_ids: list[str] = Field(default_factory=list)
     digest: str = ""
     error: str = ""
@@ -235,6 +238,10 @@ class AgentState(BaseModel):
     schema_version: int = SCHEMA_VERSION
     source_path: str = ""
     source_text: str = ""
+    # Multi-chapter scaffolding: the original chapter index and heading for a
+    # chapter-scoped checkpoint; None for the single-director root run.
+    chapter_index: int | None = None
+    chapter_heading: str = ""
     out_dir: str
     # Budget and stop control. ``chat_budget=0`` means unlimited chat calls;
     # the image budget is always a hard cap because images cost the most.
@@ -269,6 +276,7 @@ class AgentState(BaseModel):
     knowledge_notes: str = ""
     knowledge_rounds: list[KnowledgeRound] = Field(default_factory=list)
     knowledge_mode: str = "keyword"
+    knowledge_max_rounds: int = 2
     # Opt-in vertical multi-agent mode. One supervisor still owns the
     # checkpoint, budgets, gates and export; workers are role-bounded.
     team_enabled: bool = False

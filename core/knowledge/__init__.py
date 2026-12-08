@@ -14,13 +14,16 @@ The director loop calls ``search_scene_notes`` for the scene it is about to
 draw, then ``format_scene_notes`` to render the hits as one bounded prompt block.
 """
 
+from core.knowledge.agentic import AgenticResult, AgenticRetriever, RetrievalRound
 from core.knowledge.embeddings import (
     ENV_API_KEY,
+    ENV_BACKEND,
     ENV_BASE_URL,
     ENV_EMBEDDINGS,
     ENV_MODEL,
     EmbeddingError,
     EmbeddingSettings,
+    LocalHashEmbedder,
     OpenAICompatibleEmbedder,
     backend_status,
     embedder_from_env,
@@ -44,15 +47,19 @@ from core.knowledge.store import (
 )
 
 __all__ = [
+    "AgenticResult",
+    "AgenticRetriever",
     "DEFAULT_GENRE",
     "DEFAULT_KIND",
     "DEFAULT_ROOT",
     "ENV_API_KEY",
+    "ENV_BACKEND",
     "ENV_BASE_URL",
     "ENV_EMBEDDINGS",
     "ENV_MODEL",
     "EmbeddingError",
     "EmbeddingSettings",
+    "LocalHashEmbedder",
     "OpenAICompatibleEmbedder",
     "ENV_KNOWLEDGE_DIR",
     "KINDS",
@@ -62,6 +69,7 @@ __all__ = [
     "KnowledgeError",
     "KnowledgeHit",
     "KnowledgeStore",
+    "RetrievalRound",
     "backend_status",
     "default_store",
     "embedder_from_env",

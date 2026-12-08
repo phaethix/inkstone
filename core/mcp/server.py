@@ -206,6 +206,55 @@ _TOOLS: tuple[Tool, ...] = (
         },
     ),
     Tool(
+        name="inkstone_agent_plan",
+        description=(
+            "Plan pages for an existing director checkpoint using one chat call. "
+            "Needs confirm=true; respects chat budget, deadline and stop file. "
+            "No page plan is invented without the model response."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true; planning spends a chat call",
+                },
+            },
+            "required": ["run_dir", "confirm"],
+        },
+    ),
+    Tool(
+        name="inkstone_agent_draw",
+        description=(
+            "Draw one planned panel for an existing director checkpoint. Needs "
+            "confirm=true; respects the image budget, deadline and stop file. The "
+            "panel id may be omitted to use the next undrawn panel. Export gates are "
+            "not cleared by this action."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "run_dir": {
+                    "type": "string",
+                    "description": "Run directory that holds agent_state.json",
+                },
+                "panel_id": {
+                    "type": "string",
+                    "description": "Optional planned panel id; defaults to the next undrawn panel",
+                },
+                "confirm": {
+                    "type": "boolean",
+                    "description": "Must be true; drawing spends an image call",
+                },
+            },
+            "required": ["run_dir", "confirm"],
+        },
+    ),
+    Tool(
         name="inkstone_agent_export",
         description=(
             "Export an existing director checkpoint as pdf, cbz or png. Writes a book file "
@@ -494,6 +543,10 @@ class McpServer:
                 return self._agent_roles(arguments)
             if tool.name == "inkstone_agent_structure":
                 return self._operator(arguments, "structure")
+            if tool.name == "inkstone_agent_plan":
+                return self._operator(arguments, "plan")
+            if tool.name == "inkstone_agent_draw":
+                return self._operator(arguments, "draw")
             if tool.name == "inkstone_agent_letter":
                 return self._operator(arguments, "letter")
             if tool.name == "inkstone_agent_export":
@@ -519,8 +572,10 @@ class McpServer:
     def _operator(self, arguments: dict[str, Any], action: str) -> tuple[bool, str]:
         from core.agent.operator import (
             OperatorError,
+            run_draw,
             run_export,
             run_letter,
+            run_plan,
             run_structure,
         )
 
@@ -534,6 +589,14 @@ class McpServer:
                 )
             elif action == "letter":
                 result = run_letter(run_dir, confirm=arguments.get("confirm") is True)
+            elif action == "plan":
+                result = run_plan(run_dir, confirm=arguments.get("confirm") is True)
+            elif action == "draw":
+                result = run_draw(
+                    run_dir,
+                    panel_id=str(arguments.get("panel_id") or ""),
+                    confirm=arguments.get("confirm") is True,
+                )
             else:
                 result = run_structure(run_dir)
         except OperatorError as exc:

@@ -54,6 +54,9 @@ def fresh_state(
     team_enabled: bool = False,
     max_delegations: int = 6,
     max_worker_turns: int = 4,
+    chapter_index: int | None = None,
+    chapter_heading: str = "",
+    knowledge_max_rounds: int = 2,
 ) -> AgentState:
     """A run that has not read any chapter yet."""
     units = source_units(source_text)
@@ -77,6 +80,9 @@ def fresh_state(
         team_enabled=team_enabled,
         max_delegations=max_delegations,
         max_worker_turns=max_worker_turns,
+        chapter_index=chapter_index,
+        chapter_heading=chapter_heading,
+        knowledge_max_rounds=knowledge_max_rounds,
         chapters=chapters,
         started_at=now_iso(),
     )
@@ -286,8 +292,11 @@ def _persist(state: AgentState, path: Path | None) -> None:
 def status_text(state: AgentState) -> str:
     """One-screen status for ``inkstone agent --status`` (no model call)."""
     planned, rendered = len(state.planned_panel_ids()), len(state.rendered_panel_ids())
-    lines = [
-        f"status: {state.status}",
+    lines = [f"status: {state.status}"]
+    if state.chapter_index is not None:
+        heading = f" {state.chapter_heading}" if state.chapter_heading else ""
+        lines.append(f"chapter: {state.chapter_index}{heading}")
+    lines += [
         f"spent: {state.spent_summary()}",
         f"chapters: {sum(1 for chapter in state.chapters if chapter.read)}/{len(state.chapters)}",
         f"cast: {len(state.characters)}  bible: {len(state.bible)}",

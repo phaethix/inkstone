@@ -161,7 +161,7 @@ def test_full_production_run_records_bible_lettering_structure_and_trace(tmp_pat
     state, image = _run(tmp_path, chat)
 
     assert state.status == "completed"
-    assert state.schema_version == 4
+    assert state.schema_version == 6
     assert image.calls == 1
     # The bible stage locked one identity and recorded the merge it applied.
     assert list(state.bible) == ["祥子"]
@@ -358,7 +358,10 @@ def test_retrieved_scene_knowledge_is_injected_into_the_plan_request(tmp_path, m
         def search(self, query, **kwargs):
             return [Hit()]
 
+    from core.knowledge.agentic import AgenticRetriever as RealAgenticRetriever
+
     fake = types.ModuleType("core.knowledge")
+    fake.AgenticRetriever = RealAgenticRetriever
     fake.default_store = lambda path=None: Store()
     fake.format_scene_notes = lambda hits: (
         "Scene knowledge (comic craft reference; apply only when relevant):\n- ink"

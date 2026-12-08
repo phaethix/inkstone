@@ -8,6 +8,7 @@ the same phase, never tombstones first.
 """
 
 import argparse
+import json
 
 from core.cli import _build_parser, _run_rebuild
 from core.schemas import ProjectState, Tombstone
@@ -51,6 +52,15 @@ def test_rebuild_clears_the_tombstone_and_its_skip_record(tmp_path):
     assert saved.skipped_pages == []
     # Released for regeneration, not silently accepted: the page must be redrawn.
     assert "c0000-p0000" not in saved.pages_done
+    # The repair is an audited human intervention, not a silent state edit.
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert rows[-1]["kind"] == "rebuild"
+    assert rows[-1]["source"] == "cli"
+    assert rows[-1]["keys"] == ["c0000-p0000"]
 
 
 def test_rebuild_reports_an_unknown_key_without_claiming_success(tmp_path, capsys):
