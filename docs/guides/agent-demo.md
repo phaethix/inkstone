@@ -8,8 +8,8 @@ committed recorded run. The **live** path spends at most 4 panel image calls and
 
 ```bash
 uv sync --extra dev
-uv run inkstone eval --run tests/fixtures/agent_run --strict --format text
-./examples/agent_demo.sh inspect
+./examples/agent_demo.sh inspect   # eval + CAS verify + status + review evidence
+./examples/agent_demo.sh gates     # clean fixture passes, gate fixture fails
 ```
 
 Expected tail of the eval table:
@@ -50,6 +50,30 @@ What to look for:
   `agent.knowledge.digest` — the provenance of the retrieved corpus.
 - `index/` has one manifest per drawn panel and the export; `cas/` has the bytes.
 
+## Recruiter demo (60 seconds)
+
+Run the two offline commands above. While they execute, say:
+
+> This is a completed director run, not a mock. A model chose eleven turns over
+> a fixed comic tool set; the checkpoint says it spent **1 of 8 image calls** and
+> **11 of 20 turns**, so it finished under budget. Every panel is in the
+> content-addressed store and `verify` just checked the bytes against the
+> manifests. The eval is strict: panel completion, review coverage, lettering
+> fidelity, structure, CAS coverage, review packet, and provenance all pass —
+> and the second run shows the gate regression failing on a run that exported
+> with an unresolved alias. That is the release contract: missing evidence is
+> `absent`, never a pass.
+
+Then open `tests/fixtures/agent_run/review/manifest.json` and point at the
+`agent` block: budgets, gates, CAS keys, knowledge digest. Open
+`agent_trace.jsonl` for one turn line with `arguments` and counters.
+
+| Command | Evidence it prints |
+|---|---|
+| `./examples/agent_demo.sh inspect` | 14-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first trace turn |
+| `./examples/agent_demo.sh gates` | clean fixture exit 0; gate-blocked fixture exit 1 with `export_gate_clear` failing |
+| `uv run inkstone verify --out tests/fixtures/agent_run` | `ok` — every `index/` manifest agrees with its `cas/` bytes |
+
 ## Live (free Agnes key, ~10–15 minutes)
 
 ```bash
@@ -70,11 +94,16 @@ Expected artifacts:
 
 ```text
 comic_out/agent-demo/
-├── agent_state.json
-├── agent_trace.jsonl
-├── runs.jsonl
-├── review/manifest.json, prompts/, plans/, structure_report.json, decisions.jsonl
-├── cas/ + index/
+├── agent_state.json      checkpoint: budgets, gates, panel verdicts, knowledge digests
+├── agent_trace.jsonl     one turn line per decision, with arguments + counters
+├── runs.jsonl            image intent/result/failure, gate refusals, export
+├── review/
+│   ├── manifest.json     budgets, gates, model snapshot, CAS keys, provenance digest
+│   ├── prompts/          exact panel prompts + digests
+│   ├── plans/            page plan + bible payloads
+│   ├── structure_report.json
+│   └── decisions.jsonl
+├── cas/ + index/         content-addressed bytes and one manifest per artifact
 ├── agent_panels/, agent_pages/, agent_export/
 └── comic.pdf
 ```
