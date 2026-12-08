@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+- Demo and README now state that the committed offline fixture was recorded with
+  a **scripted chat provider and a fake image provider**. It exercises the loop,
+  budgets, gates, CAS/review and eval plumbing; it is not evidence of live model
+  choices or real multimodal generation. The live path remains the only one that
+  calls the model.
+- `pyproject.toml` package description and keywords now use the
+  comic-production Agent positioning.
+- The offline `inspect` / `gates` demo path runs in the Eval workflow, with no
+  API key and no network model calls.
 
 ## [0.2.0] - 2026-12-08
 

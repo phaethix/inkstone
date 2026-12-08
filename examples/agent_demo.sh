@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Inkstone agent demo — a reproducible director run in under 15 minutes.
+# Inkstone agent demo — reproducible Agent evidence in under 15 minutes.
 #
-# Offline (no key, no network, no GPU):
+# Offline (no key, no network, no GPU): reads the committed fixture, which was
+#   recorded with a scripted chat provider and a fake image provider. It exercises
+#   the actual loop, budget/gate accounting, CAS/review writer and eval; it is not
+#   a live model run and not real multimodal generation.
 #   ./examples/agent_demo.sh inspect
 #   ./examples/agent_demo.sh gates
 #
@@ -22,7 +25,7 @@ usage() {
   cat <<'USAGE'
 usage: examples/agent_demo.sh [command]
 
-  inspect  offline: eval + CAS verify + status + review evidence (no key)
+  inspect  offline scripted fixture: eval + CAS verify + status + review evidence
   gates    offline: prove the clean fixture passes and the gate fixture fails
   run      live director run: 4 image calls, 20 chat calls, 16 turns
   status   read the resume checkpoint without a model call
@@ -32,7 +35,7 @@ USAGE
 }
 
 inspect() {
-  echo "== eval (committed completed run, no network) =="
+  echo "== eval (committed scripted fixture; no model call, no network) =="
   uv run inkstone eval --run "$FIXTURE" --strict --format text
   echo
   echo "== CAS/index integrity =="
@@ -63,7 +66,7 @@ print("export key:", manifest.get("export_cas_key"))
 print("knowledge:", agent.get("knowledge", {}).get("doc_ids"))
 PY
   echo
-  echo "== first trace turn (action + arguments + counters) =="
+  echo "== first scripted trace turn (action + arguments + counters) =="
   head -1 "$FIXTURE/agent_trace.jsonl"
   echo
   echo "== panel prompt digest and manifest files =="
@@ -81,7 +84,7 @@ PY
 }
 
 gates() {
-  echo "== clean fixture: strict must pass =="
+  echo "== clean scripted fixture: strict must pass =="
   uv run inkstone eval --run "$FIXTURE" --strict --format text
   echo
   echo "== gate-blocked fixture: strict must FAIL (exit 1) =="

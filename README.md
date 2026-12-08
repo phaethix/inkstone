@@ -157,10 +157,14 @@ Verify the install — the suite is fully offline:
 uv run pytest
 ```
 
-### Reproduce the Agent story without an API key
+### Inspect the Agent's evidence without an API key
 
-The committed fixture is a completed director run with its CAS objects and
-review packet. Evaluate it locally, no network:
+The committed fixture is a **scripted offline recording**: the actual director
+loop and pipeline code run, but the chat provider is scripted and the image
+provider is fake. It has real CAS objects and a review packet, but it is **not**
+evidence that a live model chose these steps or that real comic art was
+generated. It exists so the inspect, verify, eval, and gate paths can be
+exercised with no key:
 
 ```bash
 uv run inkstone eval --run tests/fixtures/agent_run --strict --format text

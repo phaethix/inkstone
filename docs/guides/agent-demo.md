@@ -1,8 +1,10 @@
-# Reproduce the Agent story in 15 minutes
+# Demo the Agent in 15 minutes
 
 Two paths. The **offline** path needs no API key and no network; it reads the
-committed recorded run. The **live** path spends at most 4 panel image calls and
-20 chat calls with a free Agnes key, no GPU.
+committed fixture, which was recorded with a **scripted chat provider** and a
+**fake image provider** (the actual loop and pipeline code, not a live model). The
+**live** path below is the one that actually calls the model: at most 4 panel
+image calls and 20 chat calls with a free Agnes key, no GPU.
 
 ## Offline (no key, ~2 minutes)
 
@@ -11,6 +13,13 @@ uv sync --extra dev
 ./examples/agent_demo.sh inspect   # eval + CAS verify + status + review evidence
 ./examples/agent_demo.sh gates     # clean fixture passes, gate fixture fails
 ```
+
+> **Fixture honesty.** The fixture is a **scripted offline recording**, not a
+> live model run and not evidence of multimodal generation. A scripted chat
+> provider supplied the eleven decisions and a fake image provider wrote a
+> solid-color PNG; the actual loop, budget accounting, gates, CAS/review writer and
+> eval code ran. The fixture proves the **plumbing and evidence format**. Only
+> the live path spends model calls and produces model-drawn panels.
 
 Expected tail of the eval table:
 
@@ -43,9 +52,10 @@ ls tests/fixtures/agent_run/index/
 What to look for:
 
 - `agent_state.json` has `image_calls=1` of `image_budget=8` and `turns=11` of
-  `max_turns=20` — completed under budget.
-- `agent_trace.jsonl` has one turn line per turn, each with `arguments`,
-  `image_calls`, `chat_calls`, and the status at that point.
+  `max_turns=20` — the scripted fixture finished under budget. `image_calls=1`
+  is the **fake** image provider, not a provider call.
+- `agent_trace.jsonl` has one turn line per scripted decision, each with
+  `arguments`, `image_calls`, `chat_calls`, and the status at that point.
 - `review/manifest.json` has `surface: "agent"`, the budgets, the gates, and
   `agent.knowledge.digest` — the provenance of the retrieved corpus.
 - `index/` has one manifest per drawn panel and the export; `cas/` has the bytes.
@@ -54,15 +64,17 @@ What to look for:
 
 Run the two offline commands above. While they execute, say:
 
-> This is a completed director run, not a mock. A model chose eleven turns over
-> a fixed comic tool set; the checkpoint says it spent **1 of 8 image calls** and
-> **11 of 20 turns**, so it finished under budget. Every panel is in the
-> content-addressed store and `verify` just checked the bytes against the
-> manifests. The eval is strict: panel completion, review coverage, lettering
-> fidelity, structure, CAS coverage, review packet, and provenance all pass —
-> and the second run shows the gate regression failing on a run that exported
-> with an unresolved alias. That is the release contract: missing evidence is
-> `absent`, never a pass.
+> This is the actual loop and evidence format, driven by a **scripted chat
+> provider and a stub image provider — not a live model**. Eleven scripted
+> decisions exercised the fixed comic tool set; the checkpoint says **1 of 8
+> image calls** (a fake call) and **11 of 20 turns**, so the fixture finishes
+> under budget. Every artifact is in the content-addressed store and `verify`
+> just checked the bytes against the manifests. The eval is strict: panel
+> completion, review coverage, lettering fidelity, structure, CAS coverage,
+> review packet, and provenance all pass — and the second run shows the gate
+> regression failing on a fixture that exported with an unresolved alias. That
+> is the release contract: missing evidence is `absent`, never a pass. The live
+> path below is what actually calls the model.
 
 Then open `tests/fixtures/agent_run/review/manifest.json` and point at the
 `agent` block: budgets, gates, CAS keys, knowledge digest. Open
@@ -70,7 +82,7 @@ Then open `tests/fixtures/agent_run/review/manifest.json` and point at the
 
 | Command | Evidence it prints |
 |---|---|
-| `./examples/agent_demo.sh inspect` | 14-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first trace turn |
+| `./examples/agent_demo.sh inspect` | 14-metric strict eval, `verify` OK, resume checkpoint, budgets/gates/CAS/key from the manifest, first scripted trace turn |
 | `./examples/agent_demo.sh gates` | clean fixture exit 0; gate-blocked fixture exit 1 with `export_gate_clear` failing |
 | `uv run inkstone verify --out tests/fixtures/agent_run` | `ok` — every `index/` manifest agrees with its `cas/` bytes |
 

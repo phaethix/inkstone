@@ -1,7 +1,7 @@
 # Agent-run fixture
 
-A completed director run used by the offline eval CI gate. It was recorded by
-the real loop with a scripted chat provider and a fake image provider, then the
+A completed, scripted director fixture used by the offline eval CI gate. It was recorded by
+the actual loop with a scripted chat provider and a fake image provider, then the
 paths in `agent_state.json` were rewritten to this directory. No provider call
 happens when the fixture is evaluated.
 
