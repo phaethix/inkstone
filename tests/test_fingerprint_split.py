@@ -3,6 +3,8 @@ import hashlib
 import json
 from unittest.mock import patch
 
+import pytest
+
 from core.comic.identity import dismiss_character_alias, remember_merged_alias
 from core.pipelines.creative_comic import (
     _render_fingerprint,
@@ -20,6 +22,12 @@ from core.schemas import (
 )
 from tests.test_creative_comic import FakeChat, FakeImage, _fake_export_pdf
 from tests.test_finished_page_pipeline import FakeChat as FinishedChat
+
+
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
+
 
 _SNAPSHOT = ModelSnapshot(chat="chat|url|m", t2i="t2i|url|m", i2i="i2i|url|m")
 
@@ -282,7 +290,9 @@ def test_style_change_ignores_panel_keys_filter(tmp_path):
     )
     state2 = ProjectState.load(tmp_path / "state.json")
     assert set(state2.panels_done) == {"c0000-p0000", "c0001-p0000"}
-    assert img2.calls == 3  # portrait + 2 panels after soft-invalidate
+    # A style change soft-invalidates panels, not portraits: a drawn portrait is
+    # an identity anchor keyed by who + image model, so only the two panels repaint.
+    assert img2.calls == 2
 
 
 @patch("core.comic.export.ExportEngine.export_pdf", _fake_export_pdf)

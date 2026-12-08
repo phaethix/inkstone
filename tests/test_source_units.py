@@ -4,10 +4,17 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from core.comic.segmentation import source_units
 from core.pipelines.creative_comic import _structure_fingerprint, creative_comic
 from core.schemas import ProjectState
 from tests.test_creative_comic import FakeChat, FakeImage, _fake_export_pdf
+
+
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
 
 
 def test_units_are_slices_that_concatenate_to_the_normalized_source():

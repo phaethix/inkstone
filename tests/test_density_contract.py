@@ -13,6 +13,11 @@ from core.screenwriter import plan_comic_pages, plan_storyboard
 from tests.test_creative_comic import FakeChat, FakeImage, _fake_export_pdf
 
 
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
+
+
 def test_tier_b_keeps_the_historical_structure_fingerprint():
     source = "第一章\n方鸿渐在甲板上。"
     historical = _structure_fingerprint(source)

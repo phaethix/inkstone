@@ -5,11 +5,17 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from PIL import Image
 
 from core.api import ChatProvider, ImageProvider
 from core.pipelines.creative_comic import creative_comic
 from core.schemas import ProjectState
+
+
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
 
 
 class FakeImageOutput:

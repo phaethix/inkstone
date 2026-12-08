@@ -12,6 +12,11 @@ from core.pipelines.creative_comic import creative_comic
 from core.schemas import ProjectState
 
 
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
+
+
 def _fake_export_pdf(self, page_dir, out="comic.pdf", layout="TwoPageRight", direction="R2L"):
     Path(out).write_bytes(b"%PDF-1.4 fake")
     return out

@@ -9,12 +9,18 @@ import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import requests
 from requests import Response
 
 from core.api import ChatProvider, ImageProvider
 from core.pipelines.creative_comic import creative_comic
 from core.screenwriter import is_content_policy_rejection
+
+
+@pytest.fixture(autouse=True)
+def _storyboard_contract(storyboard_mode):
+    """The doubles here implement the storyboard contract; opt in explicitly."""
 
 
 class FakeImageOutput:
