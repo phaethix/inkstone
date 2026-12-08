@@ -192,3 +192,30 @@ def test_panel_compose_renders_panels_and_composes_pages(tmp_path, monkeypatch):
     assert img2.calls == 0
     assert chat2.calls == 0
     assert proj2.state.panels_done == proj.state.panels_done
+
+
+@patch("core.comic.export.ExportEngine.export_pdf", _fake_export_pdf)
+def test_a_prompt_change_redraws_the_panel_despite_a_completed_chunk(tmp_path, monkeypatch):
+    """Issue #99: the chunk-complete shortcut used to reuse the old panel.
+
+    The resume check has to recompute the panel render key, not trust
+    ``panels_done``. A changed prompt must cost one image call and produce the
+    new prompt on disk.
+    """
+    monkeypatch.setenv("INKSTONE_RENDER_MODE", "panel_compose")
+    src = "第一章\n福贵在村口。傍晚，村口。我回来了。"
+    asyncio.run(creative_comic(src, output_dir=str(tmp_path), chat=FakeChat(), image=FakeImage()))
+
+    from core.pipelines import creative_comic as pipeline
+
+    real_prompt = pipeline.render_page_panel_prompt
+
+    def revised_prompt(*args, **kwargs):
+        return real_prompt(*args, **kwargs) + " revised staging for the same panel"
+
+    img = FakeImage()
+    with patch.object(pipeline, "render_page_panel_prompt", revised_prompt):
+        asyncio.run(creative_comic(src, output_dir=str(tmp_path), chat=FakeChat(), image=img))
+
+    assert img.calls == 1
+    assert any("revised staging" in prompt for prompt in img.panel_prompts)
