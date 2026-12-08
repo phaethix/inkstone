@@ -28,6 +28,9 @@ def _state() -> ProjectState:
     state.skipped_pages = ["c0000-p0000"]
     state.pages_done = ["c0000-p0000"]
     state.skipped = ["c0000-p0000-g0000"]
+    state.tombstones["c0000-p0000"] = Tombstone(
+        outcome="rejected", reason="content_policy", stage="render.page"
+    )
     state.tombstones["c0000-p0000-g0000"] = Tombstone(
         outcome="rejected", reason="content_policy", stage="render.page_panel"
     )
@@ -87,6 +90,7 @@ def test_recording_a_page_clears_its_skip(tmp_path: Path):
 
     assert state.skipped_pages == []
     assert "c0000-p0000" in state.pages_done
+    assert "c0000-p0000" not in state.tombstones
 
 
 def test_a_redrawn_page_is_back_in_the_export_list(tmp_path: Path):

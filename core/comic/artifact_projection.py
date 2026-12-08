@@ -145,6 +145,8 @@ def record_page_artifact(state: ProjectState, page_key: str, page: GeneratedPage
     # A page that was actually drawn is no longer content-skipped. Leaving the
     # key here hid the redrawn page from export and the reader (issue #98).
     state.skipped_pages = [key for key in state.skipped_pages if key != page_key]
+    # The rejection tombstone is equally stale once bytes exist.
+    state.tombstones.pop(page_key, None)
 
 
 def drop_page_artifact(state: ProjectState, page_key: str) -> None:

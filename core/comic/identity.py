@@ -686,6 +686,8 @@ def clear_tombstones(state: ProjectState, keys: list[str]) -> list[str]:
         parent_keys = {_parent_page_key(key) for key in key_set if _PAGE_PANEL_KEY_RE.match(key)}
         state.skipped_pages = [k for k in state.skipped_pages if k not in parent_keys]
         state.pages_done = [k for k in state.pages_done if k not in parent_keys]
+        for parent in parent_keys:
+            state.tombstones.pop(parent, None)
     return released
 
 
