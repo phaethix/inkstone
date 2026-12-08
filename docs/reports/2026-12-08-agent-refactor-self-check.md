@@ -41,8 +41,10 @@ draft/approve/expire lifecycle, audit rows, and a provenance digest.
 | `094ea3b` | A bare `inkstone` prints the command map instead of spending |
 | `3eac136` | Knowledge/eval rows marked released |
 | `1588a52` | ONBOARDING calls the director the primary control surface |
+| `7e8fefb` | A skipped panel page must record why it is terminal |
+| `cb03dad` | Retire the stale local-working-tree roadmap note |
 
-Final diff: **76 files, +4,240 / −634** against `ff4164f^`.
+Final diff: **76 files, +4,278 / −636** against `ff4164f^`.
 
 ## 3. Verification (run locally, in this workspace)
 
@@ -54,7 +56,7 @@ The sandbox blocks writes to `~/.cache/uv`; commands were run with
 | `uv sync --extra dev` | OK (resolved to the current lock; ruff 0.17.6) |
 | `uv run ruff check .` | `All checks passed!` |
 | `uv run ruff format --check .` | `398 files already formatted` |
-| `uv run pytest` | **1,737 tests collected; suite completes with exit 0** (only pre-existing skips; no failures) |
+| `uv run pytest` | **1,738 tests collected; suite completes with exit 0** (only pre-existing skips; no failures) |
 | `uv run inkstone eval --run tests/fixtures/agent_run --strict` | **14 pass, 0 warn, 0 fail, 0 absent**, exit 0 |
 | `uv run inkstone eval --run tests/fixtures/agent_gate_blocked --strict` | exit 1, `export_gate_clear` `fail` with the unresolved alias pair |
 | `./examples/agent_demo.sh inspect` | prints the fixture eval and the review manifest; no network |
