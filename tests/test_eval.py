@@ -528,3 +528,24 @@ def test_evaluate_agent_run_requires_agent_state_json(tmp_path):
     run = _write_project_run(tmp_path, runs=[_gate({"bible": 1})])
     with pytest.raises(EvalError):
         evaluate_agent_run(run)
+
+
+def test_export_gate_clear_recomputes_completeness_and_review():
+    """The metric must not trust a stale `export_blocked` flag."""
+    state = _agent_state(
+        export_path="comic_out/demo/comic.pdf",
+        panels=[_panel("p1", "page1"), _panel("p2", "page1", path=None)],
+        gates={"require_review": True, "min_review_coverage": 1.0, "export_blocked": False},
+    )
+    metrics = {metric.name: metric for metric in agent_metrics(state)}
+    assert metrics["export_gate_clear"].status == "fail"
+    assert "not drawn" in metrics["export_gate_clear"].detail
+
+    unreviewed = _agent_state(
+        export_path="comic_out/demo/comic.pdf",
+        panels=[_panel("p1", "page1", consistent=None)],
+        gates={"require_review": True, "min_review_coverage": 1.0, "export_blocked": False},
+    )
+    metric = {m.name: m for m in agent_metrics(unreviewed)}["export_gate_clear"]
+    assert metric.status == "fail"
+    assert "review coverage" in metric.detail

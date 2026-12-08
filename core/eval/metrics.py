@@ -365,6 +365,14 @@ def _pending_alias_count(state: dict) -> int:
     )
 
 
+def _reviewed_count(state: dict) -> int:
+    return sum(
+        1
+        for panel in _rendered_panels(_panel_records(state))
+        if panel.get("consistent") is not None
+    )
+
+
 def _export_gate_clear(state: dict) -> Metric:
     """A run that exported under an unresolved human gate is a release failure."""
     name, unit, target = "export_gate_clear", "bool", "True"
@@ -376,15 +384,32 @@ def _export_gate_clear(state: dict) -> Metric:
     blocked = gates.get("export_blocked")
     reason = str(gates.get("blocked_reason") or "").strip()
     pending = _pending_alias_count(state)
-    if blocked is True or reason or pending:
-        detail = reason or f"{pending} alias pair(s) still undecided"
+    planned = _planned_panels(state)
+    rendered = len(_rendered_panels(_panel_records(state)))
+    review_gate = gates.get("require_review") is True
+    minimum = gates.get("min_review_coverage")
+    minimum = (
+        minimum if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) else 1.0
+    )
+    coverage = 0.0 if rendered == 0 else min(1.0, _reviewed_count(state) / rendered)
+
+    problems: list[str] = []
+    if blocked is True or reason:
+        problems.append(reason or "the checkpoint says export was blocked")
+    if pending:
+        problems.append(f"{pending} alias pair(s) still undecided")
+    if planned and rendered < planned:
+        problems.append(f"{planned - rendered} planned panel(s) not drawn")
+    if review_gate and coverage < minimum:
+        problems.append(f"review coverage {coverage:.0%} below the {minimum:.0%} gate")
+    if problems:
         return Metric(
             name=name,
             value=False,
             unit=unit,
             status="fail",
             target=target,
-            detail=f"exported {export_path} while a gate was unresolved: {detail}",
+            detail=f"exported {export_path} while a gate was unresolved: " + "; ".join(problems),
         )
     return Metric(
         name=name,
