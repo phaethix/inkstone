@@ -659,6 +659,7 @@ def _resolve_alias(state: AgentState, decision: Decision) -> str:
                 state.out_dir,
                 "alias_resolve",
                 source="agent",
+                actor="director",
                 alias=decision.alias.strip(),
                 canonical=decision.canonical.strip(),
                 decision=decision.alias_decision.strip().lower(),

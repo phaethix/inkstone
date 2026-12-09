@@ -8,7 +8,7 @@ or `human_intervention_count` silently reads zero.
 |---|---|---|
 | `rebuild` | `inkstone rebuild` (`core/cli.py`) | A human released a tombstone so a stage is retried |
 | `redraw` | Web Retry / affected-page regen (`web/server.py`) | A human asked for a redraw |
-| `alias_resolve` | Agent `resolve_alias`, Web merge/dismiss | A human settled a cast-name pair |
+| `alias_resolve` | Agent `resolve_alias` (`actor: director`), Web merge/dismiss (`actor: human`) | A cast-name pair was settled; only the human actor counts as an intervention |
 | `review_confirm` | Web continuity confirm | A human confirmed a continuity review |
 | `answer` | `agent_trace.jsonl` answer line | A human replied to `ask_user` |
 | `ask_user` | Agent `ask_user` audit row | The director requested a human decision (request, not the decision) |
@@ -21,7 +21,8 @@ redraw, not a human intervention. A `gate` row is a refusal, not a human action:
 Metrics:
 
 - `human_intervention_count` — explicit human actions (`answer`, `rebuild`,
-  `redraw`, `alias_resolve`, `review_confirm`). Zero passes; any warns.
+  `redraw`, `alias_resolve`, `review_confirm`). A row whose `actor` is
+  `director` is excluded. Zero passes; any warns.
 - `intervention_density` — those events over planned/stored pages. No page
   denominator is `absent`.
 - `export_clearance` — exports over exports + gate refusals. Below half warns.

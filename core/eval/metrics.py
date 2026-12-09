@@ -624,8 +624,13 @@ def _human_events(trace_records: list[dict] | None, runs: list[dict] | None) -> 
             events.append("answer")
     for row in runs or []:
         kind = row.get("kind")
-        if kind in _HUMAN_RUN_KINDS:
-            events.append(str(kind))
+        if kind not in _HUMAN_RUN_KINDS:
+            continue
+        # The director may write alias_resolve when it executes a human's
+        # decision; only a non-director actor is a human intervention.
+        if str(row.get("actor") or "human") == "director":
+            continue
+        events.append(str(kind))
     return events
 
 

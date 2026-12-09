@@ -611,15 +611,49 @@ def test_human_interventions_count_rebuilds_and_human_redraws_not_gates():
     runs = [
         {"kind": "rebuild", "source": "cli", "keys": ["c0000-p0000"]},
         {"kind": "redraw", "source": "web", "keys": ["c0000-p0001"]},
+        {"kind": "alias_resolve", "source": "web", "actor": "human"},
         {"kind": "gate", "gate": "export", "reason": "alias"},
         {"kind": "gate", "gate": "export", "reason": "review"},
         {"kind": "export", "pages": 1},
     ]
     metrics = {m.name: m for m in agent_metrics(_agent_state(), trace_records=[], runs=runs)}
-    assert metrics["human_intervention_count"].value == 2
+    assert metrics["human_intervention_count"].value == 3
     assert metrics["human_intervention_count"].status == "warn"
     assert "rebuild" in metrics["human_intervention_count"].detail
     assert "redraw" in metrics["human_intervention_count"].detail
+    assert "alias_resolve" in metrics["human_intervention_count"].detail
     assert "gate refusal" not in metrics["human_intervention_count"].detail
     assert metrics["gate_refusal_rate"].status == "warn"
     assert metrics["export_clearance"].status == "warn"
+
+
+def test_director_alias_resolution_is_not_a_human_intervention(tmp_path):
+    from core.agent.state import AgentState, AliasCandidate
+    from core.agent.tools import Decision, _resolve_alias
+
+    state = AgentState(
+        out_dir=str(tmp_path),
+        alias_candidates=[AliasCandidate(alias="祥子", canonical="骆驼祥子", reason="contained")],
+    )
+    message = _resolve_alias(
+        state,
+        Decision(
+            action="resolve_alias",
+            alias="祥子",
+            canonical="骆驼祥子",
+            alias_decision="keep",
+        ),
+    )
+    assert message.startswith("kept ")
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "runs.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    alias_row = [row for row in rows if row["kind"] == "alias_resolve"][-1]
+    assert alias_row["actor"] == "director"
+
+    metrics = {
+        m.name: m for m in agent_metrics(state.model_dump(mode="json"), trace_records=[], runs=rows)
+    }
+    assert metrics["human_intervention_count"].value == 0
