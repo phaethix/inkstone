@@ -164,6 +164,11 @@ def run_agent_command(args) -> int:
     if path.is_file() and not args.fresh:
         state = AgentState.load(path)
         state.schema_version = SCHEMA_VERSION
+        if chapter is not None:
+            # An old chapter checkpoint may have been written with the parent
+            # out_dir. Correct the in-memory target to this chapter's directory
+            # without moving or deleting any evidence already in the parent.
+            state.out_dir = str(path.parent)
         _apply_cli_policy(state, args)
     else:
         source = args.book
@@ -191,7 +196,7 @@ def run_agent_command(args) -> int:
         state = fresh_state(
             selected_text,
             source_path=str(book),
-            out_dir=str(out_dir),
+            out_dir=str(path.parent) if chapter is not None else str(out_dir),
             chapter_index=chapter,
             chapter_heading=chapter_heading,
             image_budget=args.image_budget if args.image_budget is not None else 4,
@@ -226,7 +231,8 @@ def run_agent_command(args) -> int:
         return 0
     if state.status == "awaiting_user" and not args.answer:
         print(state.pending_question)
-        print(f'resume: inkstone agent --out {out_dir} --answer "..."')
+        chapter_hint = f" --chapter {chapter}" if chapter is not None else ""
+        print(f'resume: inkstone agent --out {out_dir}{chapter_hint} --answer "..."')
         _write_chapter_index(out_dir, chapter, path, state)
         return 0
     if state.status == "error" and not args.fresh:
