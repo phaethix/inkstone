@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Chapter CLI runs now write `agent_trace.jsonl`, `runs.jsonl`, `review/`,
+  `cas/`, `index/`, panels/pages and the export beside the chapter checkpoint,
+  not in the parent project directory. Resumed chapter checkpoints are pointed
+  at that directory too; the parent keeps only `chapters/index.json`.
+- The `awaiting_user` resume hint includes `--chapter N` for chapter runs.
+- Director-executed alias resolutions record `actor: director` and are excluded
+  from `human_intervention_count` / `intervention_density`; human Web alias
+  decisions remain counted.
+- Fixture README metric count updated to 19 (the fixture file itself remains
+  schema 3, as recorded).
+
 ### Added
 - **Agentic retrieval controller.** `core/knowledge/agentic.py` runs bounded
   retrieve → judge sufficiency → reformulate/retrieve-again with a hard

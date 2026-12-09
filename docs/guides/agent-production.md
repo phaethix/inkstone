@@ -295,8 +295,9 @@ budget. `inkstone_agent_plan` and `_draw` make one confirmed director chat/image
 call under the same budgets. `inkstone_agent_letter` and `_export` are local
 production operations: they require `confirm: true`, write files, reuse
 `core/agent/operator.py`, and export still refuses on an unresolved alias,
-undrawn-panel or review gate. The server never clears a gate, plans pages, or
-draws a panel itself; those remain director/CLI actions.
+undrawn-panel or review gate. The server never clears a gate; its plan/draw
+tools are one confirmed call each through the director tools, not a free-form
+planner or a second pipeline.
 
 A host can inspect first:
 

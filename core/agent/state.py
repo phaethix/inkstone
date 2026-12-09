@@ -31,6 +31,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.comic.atomic import atomic_write_text
 from core.schemas import CharacterAsset, ComicPagePlanSet, Setting
 
+# 4 -> 6 skips 5: the knowledge-round fields and the chapter fields were prepared
+# in the same unreleased working tree, so 5 was never a committed checkpoint
+# schema. The number is not renumbered; older files load additively.
 SCHEMA_VERSION = 6
 # The model view is a prompt, so it is bounded even when a long source adds
 # pages and cast faster than the budget would suggest.

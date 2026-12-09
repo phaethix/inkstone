@@ -19,5 +19,5 @@ Contents:
   wrote. `comic.pdf` is intentionally not committed (`.gitignore` excludes PDFs);
   the export bytes are in `cas/`.
 
-`inkstone eval --run tests/fixtures/agent_run --strict` reports 14 metrics, all
+`inkstone eval --run tests/fixtures/agent_run --strict` reports 19 metrics, all
 `pass`, no `absent`. See `docs/guides/agent-demo.md` for what to inspect.
