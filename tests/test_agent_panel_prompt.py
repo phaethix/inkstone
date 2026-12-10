@@ -106,6 +106,45 @@ def test_redraw_note_cannot_restore_the_card_scene_it_replaced() -> None:
     assert "Vienna train station" in prompt
 
 
+def test_inset_panel_is_one_scene_not_a_comic_page_layout() -> None:
+    prompt = panel_prompt(
+        _state(),
+        PagePanelSpec(
+            panel_id="p3s2",
+            shape_hint="inset",
+            action=(
+                "A smaller inset in the upper-right holds a close view of her face, "
+                "eyes lowered, jaw set, writing"
+            ),
+            setting_ref="a candlelit room",
+            characters=["R"],
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "one continuous single scene" in lowered
+    assert "not a comic page divided into panels" in lowered
+    assert "no panel borders" in lowered
+    assert "no gutters" in lowered
+    assert "upper-right" not in lowered
+    assert "inset" not in lowered
+    assert "a close view of her face" in lowered
+    assert "the only people in the image are: r" in lowered
+
+
+def test_redraw_note_cannot_hide_a_head_to_avoid_unstated_hair() -> None:
+    prompt = panel_prompt(
+        _state(),
+        _spec("R waits on the platform in a coat", "Vienna train station"),
+        note="hide her head under the sheet and in shadow",
+    )
+    lowered = prompt.lower()
+
+    assert "hide" not in lowered
+    assert "shadow" not in lowered
+    assert "Vienna train station" in prompt
+
+
 def test_bible_outfit_wins_over_the_l1_outfit_it_replaced() -> None:
     state = _state()
     prompt = panel_prompt(state, _spec("R waits on the platform", "Vienna train station"))

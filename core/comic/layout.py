@@ -356,10 +356,17 @@ class LayoutEngine:
             self._draw_caption(draw, (bx, by, bw, bh), panel.caption)
             sfx_top = by + bh + 8
         if panel.dialogue:
-            bw = int(cw * 0.8)
-            bh = min(self._bubble_height(panel.dialogue, bw), max(ch - 8, 1))
+            # The bubble width follows the text, not 80% of the cell: a short
+            # line must not leave a near-full-width empty bar across the art.
+            bw, bh = self._fit_dialogue_box(
+                panel.dialogue,
+                max(24, cw - 16),
+                max(24, ch - 16),
+            )
             bx = x0 + (cw - bw) // 2
-            by = max(y0, y1 - bh - 20)
+            by = y1 - bh - 12
+            bx = min(max(bx, x0 + 4), max(x0 + 4, x1 - 4 - bw))
+            by = min(max(by, y0 + 4), max(y0 + 4, y1 - 4 - bh))
             self._draw_bubble(draw, (bx, by, bw, bh), panel.dialogue)
         if panel.sfx:
             bw = int(cw * 0.45)
@@ -445,6 +452,16 @@ class LayoutEngine:
         font, _source = resolve_font(text, font_path=self.font_path)
         lines = self._wrap_text(text, font, width - 20)
         return max(50, len(lines) * _line_height(font) + 20)
+
+    def _fit_dialogue_box(self, text: str, max_width: int, max_height: int) -> tuple[int, int]:
+        """Shrink a dialogue bubble to the text, with the same pad as drawing."""
+        font, _source = resolve_font(text, font_path=self.font_path)
+        inner = max(8, max_width - 2 * BUBBLE_PAD)
+        lines = self._wrap_text(text, font, inner)
+        longest = max((font.getlength(line) for line in lines), default=0.0)
+        width = min(max_width, max(24, int(longest) + 2 * BUBBLE_PAD))
+        height = min(max_height, self._bubble_height(text, width))
+        return width, height
 
     def _draw_bubble(
         self,

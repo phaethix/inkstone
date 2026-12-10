@@ -123,10 +123,14 @@ def _cn_number_to_int(text: str) -> int | None:
 
 
 _AGE_RE = re.compile(r"(\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁")
+_AGE_EN_RE = re.compile(
+    r"\b(?:aged?\s+)?(\d{1,3})\s*(?:years?[-\s]?old|y/o|yo)\b|\bage\s+(\d{1,3})\b",
+    re.I,
+)
 
 
 def _age_from_text(blob: str) -> int | None:
-    """Extract a stated age from the text, CN or Arabic numerals."""
+    """Extract a stated age from the text, CN or English/Arabic numerals."""
     for match in _AGE_RE.finditer(blob):
         raw = match.group(1)
         if raw.isdigit():
@@ -134,7 +138,223 @@ def _age_from_text(blob: str) -> int | None:
         value = _cn_number_to_int(raw)
         if value is not None:
             return value
+    for match in _AGE_EN_RE.finditer(blob):
+        raw = match.group(1) or match.group(2)
+        if raw:
+            return int(raw)
     return None
+
+
+# Age phrases that must not survive next to a source-stated present age.
+_AGE_PHRASE_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
+        r"(?:years?[-\s]?old|y/o|yo)\b"
+    ),
+    re.compile(
+        r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)?[-\s]?\s*"
+        r"(?:\d0s|teens|twenties|thirties|forties|fifties|sixties|seventies|"
+        r"eighties|nineties)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:early|mid|late)[-\s]?"
+        r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
+    ),
+    re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
+    re.compile(r"(?i)\b(?:young|youthful|teenage|adolescent|middle-aged|elderly)\b"),
+    re.compile(r"\d{1,3}\s*岁"),
+    re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
+)
+
+
+def strip_age_phrases(text: str) -> str:
+    """Remove age/age-look phrases so one source age can replace them."""
+    cleaned = text or ""
+    for pattern in _AGE_PHRASE_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,;])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*,\s*(?=,|$)", "", cleaned)
+    return cleaned.strip(" ,;")
+
+
+def apply_stated_age_to_face_lock(face_lock: str, age: int) -> str:
+    """Prepend a source-stated present age and drop a contradictory young look."""
+    cleaned = strip_age_phrases(face_lock)
+    age_phrase = f"about {age} years old"
+    return f"{age_phrase}, {cleaned}" if cleaned else age_phrase
+
+
+_PRESENT_AGE_CUES = (
+    "今天",
+    "今日",
+    "这天",
+    "现在",
+    "此刻",
+    "目前",
+    "如今",
+    "this morning",
+    "today",
+    "tonight",
+    "right now",
+    "currently",
+    "now",
+)
+_PAST_AGE_CUES = (
+    "当时",
+    "那时",
+    "从前",
+    "当年",
+    "曾经",
+    "回忆",
+    "记得",
+    "小时候",
+    "年轻时",
+    "多年前",
+    "从那天起",
+    "从这天起",
+    "at that time",
+    "back then",
+    "years ago",
+    "when he was",
+    "when she was",
+    "in memory",
+    "remember",
+    "remembers",
+    "remembered",
+)
+_AGE_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?;；\n.])")
+
+
+def _has_age_cue(text: str, cue: str) -> bool:
+    if any(ord(char) > 127 for char in cue):
+        return cue in text
+    return bool(re.search(rf"\b{re.escape(cue)}\b", text, re.I))
+
+
+def _age_sentence_windows(text: str):
+    parts = [part for part in _AGE_SENTENCE_SPLIT_RE.split(text or "") if part.strip()]
+    for index, part in enumerate(parts):
+        age = _age_from_text(part)
+        if age is None:
+            continue
+        # Two preceding sentences of context: prose often introduces the
+        # character, then the birthday, then the number. Do not include the
+        # following sentences: a servant mentioned after the number must not
+        # inherit the master's age. Past-scene cues still make a remembered age
+        # lose to a present one.
+        yield age, " ".join(parts[max(0, index - 2) : index + 1])
+
+
+_GENERIC_AGE_ROLE_TERMS = frozenset(
+    {
+        "孩子",
+        "小孩",
+        "儿童",
+        "child",
+        "kid",
+        "儿子",
+        "女儿",
+        "son",
+        "daughter",
+        "母亲",
+        "妈妈",
+        "mother",
+        "父亲",
+        "爸爸",
+        "father",
+        "parent",
+        "仆人",
+        "servant",
+        "butler",
+        "男人",
+        "女人",
+        "man",
+        "woman",
+        "boy",
+        "girl",
+        "person",
+        "老人",
+        "elder",
+    }
+)
+
+
+_LITERARY_IDENTITY_MARKERS = ("小说家", "作家", "novelist", "author")
+
+
+def _is_literary_identity(name: str, role: str) -> bool:
+    return _blob_has_marker(f"{name or ''} {role or ''}", _LITERARY_IDENTITY_MARKERS)
+
+
+def _age_identity_terms(name: str, role: str) -> set[str]:
+    terms = {name.strip(), role.strip()}
+    for token in re.split(r"[,，;；/、|（）()\s]+", role or ""):
+        token = token.strip()
+        if len(token) >= 2:
+            terms.add(token)
+    # Generic family/role words are too common to anchor an age: a servant
+    # mentioned after the master's birthday must not inherit 41, and a child
+    # must not inherit the narrator's remembered 13.
+    terms = {term for term in terms if term.casefold() not in _GENERIC_AGE_ROLE_TERMS}
+    # A novelist may be called 作家 in the cast and 小说家 in the prose; search
+    # the literary-role synonyms only. Do not expand a generic 主角/protagonist
+    # into 小说家: another protagonist would inherit the novelist's age.
+    if _is_literary_identity(name, role):
+        terms.update(_LITERARY_IDENTITY_MARKERS)
+    return {term for term in terms if term and len(term) >= 2}
+
+
+def present_age_from_text(text: str) -> int | None:
+    """The best present-scene age in the text, without a character match.
+
+    Used only as a single-protagonist fallback when the prose states the age
+    with a pronoun ("今天是他的生日。'四十一岁了'") and never repeats the name.
+    """
+    candidates: list[tuple[bool, int, int]] = []
+    for age, window in _age_sentence_windows(text):
+        present = any(_has_age_cue(window, cue) for cue in _PRESENT_AGE_CUES)
+        past = any(_has_age_cue(window, cue) for cue in _PAST_AGE_CUES)
+        if past:
+            continue
+        # A bare "四十一岁了" with no tense cue is still the current statement
+        # when it is the only age in the excerpt; a past cue excludes it.
+        candidates.append((present, 2 if present else 1, age))
+    if not candidates:
+        return None
+    return max(candidates, key=lambda candidate: candidate[1])[2]
+
+
+def stated_present_age(text: str, *, name: str = "", role: str = "") -> int | None:
+    """A numeric age stated for this character in a present-scene sentence.
+
+    The window includes two preceding sentences because prose often introduces
+    the character, then the birthday, then the number
+    ("今天是他的生日。'四十一岁了'"). A present age outranks a remembered one;
+    a role/name match is required, so an age stated for another character is
+    not borrowed. A single literary protagonist may fall back to a pronoun-only
+    birthday sentence when the cast name never appears in the prose.
+    """
+    terms = _age_identity_terms(name, role)
+    if not terms:
+        return None
+    candidates: list[tuple[bool, int, int]] = []
+    for age, window in _age_sentence_windows(text):
+        if not any(term in window for term in terms):
+            continue
+        present = any(_has_age_cue(window, cue) for cue in _PRESENT_AGE_CUES)
+        past = any(_has_age_cue(window, cue) for cue in _PAST_AGE_CUES)
+        if past and not present:
+            # A remembered/flashback age must not become the present lock.
+            continue
+        score = 4 + (2 if present else 0) - (5 if past else 0)
+        candidates.append((present and not past, score, age))
+    if not candidates:
+        if _is_literary_identity(name, role):
+            return present_age_from_text(text)
+        return None
+    present = [candidate for candidate in candidates if candidate[0]]
+    return max(present or candidates, key=lambda candidate: candidate[1])[2]
 
 
 def _stage_for_age(age: int) -> str:
@@ -350,16 +570,35 @@ _MALE_MARKERS = (
 
 _LETTER_WRITER_MARKERS = (
     "写信",
+    "写信人",
     "letter writer",
-    "narrator",
-    "叙述者",
+    "letter-writer",
     "陌生女人",
     "unknown woman",
 )
-_LETTER_READER_MARKERS = ("收信", "letter reader", "reading the letter", "收信人")
+_LETTER_READER_MARKERS = (
+    "收信",
+    "收信人",
+    "读信",
+    "看信",
+    "letter reader",
+    "letter-reader",
+    "reading the letter",
+    "reads the letter",
+    "read the letter",
+)
 _SERVANT_FUNCTION_MARKERS = ("仆", "butler", "servant", "男仆")
 _PARENT_FUNCTION_MARKERS = ("母", "妈", "mother", "widow", "父", "father", "parent")
-_CHILD_FUNCTION_MARKERS = ("孩子", "child", "son", "daughter", "儿子", "女儿")
+_CHILD_FUNCTION_MARKERS = (
+    "孩子",
+    "男孩",
+    "女孩",
+    "child",
+    "son",
+    "daughter",
+    "儿子",
+    "女儿",
+)
 _LOVE_INTEREST_MARKERS = ("情人", "lover", "love interest", "被爱")
 _PROTAGONIST_MARKERS = ("protagonist", "主角", "novelist", "小说家", "作家")
 
@@ -609,10 +848,14 @@ def infer_narrative_function(
     if text in allowed:
         return text
     blob = f"{name or ''} {role or ''}"
-    if _blob_has_marker(blob, _LETTER_WRITER_MARKERS):
-        return "letter_writer"
+    # Reader before writer: a role that says "收信人, 叙述者" is the recipient,
+    # not the author. "narrator"/"叙述者" is deliberately not a writer marker:
+    # it is true of most characters in a first-person letter and must not
+    # override a clearer child / parent / servant / protagonist role.
     if _blob_has_marker(blob, _LETTER_READER_MARKERS):
         return "letter_reader"
+    if _blob_has_marker(blob, _LETTER_WRITER_MARKERS):
+        return "letter_writer"
     if _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS):
         return "servant"
     if _blob_has_marker(blob, _PARENT_FUNCTION_MARKERS):

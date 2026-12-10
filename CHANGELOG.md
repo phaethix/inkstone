@@ -23,9 +23,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   setting own scene/pose/clothing, and only suppresses letters when the panel
   does not depict writing. A redraw note cannot restore the card's scene.
 - **Review judges the panel spec and stated facts.** The review prompt includes
-  the panel action/setting and explicitly does not treat an unstated hair color
-  as a contradiction. A redrawn panel is unreviewed again, and repeated redraws
+  the panel action/setting, the locked gender and the stated present-day age,
+  and explicitly does not treat an unstated hair color as a contradiction. A
+  visible gender/age contradiction forces a redraw even when the note names the
+  character correctly. A redrawn panel is unreviewed again, and repeated redraws
   are refused while other planned panels are undrawn or await review.
+- **The bible locks the source's present-day age.** A numeric age stated for
+  the character in the present scene replaces a younger extracted card or
+  remembered age (e.g. 41 over a 25-year-old flashback); generic family/servant
+  roles cannot inherit the protagonist's age.
+- **Narrative functions follow roles, not the letter genre.** The letter author
+  is `letter_writer`, the recipient/novelist is `letter_reader` when stated,
+  and `narrator`/`叙述者` no longer turns every character into the writer.
+- **Unstated-hair review text cannot keep a redraw alive.** Hair-only issues and
+  explicit non-defect sentences are dropped; remaining hair text cannot make
+  the image model hide a character's head. Real contradictions still keep the
+  redraw.
+- **One planned panel is one scene.** Inset-shaped panels get a continuous
+  single-scene instruction (no borders, gutters or sub-panels), inset/layout
+  wording is removed from the action, and a cast boundary line prevents extra
+  people.
+- **Lettering stays in its panel and shrinks to its text.** Deferred boxes are
+  clamped to the owning panel band, and the composed dialogue bubble width
+  follows the text instead of a fixed 80% bar. `LETTERING_VERSION` is bumped so
+  resumed runs re-letter the old geometry.
 - Chapter CLI runs now write `agent_trace.jsonl`, `runs.jsonl`, `review/`,
   `cas/`, `index/`, panels/pages and the export beside the chapter checkpoint,
   not in the parent project directory. Resumed chapter checkpoints are pointed

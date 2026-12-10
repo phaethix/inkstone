@@ -225,7 +225,7 @@ def test_resolve_strips_pinyin_before_overlay():
     jobs = resolve_lettering_jobs(plan, source_text="祥子在北平。")
     assert len(jobs) == 1
     assert jobs[0][2] == "海甸的小店，三日昏迷"
-    assert LETTERING_VERSION == "deferred_v5"
+    assert LETTERING_VERSION == "deferred_v6"
 
 
 def test_short_dialogue_stays_on_one_line_after_box_fit():
@@ -340,24 +340,49 @@ def test_caption_uses_the_same_soft_fill_not_a_harsh_white_bar():
     assert canvas.getpixel((20, 20)) != (0, 0, 0), "caption still has a harsh black outline"
 
 
-def test_middle_caption_is_pushed_to_a_page_edge_band():
-    """A caption anchored in the middle of the page must not cover the figures.
+def test_middle_caption_is_pushed_to_its_own_panel_edge():
+    """A caption must stay inside its panel, near that panel's quiet edge.
 
     cv2 finds zero anime faces, and band-midpoint nudging misjudges the real
-    multi-panel layout: with a 4-panel band (band_h=0.25) a caption at y=0.4
-    stayed at center 0.45 right across the characters. Captions belong in a
-    quiet top/bottom margin band regardless of the panel band used to place it.
+    multi-panel layout. The caption belongs to the second band here, so it is
+    pushed to that band's bottom edge instead of crossing the page middle.
     """
     from core.comic.page_lettering import _safe_anchor
 
-    # Real finished-page plan: 4 horizontal panel bands, this caption's anchor
-    # lands in the second band. The band-mid heuristic does not push it out.
-    x, y, w, h = _safe_anchor(0.3, 0.40, 0.45, 0.10, band_y0=0.25, band_h=0.25, kind="caption")
+    band_y0, band_h = 0.25, 0.25
+    x, y, w, h = _safe_anchor(0.3, 0.40, 0.45, 0.10, band_y0=band_y0, band_h=band_h, kind="caption")
     center = y + h / 2
-    # Must land in a top or bottom edge band, never the middle third.
-    assert center < 0.2 or center > 0.8, (
-        "caption is still stranded in the middle where the figures are"
+    # Never leave the owning panel band.
+    assert y >= band_y0 - 1e-9
+    assert y + h <= band_y0 + band_h + 1e-9
+    # And it is at an edge of that band, not across its middle.
+    assert center < band_y0 + band_h * 0.3 or center > band_y0 + band_h * 0.7, (
+        "caption is still stranded in the middle of its panel"
     )
+
+
+def test_safe_anchor_clamps_a_boundary_box_into_its_panel_band():
+    from core.comic.page_lettering import _safe_anchor
+
+    band_y0, band_h = 0.5, 0.5
+    for anchor_y in (0.40, 0.95):
+        _x, y, _w, h = _safe_anchor(
+            0.4, anchor_y, 0.40, 0.12, band_y0=band_y0, band_h=band_h, kind="dialogue"
+        )
+        assert y >= band_y0 - 1e-9
+        assert y + h <= band_y0 + band_h + 1e-9
+
+
+def test_dialogue_bubble_width_follows_the_text():
+    from core.comic.fonts import resolve_font
+    from core.comic.layout import BUBBLE_PAD
+
+    engine = LayoutEngine()
+    text = "你，从来也没有认识过我的你啊！"
+    bw, _bh = engine._fit_dialogue_box(text, max_width=700, max_height=400)
+    font, _ = resolve_font(text)
+    assert bw <= font.getlength(text) + 2 * BUBBLE_PAD + 2
+    assert bw < 700 * 0.5, "short dialogue is still a near-full-width empty bar"
 
 
 def _vision_plan():

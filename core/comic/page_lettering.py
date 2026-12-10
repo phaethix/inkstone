@@ -10,7 +10,7 @@ from core.comic.lettering_lang import sanitize_lettering_text, source_lettering_
 from core.schemas import ComicPagePlan
 
 # Bump when overlay geometry/chrome behavior changes so resume can re-letter blanks.
-LETTERING_VERSION = "deferred_v5"
+LETTERING_VERSION = "deferred_v6"
 
 _MARGIN_FRAC = 0.04
 _MAX_W_FRAC = 0.36
@@ -170,7 +170,10 @@ def _safe_anchor(
     band_h: float,
     kind: str,
 ) -> tuple[float, float, float, float]:
-    """Clamp LLM boxes and nudge vertically away from band center (faces)."""
+    """Clamp LLM boxes inside their own panel band and away from faces."""
+    # Never let a box be taller or wider than the owning panel band. With N
+    # horizontal bands, the panel owns [band_y0, band_y0 + band_h].
+    h = min(h, max(0.04, band_h - 0.02))
     x, y, w, h = _clamp_box(x, y, min(w, _MAX_W_FRAC + 0.05), min(h, _MAX_H_FRAC + 0.05))
     cy = y + h / 2
     band_mid = band_y0 + band_h * 0.5
@@ -179,18 +182,17 @@ def _safe_anchor(
         if kind == "caption" or cy <= band_mid:
             y = band_y0 + band_h * 0.06
         else:
-            y = band_y0 + band_h * 0.72
-        y = min(max(y, _MARGIN_FRAC), 1.0 - _MARGIN_FRAC - h)
-    # Narration captions must never sit across the middle of the finished page:
-    # that is where the figures are. Anime faces defeat cv2, and a per-panel
-    # band midpoint is meaningless on a full-bleed page, so apply a page-level
-    # edge-band rule that holds regardless of which band placed the caption.
+            y = band_y0 + band_h * 0.78
+    # A caption belongs at the quiet edge of its own panel, not across the
+    # page middle and not on the gutter of the next panel.
     if kind == "caption":
         cy = y + h / 2
-        if 0.2 <= cy <= 0.8:
-            y = _MARGIN_FRAC if cy <= 0.5 else 1.0 - _MARGIN_FRAC - h
-            y = min(max(y, _MARGIN_FRAC), 1.0 - _MARGIN_FRAC - h)
-    return _clamp_box(x, y, w, h)
+        if band_y0 + band_h * 0.15 <= cy <= band_y0 + band_h * 0.85:
+            y = band_y0 + band_h * 0.04 if cy <= band_mid else band_y0 + band_h - h - band_h * 0.04
+    # Final containment: the box must not leave the panel it belongs to.
+    x, y, w, h = _clamp_box(x, y, w, h)
+    y = min(max(y, band_y0), band_y0 + band_h - h)
+    return (x, y, w, h)
 
 
 def _heuristic_box(
@@ -250,6 +252,29 @@ def _overlap_area(box: tuple[int, int, int, int], other: tuple[int, int, int, in
     ix = max(0, min(x + bw, ox + ow) - max(x, ox))
     iy = max(0, min(y + bh, oy + oh) - max(y, oy))
     return ix * iy
+
+
+def _clamp_pixel_to_band(
+    box: tuple[int, int, int, int],
+    band_y0: float,
+    band_h: float,
+    page_size: tuple[int, int],
+) -> tuple[int, int, int, int]:
+    """Keep a placed box inside its owning panel's vertical band."""
+    x, y, bw, bh = box
+    page_w, page_h = page_size
+    top = int(round(band_y0 * page_h))
+    bottom = int(round((band_y0 + band_h) * page_h))
+    inset = max(2, int(page_h * 0.004))
+    lower = top + inset
+    upper = max(lower, bottom - inset)
+    max_h = max(1, upper - lower)
+    max_w = max(1, page_w - 2 * inset)
+    bw = min(bw, max_w)
+    bh = min(bh, max_h)
+    x = min(max(x, inset), max(inset, page_w - inset - bw))
+    y = min(max(y, lower), max(lower, upper - bh))
+    return (x, y, bw, bh)
 
 
 def _clamp_pixel_box(
@@ -326,8 +351,14 @@ def letter_finished_page(
     faces = detect_page_faces(img)
     jobs = resolve_lettering_jobs(plan, source_text=source_text)
     use_vision = placement_boxes is not None and len(placement_boxes) == len(jobs)
+    band_count = max(1, len(plan.panels))
+    bands = {
+        panel.panel_id: (index / band_count, 1.0 / band_count)
+        for index, panel in enumerate(plan.panels)
+    }
     occupied: list[tuple[int, int, int, int]] = []
-    for i, (_pid, kind, text, anchor_frac) in enumerate(jobs):
+    for i, (pid, kind, text, anchor_frac) in enumerate(jobs):
+        band_y0, band_h = bands.get(pid, (0.0, 1.0))
         if use_vision:
             # Vision model chose the *position*; keep it (do not let the
             # band/caption edge heuristics push it away), but recompute the box
@@ -338,10 +369,15 @@ def letter_finished_page(
             region = pick_lettering_region(blank, anchor_frac)
             ax, ay, aw, ah = region
             anchor = (ax, ay, aw, ah)
+        anchor = _clamp_pixel_to_band(anchor, band_y0, band_h, (w, h))
         box = fit_lettering_box(engine, kind, text, anchor, (w, h))
+        box = _clamp_pixel_to_band(box, band_y0, band_h, (w, h))
         box = _shift_off_faces(box, faces, (w, h))
+        box = _clamp_pixel_to_band(box, band_y0, band_h, (w, h))
         box = _avoid_overlap(box, occupied, (w, h))
+        box = _clamp_pixel_to_band(box, band_y0, band_h, (w, h))
         box = _shift_off_faces(box, faces, (w, h))
+        box = _clamp_pixel_to_band(box, band_y0, band_h, (w, h))
         occupied.append(box)
         # Derive the bubble tone from the local artwork so it blends into the
         # scene instead of reading as a fixed white sticker.

@@ -163,10 +163,21 @@ recomputed from the checkpoint on every turn, so a stale flag cannot outvote the
 truth.
 
 Review is judged against the panel action and setting plus only the appearance
-facts the cast text states. An unstated hair color is not a contradiction. A
-redraw leaves the new image unreviewed until `review_panel` runs on it; a
-further redraw of the same panel is refused while other planned panels are still
-undrawn or unreviewed, so the image budget cannot disappear into one panel.
+facts the cast text states. The review input carries the locked gender and the
+stated present-day age; a clearly wrong gender or present age forces a redraw
+even when the note names the character correctly. An unstated hair color is not
+a contradiction, and hair-only or explicitly consistent review sentences cannot
+keep a redraw alive. A redraw leaves the new image unreviewed until
+`review_panel` runs on it; a further redraw of the same panel is refused while
+other planned panels are still undrawn or unreviewed, so the image budget cannot
+disappear into one panel.
+
+`build_bible` also uses a numeric age stated for the character in the present
+scene as the panel lock (for example 41 in the present birthday frame), rather
+than an extracted "early 20s" card or a younger remembered age. Narrative
+functions follow the role: the letter author is `letter_writer`, the recipient
+is `letter_reader` when stated, and `narrator`/`叙述者` does not turn every
+character into the writer.
 
 ## Artifacts: one storage path with `generate`
 
@@ -208,6 +219,12 @@ Generated images request `response_format: b64_json`; when the response carries
 inline bytes the provider saves them directly and never fetches the returned
 URL. A URL-only response still goes through the SSRF-checked downloader, which
 keeps refusing non-public addresses (including fake-IP DNS answers).
+
+An `inset` panel is still one planned image: its prompt removes inset/layout
+wording and asks for one continuous scene with no panel borders, gutters or
+sub-panels. The page compositor, not the image model, owns page layout. Dialogue
+bubbles are sized to their text (not a fixed fraction of the panel) and clamped
+inside the owning panel's band, so an overlay cannot sit on a gutter.
 
 ### Bounded recent-turn history
 

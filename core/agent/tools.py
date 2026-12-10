@@ -56,11 +56,16 @@ from core.comic.lettering_lang import retain_source_lettering
 from core.comic.page_compose import compose_page_panels
 from core.comic.runs import append_run, image_failure, image_intent, image_result
 from core.comic.visual_bible import (
+    _age_from_text,
+    apply_stated_age_to_face_lock,
     deterministic_outfit_lock,
     format_identity_line,
     infer_gender,
     infer_narrative_function,
     normalize_face_lock,
+    present_age_from_text,
+    stated_present_age,
+    strip_age_phrases,
 )
 from core.config import panel_size
 from core.schemas import (
@@ -134,6 +139,11 @@ class PanelReview(BaseModel):
     redraw: bool = False
     issues: list[str] = Field(default_factory=list)
     note: str = ""
+    # Structured self-checks for the two locks a recognizable name cannot
+    # excuse: a female-locked character drawn as male (or the reverse), and a
+    # clearly different present-day age. ``None`` means the model did not say.
+    gender_consistent: bool | None = None
+    age_consistent: bool | None = None
 
 
 DECIDE_TOOL = to_tool_schema(
@@ -153,15 +163,25 @@ REVIEW_SYSTEM_PROMPT = """\
 You review one comic panel image against its panel spec and the cast facts the
 source actually states. Call review_panel.
 
-Request a redraw only when:
+Request a redraw when:
 - a named character in the panel spec is missing;
 - a named character is the wrong species;
 - the image clearly contradicts an appearance fact stated in the cast text;
-- the image clearly contradicts the panel action or setting.
+- the image clearly contradicts the panel action or setting;
+- the stated locked gender is male but the visible person is clearly female,
+  or the stated locked gender is female but the visible person is clearly male.
+  A review note that names the character correctly does not excuse this;
+- the stated present-day age is clearly different from the visible age. A
+  younger remembered/flashback age does not override the present frame's age.
+
+Set ``gender_consistent`` to false for a locked-gender contradiction and
+``age_consistent`` to false for a locked present-age contradiction; otherwise
+true or null.
 
 Do not request a redraw for:
 - appearance the cast text does not state. If the cast text does not state a
-  hair color, blond hair or dark hair is not a contradiction;
+  hair color, blond hair or dark hair is not a contradiction; nor are an
+  unstated hair texture, an unstated gender, or an unstated age;
 - scene details the panel action does not require;
 - style, lighting or composition preferences.
 
@@ -399,9 +419,36 @@ _HAIR_COLOR_WORDS = (
 )
 _HAIR_COLOR_RE = re.compile(
     r"\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b"
-    r"[^.;,]{0,40}\bhair\b"
-    r"|\bhair\b[^.;,]{0,40}\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b",
+    r"[^.;,]{0,40}\bhair(?:ed)?\b"
+    r"|\bhair(?:ed)?\b[^.;,]{0,40}\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b",
     re.I,
+)
+_HAIR_MENTION_RE = re.compile(r"(?i)\bhair(?:ed)?\b|\bhairstyle\b|\bhairline\b|头发|发型|发色")
+_HAIR_DEFECT_RE = re.compile(
+    r"(?i)(invent|unspecified|not stated|does not state|unstated|different|wrong|"
+    r"mismatch|contradict|incorrect|should|could be|blond|dark|color|colour|"
+    r"texture|shade|length)|不实|未说明|不符|颜色|发质"
+)
+_REAL_DEFECT_RE = re.compile(
+    r"(?i)\b(?:missing|absent|not (?:present|shown|visible)|"
+    r"wrong\s+(?:species|gender|sex|age|person|character|scene|setting|action|"
+    r"outfit|clothing)|"
+    r"contradicts?\s+the\s+(?:panel|action|setting)|"
+    r"extra\s+(?:person|character|figure)|duplicate|deformed|cropped|obscured|"
+    r"illegible|not in the panel|does not match the panel)\b"
+    r"|缺少|没有画出|多余|重复|畸形|裁切|遮挡|看不清"
+)
+_NON_DEFECT_RE = re.compile(
+    r"(?i)\b(?:consistent|matches|match|correct|accurate|fine|acceptable|"
+    r"minor detail|not a defect|no issue|okay|good|as expected|faithful)\b"
+    r"|一致|正确|匹配|没问题|细节"
+)
+_HIDE_HEAD_NOTE_RE = re.compile(
+    r"(?i)\b(?:hide|conceal|cover|obscure|shadow|shade)\b[^.;,]{0,50}"
+    r"\b(?:head|face|hair)\b"
+    r"|\b(?:head|face|hair)\b[^.;,]{0,50}\b(?:hidden|in shadow|covered|obscured)\b"
+    r"|\b(?:in|into)\s+(?:deep\s+)?shadow\b|\bshadowed\b"
+    r"|遮住.{0,12}(?:头|脸|头发)|(?:头|脸|头发).{0,12}(?:阴影|遮住|藏起)|阴影"
 )
 _DIEGETIC_WRITING_RE = re.compile(
     r"\b(?:letter|letters|handwrit(?:ing|ten)|hand-written|written|writing|"
@@ -507,15 +554,57 @@ def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> st
         character = known.get(name)
         if character is not None:
             card_terms |= _scene_place_terms(character.l1_prompt)
-    if not card_terms:
-        return text
+    hide_head = not _stated_hair_color(state, spec)
     kept: list[str] = []
     for clause in _split_clauses(text):
         terms = _scene_place_terms(clause)
         if terms and (terms & card_terms) and not (terms & panel_terms):
             continue
+        # A note that says "hide the head/hair in shadow" is chasing an
+        # unstated hair detail, not a real defect; do not send it to the model.
+        if hide_head and _HIDE_HEAD_NOTE_RE.search(clause):
+            continue
         kept.append(clause)
     return ", ".join(kept)
+
+
+_INSET_LAYOUT_RE = re.compile(
+    r"(?i)\b(?:inset|sub-?panel|split panel|comic[- ]page|panel borders?|"
+    r"gutters?|collage)\b|嵌格|分格|画格|漫画页"
+)
+
+
+def _is_inset_panel(spec: PagePanelSpec) -> bool:
+    return (spec.shape_hint or "").strip().casefold() == "inset" or bool(
+        _INSET_LAYOUT_RE.search(spec.action or "")
+    )
+
+
+def _scene_action(spec: PagePanelSpec) -> str:
+    """For an inset, keep its content and drop layout instructions."""
+    text = (spec.action or "").strip()
+    if not _is_inset_panel(spec):
+        return text
+    text = re.sub(
+        r"(?is)^\s*(?:an?\s+)?(?:small(?:er)?\s+)?inset(?:\s+of)?"
+        r"(?:\s+(?:in|at)\s+the\s+(?:upper|lower)[-\s](?:right|left))?"
+        r"\s*(?:shows?|holds?|contains?|has)?\s*[:\-]?\s*",
+        "",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(?:comic[- ]page|panel borders?|gutters?|sub-?panels?|"
+        r"split panels?|collage)\b",
+        " ",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(?:in|at)\s+the\s+(?:upper|lower)[-\s](?:right|left)\b",
+        " ",
+        text,
+    )
+    text = re.sub(r"\s+", " ", text).strip(" ,;.-")
+    return text or (spec.action or "").strip()
 
 
 def _depicts_writing(spec: PagePanelSpec, note: str) -> bool:
@@ -532,27 +621,42 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     """
     parts: list[str] = []
     style = state.style_guide.strip() or (
-        "clean black ink line art, soft cel shading, flat colors, cinematic comic panel"
+        "clean black ink line art, soft cel shading, flat colors, single cinematic scene"
     )
     parts.append(style)
     panel_text = f"{spec.setting_ref} {spec.action}"
+    names: list[str] = []
     seen_names: set[str] = set()
     for name in spec.characters:
         key = (name or "").casefold()
         if key in seen_names:
             continue
         seen_names.add(key)
+        names.append(name)
         identity = _character_identity(state, name, panel_text)
         if identity:
             parts.append(identity)
+    if names:
+        parts.append(f"the only people in the image are: {', '.join(names)}")
+    else:
+        parts.append("no people in the image; scenery only")
     if spec.setting_ref.strip():
         parts.append(spec.setting_ref.strip())
-    if spec.action.strip():
-        parts.append(spec.action.strip())
+    action = _scene_action(spec)
+    if action:
+        parts.append(action)
     clean_note = _filter_redraw_note(state, spec, note)
     if clean_note:
         parts.append(clean_note)
-    suffix = "single comic panel, no speech balloons, no captions"
+    inset = _is_inset_panel(spec)
+    if inset:
+        suffix = (
+            "one continuous single scene, not a comic page divided into panels, "
+            "no panel borders, no gutters, no sub-panels"
+        )
+    else:
+        suffix = "single comic panel"
+    suffix += ", no speech balloons, no captions"
     if not _depicts_writing(spec, clean_note):
         suffix += ", no letters"
     parts.append(suffix)
@@ -584,9 +688,71 @@ def _stated_hair_color(state: AgentState, spec: PagePanelSpec | None) -> bool:
     return bool(_HAIR_COLOR_RE.search(" ".join(texts)))
 
 
-def _mentions_hair_color(text: str) -> bool:
-    lowered = (text or "").casefold()
-    return bool(_HAIR_COLOR_RE.search(text)) or "hair color" in lowered or "hair colour" in lowered
+def _locked_genders(state: AgentState, spec: PagePanelSpec | None) -> set[str]:
+    if spec is None:
+        return set()
+    genders = set()
+    for name in spec.characters:
+        row = bible_row(state, name)
+        if row is not None and row.gender in {"male", "female"}:
+            genders.add(row.gender)
+    return genders
+
+
+def _locked_present_age(state: AgentState, spec: PagePanelSpec | None) -> int | None:
+    if spec is None:
+        return None
+    known = {character.name: character for character in state.characters}
+    for name in spec.characters:
+        age = _locked_age(state, name, bible_row(state, name), known.get(name))
+        if age is not None:
+            return age
+    return None
+
+
+def _enforce_locked_verdicts(
+    review: PanelReview,
+    state: AgentState,
+    spec: PagePanelSpec | None,
+) -> PanelReview:
+    """A visible gender/age contradiction is a redraw even if the name is right."""
+    forced: list[str] = []
+    if review.gender_consistent is False and _locked_genders(state, spec):
+        forced.append("the visible gender contradicts the locked gender")
+    if review.age_consistent is False and _locked_present_age(state, spec) is not None:
+        forced.append("the visible age contradicts the stated present-day age")
+    if not forced:
+        return review
+    review.consistent = False
+    review.redraw = True
+    existing = {issue.casefold() for issue in review.issues}
+    for issue in forced:
+        if issue.casefold() not in existing:
+            review.issues.append(issue)
+    return review
+
+
+def _is_hair_complaint(text: str) -> bool:
+    """A complaint only about hair the cast text does not state."""
+    if not _HAIR_MENTION_RE.search(text or ""):
+        return False
+    if _REAL_DEFECT_RE.search(text or ""):
+        return False
+    return bool(_HAIR_DEFECT_RE.search(text or ""))
+
+
+def _is_non_defect(text: str) -> bool:
+    """A positive/neutral reviewer sentence, not a defect."""
+    return bool(_NON_DEFECT_RE.search(text or "")) and not _REAL_DEFECT_RE.search(text or "")
+
+
+def _note_is_only_hair(note: str) -> bool:
+    parts = [part.strip() for part in re.split(r"[.;。；\n]", note or "") if part.strip()]
+    if not parts:
+        return False
+    hair = any(_is_hair_complaint(part) for part in parts)
+    real = any(_REAL_DEFECT_RE.search(part) for part in parts)
+    return hair and not real
 
 
 def _without_unstated_hair_redraw(
@@ -594,20 +760,66 @@ def _without_unstated_hair_redraw(
     state: AgentState,
     spec: PagePanelSpec | None,
 ) -> PanelReview:
-    """A redraw request is not evidence that an unstated hair color is wrong."""
+    """Drop hair-only and non-defect complaints before deciding a redraw."""
     if not review.redraw or spec is None or _stated_hair_color(state, spec):
         return review
-    if review.issues:
-        if any(not _mentions_hair_color(issue) for issue in review.issues):
-            return review
-    elif not _mentions_hair_color(review.note):
+    remaining: list[str] = []
+    dropped_hair = False
+    for issue in review.issues:
+        if _is_hair_complaint(issue):
+            dropped_hair = True
+            continue
+        if _is_non_defect(issue):
+            continue
+        remaining.append(issue)
+    if dropped_hair or (review.issues and not remaining):
+        review.issues = remaining
+    note_hair = _note_is_only_hair(review.note)
+    note_has_real_defect = bool(_REAL_DEFECT_RE.search(review.note or "")) and not note_hair
+    if note_has_real_defect:
+        return review
+    note_non_defect = _is_non_defect(review.note)
+    if not (dropped_hair or note_hair or note_non_defect or (review.issues and not remaining)):
+        return review
+    if remaining:
         return review
     review.redraw = False
     review.consistent = True
     note = review.note.strip()
-    reason = "unstated hair color is not a defect"
+    reason = (
+        "unstated hair color is not a defect"
+        if dropped_hair or note_hair
+        else "non-defect review text is not a redraw reason"
+    )
     review.note = f"{note}. {reason}" if note else reason
     return review
+
+
+def _locked_age(
+    state: AgentState,
+    name: str,
+    row: BibleCharacter | None,
+    character: CharacterAsset | None,
+) -> int | None:
+    """The present-day numeric age the cast/source states, if any."""
+    role = (row.role if row is not None else "") or (
+        character.role if character is not None else ""
+    )
+    # A source-stated present age outranks a stale stored face lock.
+    present = stated_present_age(
+        state.read_text() or state.source_text,
+        name=name,
+        role=role,
+    )
+    if present is not None:
+        return present
+    if row is not None:
+        stated = _age_from_text(row.face_lock)
+        if stated is not None:
+            return stated
+    if character is not None:
+        return _age_from_text(character.l1_prompt)
+    return None
 
 
 def _stated_appearance(state: AgentState, names: list[str]) -> str:
@@ -616,8 +828,11 @@ def _stated_appearance(state: AgentState, names: list[str]) -> str:
     lines: list[str] = []
     for name in names:
         row = bible_row(state, name)
+        character = known.get(name)
         if row is not None:
             facts: list[str] = []
+            if row.gender in {"male", "female"}:
+                facts.append(f"gender: {row.gender} (locked)")
             face_source = row.face_lock
             if row.hair_lock.strip():
                 face_source = _without_hair_phrase(face_source)
@@ -628,15 +843,29 @@ def _stated_appearance(state: AgentState, names: list[str]) -> str:
             outfit = _identity_text(row.outfit_lock, keep_outfit=True)
             if outfit:
                 facts.append(f"outfit: {outfit}")
+            age = _locked_age(state, name, row, character)
+            if age is not None:
+                facts.append(f"age: about {age} (present-day)")
             lines.append(f"- {name}: " + "; ".join(facts))
             continue
-        character = known.get(name)
         if character is not None and character.l1_prompt.strip():
+            facts = []
+            gender = infer_gender(
+                name=character.name,
+                role=character.role,
+                face_lock=character.l1_prompt,
+            )
+            if gender in {"male", "female"}:
+                facts.append(f"gender: {gender} (stated)")
             body = _identity_text(character.l1_prompt, keep_outfit=True)
             if body:
-                lines.append(f"- {name}: {body}")
-            else:
-                lines.append(f"- {name}: no appearance text")
+                facts.append(body)
+            age = _locked_age(state, name, None, character)
+            if age is not None:
+                facts.append(f"age: about {age} (present-day)")
+            lines.append(
+                f"- {name}: " + "; ".join(facts) if facts else f"- {name}: no appearance text"
+            )
         else:
             lines.append(f"- {name}: no appearance text")
     return "\n".join(lines) if lines else "- (no named character in the panel spec)"
@@ -777,6 +1006,11 @@ async def _extract_cast(state: AgentState, chat) -> str:
     return f"cast: {names}{extra}"
 
 
+def _is_literary_character(name: str, role: str) -> bool:
+    blob = f"{name or ''} {role or ''}".casefold()
+    return any(marker in blob for marker in ("小说家", "作家", "novelist", "author"))
+
+
 def _derive_bible_rows(
     state: AgentState,
     *,
@@ -790,11 +1024,31 @@ def _derive_bible_rows(
     """
     aliases = aliases or {}
     rows: dict[str, BibleCharacter] = {}
+    # Bible construction normally runs after read_chapter; the source fallback
+    # keeps age locking useful for a checkpoint built from a preloaded state.
+    source_text = state.read_text() or state.source_text
+    literary = [
+        character.name
+        for character in state.characters
+        if _is_literary_character(character.name, character.role)
+    ]
+    # Prose often states the novelist's birthday with a pronoun ("今天是他的
+    # 生日。'四十一岁了'") and never repeats the cast name. When there is one
+    # literary protagonist, that present age belongs to them; a servant or
+    # child never inherits it.
+    fallback_age = present_age_from_text(source_text) if len(literary) == 1 else None
     for character in state.characters:
         l1 = character.l1_prompt.strip()
         gender = infer_gender(name=character.name, role=character.role, face_lock=l1)
         function = infer_narrative_function(name=character.name, role=character.role)
         face = normalize_face_lock(l1) or l1
+        # A numeric age stated in the present scene outranks a younger memory
+        # or an extracted "early 20s" card.
+        present_age = stated_present_age(source_text, name=character.name, role=character.role)
+        if present_age is None and literary == [character.name]:
+            present_age = fallback_age
+        if present_age is not None:
+            face = apply_stated_age_to_face_lock(face, present_age)
         canon = CharacterCanon(
             canonical_name=character.name,
             face_lock=face,
@@ -814,9 +1068,17 @@ def _derive_bible_rows(
         )
         previous = state.bible.get(character.name)
         if previous is not None:
-            row.face_lock = previous.face_lock or row.face_lock
+            if present_age is None:
+                row.face_lock = previous.face_lock or row.face_lock
+            elif _age_from_text(previous.face_lock) == present_age:
+                # Another lock-free run; keep the richer existing face text.
+                row.face_lock = previous.face_lock
+            # else: the source states a different present age; use the new
+            # source-backed lock rather than the older card.
             row.outfit_lock = previous.outfit_lock or row.outfit_lock
             row.hair_lock = previous.hair_lock
+            if present_age is not None:
+                row.hair_lock = strip_age_phrases(row.hair_lock)
             row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases]))
         rows[character.name] = row
     state.bible = rows
@@ -995,7 +1257,9 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         art.review_note = f"review failed: {type(exc).__name__}"
         return art.review_note
     found = _find_spec(state, art.panel_id)
-    review = _without_unstated_hair_redraw(review, state, found[1] if found else None)
+    spec = found[1] if found else None
+    review = _enforce_locked_verdicts(review, state, spec)
+    review = _without_unstated_hair_redraw(review, state, spec)
     art.consistent = review.consistent
     art.redraw_requested = review.redraw
     art.issues = list(review.issues)

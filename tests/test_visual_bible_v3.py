@@ -230,3 +230,14 @@ def test_page_prompt_includes_era_gender_diegetic():
 def test_infer_narrative_function_letter_roles():
     assert infer_narrative_function(name="陌生女人", role="叙述者") == "letter_writer"
     assert infer_narrative_function(name="老约翰", role="男仆") == "servant"
+
+
+def test_letter_roles_follow_the_story_role_not_the_book_genre():
+    assert infer_narrative_function(name="陌生女人", role="写信人") == "letter_writer"
+    assert infer_narrative_function(name="R", role="小说家，收信人") == "letter_reader"
+    assert infer_narrative_function(name="作家", role="叙述者") == "protagonist"
+    assert infer_narrative_function(name="小男孩", role="叙述者") == "child"
+    assert infer_narrative_function(name="女主的母亲", role="叙述者") == "parent"
+    assert infer_narrative_function(name="伯爵", role="叙述者") == "extra"
+    assert infer_narrative_function(name="工厂主", role="叙述者") == "extra"
+    assert infer_narrative_function(role="叙述者") == "extra"

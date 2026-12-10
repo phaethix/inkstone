@@ -63,13 +63,17 @@ def _page_set(*panel_ids: str) -> ComicPagePlanSet:
 def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
     state = AgentState(out_dir=str(tmp_path), style_guide="manhua ink")
     state.characters = [
-        CharacterAsset(name="R", l1_prompt="R, a young man with glossy hair"),
+        CharacterAsset(name="R", l1_prompt="R, a woman of about 41 with glossy hair"),
     ]
     state.bible = {
         "R": BibleCharacter(
             name="R",
-            identity_line="identity: R (male, protagonist)",
-            face_lock="a young man with glossy hair, standing in his Vienna apartment parlor",
+            identity_line="identity: R (female, letter_reader)",
+            gender="female",
+            face_lock=(
+                "a woman of about 41 years old with glossy hair, "
+                "standing in her Vienna apartment parlor"
+            ),
             hair_lock="",  # explicitly no color stated
             outfit_lock="a grey coat",
         )
@@ -96,6 +100,8 @@ def test_review_prompt_does_not_invent_an_unspecified_hair_color(tmp_path):
     assert "action: action for p1" in user
     assert "setting: desk" in user
     assert "hair: not stated (do not infer a color)" in user
+    assert "gender: female (locked)" in user
+    assert "age: about 41 (present-day)" in user
     assert "stated appearance" in user
     # The card's old scene is not a stated appearance fact for this panel.
     assert "parlor" not in user
@@ -145,6 +151,110 @@ def test_a_stated_hair_color_can_still_be_a_redraw_reason(tmp_path):
 
     assert art.consistent is False
     assert art.redraw_requested is True
+
+
+class GenderAgeReviewChat(ChatProvider):
+    def __init__(self, *, gender_consistent=None, age_consistent=None):
+        self.gender_consistent = gender_consistent
+        self.age_consistent = age_consistent
+
+    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        return {
+            "consistent": True,
+            "redraw": False,
+            "issues": [],
+            "note": "The named character matches.",
+            "gender_consistent": self.gender_consistent,
+            "age_consistent": self.age_consistent,
+        }
+
+
+def test_a_locked_gender_mismatch_forces_a_redraw_despite_the_name(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    message = asyncio.run(_review(state, GenderAgeReviewChat(gender_consistent=False), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("locked gender" in issue for issue in art.issues)
+    assert "redraw" in message
+
+
+def test_a_locked_present_age_mismatch_forces_a_redraw(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, GenderAgeReviewChat(age_consistent=False), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("present-day age" in issue for issue in art.issues)
+
+
+class HairPlusNonDefectChat(ChatProvider):
+    def __init__(self, issues):
+        self.issues = issues
+
+    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        return {
+            "consistent": False,
+            "redraw": True,
+            "issues": self.issues,
+            "note": "otherwise the pose is consistent",
+        }
+
+
+def test_hair_only_complaints_do_not_keep_a_redraw_when_other_text_is_positive(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = HairPlusNonDefectChat(
+        [
+            "the image invents a specific hair color/texture the cast does not state",
+            "the child under the sheet is consistent",
+            "the light sash is a minor detail",
+        ]
+    )
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False
+    assert art.issues == []
+    assert "unstated hair color is not a defect" in art.review_note
+
+
+def test_a_real_defect_keeps_the_redraw_alive_next_to_a_hair_complaint(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = HairPlusNonDefectChat(
+        [
+            "the image invents a hair color the cast does not state",
+            "the named character is missing from the panel",
+        ]
+    )
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("missing" in issue for issue in art.issues)
 
 
 def test_redraw_refuses_while_other_drawn_panels_are_unreviewed(tmp_path):

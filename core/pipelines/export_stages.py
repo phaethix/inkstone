@@ -55,6 +55,7 @@ from core.pipelines.stage_runner import run_stage
 # different pagination means different bytes.
 _DRAW_SOURCES = (
     LayoutEngine._bubble_height,
+    LayoutEngine._fit_dialogue_box,
     LayoutEngine._caption_block_height,
     LayoutEngine._draw_bubble,
     LayoutEngine._draw_caption,
