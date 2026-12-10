@@ -159,7 +159,20 @@ async def run_comic_agent(
             _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
             break
         except Exception as exc:  # noqa: BLE001 — surface provider failures on the state
-            _finish_error(state, exc, state_path)
+            if _is_rate_limit_error(exc):
+                # A free-tier 429 after the transport retries is a pause, not a
+                # poisoned run: the checkpoint keeps every drawn panel and plan
+                # and a plain rerun continues it. No extra retry loop here.
+                _finish_stop(
+                    state,
+                    StopDecision(
+                        "rate_limit",
+                        f"provider rate limit exhausted retries: {exc}",
+                    ),
+                    state_path,
+                )
+            else:
+                _finish_error(state, exc, state_path)
             break
         worker_stop: StopDecision | None = None
         if turn.refused or turn.decision is None:
@@ -371,6 +384,18 @@ def _finish_stop(state: AgentState, stop: StopDecision, state_path: Path | None)
     append_stop(state, reason=stop.reason, detail=stop.detail)
     _audit_stop(state, reason=stop.reason, detail=stop.detail)
     _persist(state, state_path)
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """A provider exhausted its retries on HTTP 429.
+
+    The shared retry helper reports this as
+    ``... max retries (N) exceeded, last status 429``. Keep the check narrow:
+    every other exception remains a real error, so a programming bug is not
+    hidden behind a resumable pause.
+    """
+    text = str(exc).lower()
+    return "last status 429" in text or ("max retries" in text and "http 429" in text)
 
 
 def _finish_error(state: AgentState, exc: Exception, state_path: Path | None) -> None:

@@ -47,8 +47,8 @@ Each production action is its own tool schema, and the model calls one per turn:
 | `build_bible` | 1–2 chat | `screenwriter.reconcile_visual_bible`; locks face / hair / outfit |
 | `plan_pages` | 1 chat | `screenwriter.plan_comic_pages` (lettering on, panel budget 4) |
 | `render_panel` | 1 image | image provider, art-only panel prompt |
-| `review_panel` | 1 chat (vision) | panel image + cast description |
-| `redraw_panel` | 1 image | same draw path; capped by `--max-redraws` |
+| `review_panel` | 1 chat (vision) | panel image + panel action/setting + only the cast appearance facts the text states |
+| `redraw_panel` | 1 image | same draw path; capped by `--max-redraws`, and the redrawn image is unreviewed again |
 | `resolve_alias` | — | merge or keep one ambiguous name pair |
 | `letter_pages` | — | deferred lettering through `compose_page_panels` |
 | `check_structure` | — | the run's own structural evidence |
@@ -138,6 +138,13 @@ A stop is written to `agent_state.json`, `agent_trace.jsonl`, and `runs.jsonl`
 only legal when the run is `awaiting_user`; it is recorded as an answer line in
 the trace before the next turn.
 
+A provider that exhausts its transport retries on HTTP 429 pauses the run as
+`status: paused`, `stop_reason: rate_limit` instead of setting `status: error`.
+Drawn panels, plans and observations stay in the checkpoint, and a plain rerun
+of the same `--out` continues without `--fresh` (there is no extra retry loop
+inside the turn). Other exceptions — programming errors and non-retryable
+provider failures — still stop as `error`.
+
 ## Human gates
 
 Export is refused — as an observation, not a crash — while:
@@ -154,6 +161,12 @@ Export is refused — as an observation, not a crash — while:
 `--no-require-review` clears a stored review gate. The current verdict is
 recomputed from the checkpoint on every turn, so a stale flag cannot outvote the
 truth.
+
+Review is judged against the panel action and setting plus only the appearance
+facts the cast text states. An unstated hair color is not a contradiction. A
+redraw leaves the new image unreviewed until `review_panel` runs on it; a
+further redraw of the same panel is refused while other planned panels are still
+undrawn or unreviewed, so the image budget cannot disappear into one panel.
 
 ## Artifacts: one storage path with `generate`
 
@@ -190,6 +203,11 @@ comic_out/agent/
 log. `runs.jsonl` is shared with `generate`, so one project audit sees both
 surfaces. `review/` and `cas/` use the same layout and manifest schema as the
 batch path; a director panel is not a second-class artifact.
+
+Generated images request `response_format: b64_json`; when the response carries
+inline bytes the provider saves them directly and never fetches the returned
+URL. A URL-only response still goes through the SSRF-checked downloader, which
+keeps refusing non-public addresses (including fake-IP DNS answers).
 
 ### Bounded recent-turn history
 

@@ -136,10 +136,14 @@ class OpenAICompatProvider(ImageProvider):
             "prompt": prompt,
             "size": size or "1024x1024",
             "n": 1,
+            # Inline bytes avoid a second, separately checked download.
+            "response_format": "b64_json",
         }
         if negative_prompt:
             payload["negative_prompt"] = negative_prompt
         if resolved_refs:
+            # Keep the documented Agnes i2i field; the parser still prefers
+            # b64_json if the endpoint returns both shapes.
             payload["extra_body"] = {"response_format": "url", "image": resolved_refs}
         return payload
 
@@ -197,11 +201,12 @@ class OpenAICompatProvider(ImageProvider):
         data_list = result.get("data", [])
         if not data_list:
             raise RuntimeError("OpenAICompat image: no data returned")
-        url = data_list[0].get("url", "")
+        entry = data_list[0]
+        b64_data = entry.get("b64_json", "")
+        if b64_data:
+            return ImageOutput(fmt="b64", ext="png", data=b64_data)
+        url = entry.get("url", "")
         if not url:
-            b64_data = data_list[0].get("b64_json", "")
-            if b64_data:
-                return ImageOutput(fmt="b64", ext="png", data=b64_data)
             raise RuntimeError("OpenAICompat image: no URL or base64 in response")
         return ImageOutput(fmt="url", ext="png", data=url)
 

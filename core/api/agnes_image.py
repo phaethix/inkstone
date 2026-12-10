@@ -66,6 +66,10 @@ class AgnesImageAPI(ImageProvider):
             "prompt": prompt,
             "size": size or "1024x1024",
             "n": 1,
+            # Ask for inline bytes so a generated image does not depend on a
+            # second download (and on this machine's DNS resolving the CDN to a
+            # public address). The parser still accepts a URL-only response.
+            "response_format": "b64_json",
         }
 
         # The Agnes i2i workflow silently drops its negative conditioning node.
@@ -78,6 +82,10 @@ class AgnesImageAPI(ImageProvider):
             # All official i2i examples use the image-array form
             # (extra_body.image=[url]); we always send an array, even for a
             # single image, to stay consistent with the official protocol.
+            # The official i2i examples put response_format inside extra_body
+            # and use "url"; keep that documented field. The top-level
+            # response_format above still asks for b64_json, and
+            # ``_parse_response`` prefers b64_json whenever the response has it.
             payload["extra_body"] = {
                 "response_format": "url",
                 "image": resolved,
@@ -142,12 +150,17 @@ class AgnesImageAPI(ImageProvider):
             )
             raise RuntimeError("Agnes image: no data returned")
 
-        url = data_list[0].get("url", "")
+        entry = data_list[0]
+        # Prefer inline bytes whenever the API returns them. A URL is only a
+        # fallback: downloading it is a separate SSRF-checked request and may
+        # be blocked even for a legitimate public host behind fake-IP DNS.
+        b64_data = entry.get("b64_json", "")
+        if b64_data:
+            logger.info("[AgnesImage] Got base64 response, saving...")
+            return ImageOutput(fmt="b64", ext="png", data=b64_data)
+
+        url = entry.get("url", "")
         if not url:
-            b64_data = data_list[0].get("b64_json", "")
-            if b64_data:
-                logger.info("[AgnesImage] Got base64 response, saving...")
-                return ImageOutput(fmt="b64", ext="png", data=b64_data)
             await asyncio.to_thread(
                 collect_error,
                 "image",

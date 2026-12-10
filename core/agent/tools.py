@@ -149,6 +149,26 @@ REVIEW_TOOL = to_tool_schema(
 DECIDE_CHOICE = {"type": "function", "function": {"name": "decide"}}
 REVIEW_CHOICE = {"type": "function", "function": {"name": "review_panel"}}
 
+REVIEW_SYSTEM_PROMPT = """\
+You review one comic panel image against its panel spec and the cast facts the
+source actually states. Call review_panel.
+
+Request a redraw only when:
+- a named character in the panel spec is missing;
+- a named character is the wrong species;
+- the image clearly contradicts an appearance fact stated in the cast text;
+- the image clearly contradicts the panel action or setting.
+
+Do not request a redraw for:
+- appearance the cast text does not state. If the cast text does not state a
+  hair color, blond hair or dark hair is not a contradiction;
+- scene details the panel action does not require;
+- style, lighting or composition preferences.
+
+The panel action and setting are the authority for pose, location and clothing
+in this panel. Unspecified details are allowed to vary; they are not defects.
+"""
+
 DIRECTOR_PROMPT = """\
 You direct a novel-to-comic production. Each turn you must call exactly one tool:
 {tool_contract}
@@ -256,33 +276,286 @@ def _unreviewed_panel_id(state: AgentState) -> str:
     return ""
 
 
+def _unreviewed_other_panel_ids(state: AgentState, panel_id: str) -> list[str]:
+    return [
+        art.panel_id
+        for art in state.panels
+        if art.path and art.consistent is None and art.panel_id != panel_id
+    ]
+
+
+def _pending_other_panel_ids(state: AgentState, panel_id: str) -> list[str]:
+    """Other planned panels that are undrawn or drawn but unreviewed."""
+    pending = _unreviewed_other_panel_ids(state, panel_id)
+    if state.pages is not None:
+        for page in state.pages.pages:
+            for spec in page.panels:
+                if spec.panel_id == panel_id or spec.panel_id in pending:
+                    continue
+                art = state.panel(spec.panel_id)
+                if art is None or not art.path:
+                    pending.append(spec.panel_id)
+    return pending
+
+
+# Identity text is face / hair / age / stable clothing. A character card often
+# also contains a scene and a pose ("standing in his Vienna apartment parlor"),
+# which must not compete with the panel's own setting and action.
+_SCENE_PLACE_WORDS = (
+    "apartment",
+    "parlor",
+    "parlour",
+    "room",
+    "house",
+    "home",
+    "street",
+    "station",
+    "platform",
+    "office",
+    "kitchen",
+    "bedroom",
+    "garden",
+    "park",
+    "forest",
+    "train",
+    "carriage",
+    "cafe",
+    "café",
+    "restaurant",
+    "shop",
+    "store",
+    "school",
+    "church",
+    "cemetery",
+    "hospital",
+    "library",
+    "archive",
+    "balcony",
+    "stairs",
+    "hallway",
+    "corridor",
+    "courtyard",
+    "city",
+    "village",
+    "town",
+    "window",
+    "door",
+    "table",
+    "desk",
+    "bed",
+    "chair",
+    "sofa",
+    "couch",
+    "mirror",
+    "counter",
+)
+_SCENE_PLACE_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(word) for word in _SCENE_PLACE_WORDS) + r")\b",
+    re.I,
+)
+_SCENE_TAIL_RE = re.compile(
+    r"\b(?:standing|sitting|seated|lying|walking|running|leaning|waiting|"
+    r"kneeling|crouching|reclining|posing|looking\s+(?:at|toward|towards)|"
+    r"gazing|holding)\b"
+    r"|\b(?:in|at|on|inside|outside|near|by|before|behind|beside|across)\s+"
+    r"(?:the|his|her|their|a|an)\s+[^,;]*?\b(?:"
+    + "|".join(re.escape(word) for word in _SCENE_PLACE_WORDS)
+    + r")\b",
+    re.I,
+)
+_HAIR_PHRASE_RE = re.compile(
+    r"\b(?:with\s+)?(?:(?:short|long|curly|straight|dark|black|brown|blond|"
+    r"blonde|grey|gray|white|red|glossy|silver|auburn|thick|thin|wavy)\s+){0,4}"
+    r"hair\b",
+    re.I,
+)
+_IDENTITY_MARKER_RE = re.compile(
+    r"\b(?:hair|eyes?|face|skin|age|young|old|elderly|teen|boy|girl|man|woman|"
+    r"beard|moustache|mustache|scar|glasses|expression|smile|tall|short|build|"
+    r"complexion|brow|nose|mouth|jaw|cheek|forehead|bald)\b",
+    re.I,
+)
+_OUTFIT_WORD_RE = re.compile(
+    r"\b(?:wear(?:s|ing)?|dress(?:ed)?|shirt|blouse|coat|jacket|trousers|pants|"
+    r"skirt|suit|sportswear|uniform|cardigan|vest|tunic|sweater|hoodie|scarf|"
+    r"hat|boots|shoes|clothing|wardrobe)\b",
+    re.I,
+)
+_OUTFIT_START_RE = re.compile(r"\b(?:wearing|dressed\s+in|in|with)\b", re.I)
+_HAIR_COLOR_WORDS = (
+    "blond",
+    "blonde",
+    "dark",
+    "black",
+    "brown",
+    "red",
+    "ginger",
+    "auburn",
+    "grey",
+    "gray",
+    "white",
+    "silver",
+    "golden",
+)
+_HAIR_COLOR_RE = re.compile(
+    r"\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b"
+    r"[^.;,]{0,40}\bhair\b"
+    r"|\bhair\b[^.;,]{0,40}\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b",
+    re.I,
+)
+_DIEGETIC_WRITING_RE = re.compile(
+    r"\b(?:letter|letters|handwrit(?:ing|ten)|hand-written|written|writing|"
+    r"missive|envelope|postcard|note(?:book)?|diary|journal|manuscript|"
+    r"inscription|signature|calligraphy|document|telegram|words?|text|"
+    r"sign|signs|letterhead)\b"
+    r"|信纸|信件|书信|手写|笔迹|字迹|文字|书写",
+    re.I,
+)
+
+
+def _split_clauses(text: str) -> list[str]:
+    return [part.strip(" ,;") for part in re.split(r"[,;]", text or "") if part.strip(" ,;")]
+
+
+def _trim_scene_tail(clause: str) -> str:
+    match = _SCENE_TAIL_RE.search(clause)
+    if match is None:
+        return clause
+    return clause[: match.start()].strip(" ,;")
+
+
+def _without_hair_phrase(text: str) -> str:
+    """Remove hair detail from a face lock; the explicit hair lock replaces it."""
+    cleaned = _HAIR_PHRASE_RE.sub("", text or "")
+    cleaned = re.sub(r"\bwith\s*(?=,|;|$)", "", cleaned, flags=re.I)
+    return cleaned.strip(" ,;")
+
+
+def _trim_outfit_tail(clause: str) -> str:
+    """Drop a clothing phrase from a face lock; the outfit lock wins."""
+    if not _OUTFIT_WORD_RE.search(clause):
+        return clause
+    parts = _OUTFIT_START_RE.split(clause, maxsplit=1)
+    return parts[0].strip(" ,;") if len(parts) > 1 else ""
+
+
+def _identity_text(text: str, *, keep_outfit: bool) -> str:
+    """Identity clauses once, with scene / pose / outfit-conflict tails removed."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    for clause in _split_clauses(text):
+        clause = _trim_scene_tail(clause)
+        if not clause:
+            continue
+        if not keep_outfit:
+            clause = _trim_outfit_tail(clause)
+            if not clause:
+                continue
+        if _SCENE_PLACE_RE.search(clause) and not _IDENTITY_MARKER_RE.search(clause):
+            continue
+        key = clause.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        kept.append(clause)
+    return ", ".join(kept)
+
+
+def _character_identity(state: AgentState, name: str, panel_text: str = "") -> str:
+    """One visual-identity block per character, never the card plus the locks."""
+    known = {character.name: character for character in state.characters}
+    character = known.get(name)
+    row = bible_row(state, name)
+    if row is not None:
+        bits = [row.identity_line.strip() or f"identity: {name}"]
+        face_source = row.face_lock
+        if row.hair_lock.strip():
+            face_source = _without_hair_phrase(face_source)
+        face = _identity_text(face_source, keep_outfit=False)
+        if face:
+            bits.append(f"face: {face}")
+        if row.hair_lock.strip():
+            bits.append(f"hair: {row.hair_lock.strip()}")
+        outfit = _identity_text(row.outfit_lock, keep_outfit=True)
+        if outfit:
+            bits.append(f"outfit: {outfit}")
+        return "; ".join(bits)
+    if character is not None and character.l1_prompt.strip():
+        # With no bible row there is no outfit lock to arbitrate. If the panel
+        # itself names clothing, let the panel win over the character card.
+        keep_outfit = not _OUTFIT_WORD_RE.search(panel_text)
+        body = _identity_text(character.l1_prompt, keep_outfit=keep_outfit)
+        if body:
+            return f"{name}: {body}"
+    return ""
+
+
+def _scene_place_terms(text: str) -> set[str]:
+    lowered = (text or "").casefold()
+    return {word for word in _SCENE_PLACE_WORDS if re.search(rf"\b{re.escape(word)}\b", lowered)}
+
+
+def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> str:
+    """Let a redraw note correct the panel without restoring the card's scene."""
+    text = (note or "").strip()
+    if not text:
+        return ""
+    panel_terms = _scene_place_terms(f"{spec.setting_ref} {spec.action}")
+    known = {character.name: character for character in state.characters}
+    card_terms: set[str] = set()
+    for name in spec.characters:
+        character = known.get(name)
+        if character is not None:
+            card_terms |= _scene_place_terms(character.l1_prompt)
+    if not card_terms:
+        return text
+    kept: list[str] = []
+    for clause in _split_clauses(text):
+        terms = _scene_place_terms(clause)
+        if terms and (terms & card_terms) and not (terms & panel_terms):
+            continue
+        kept.append(clause)
+    return ", ".join(kept)
+
+
+def _depicts_writing(spec: PagePanelSpec, note: str) -> bool:
+    text = " ".join((spec.action or "", spec.setting_ref or "", note or ""))
+    return bool(_DIEGETIC_WRITING_RE.search(text))
+
+
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
-    """Style + locked identity + setting + action. No reference image is invented."""
+    """Style + each visual identity once + the panel's own setting/action.
+
+    The panel's ``setting_ref`` and ``action`` are appended after the identity,
+    so they win over any scene or pose left in a character card. Overlay
+    lettering stays a later step; diegetic handwriting is not suppressed.
+    """
     parts: list[str] = []
     style = state.style_guide.strip() or (
         "clean black ink line art, soft cel shading, flat colors, cinematic comic panel"
     )
     parts.append(style)
-    known = {character.name: character for character in state.characters}
+    panel_text = f"{spec.setting_ref} {spec.action}"
+    seen_names: set[str] = set()
     for name in spec.characters:
-        character = known.get(name)
-        row = bible_row(state, name)
-        if row is not None:
-            if row.identity_line.strip():
-                parts.append(row.identity_line.strip())
-            if row.face_lock.strip():
-                parts.append(f"{name}: {row.face_lock.strip()}")
-            if row.outfit_lock.strip():
-                parts.append(f"outfit: {row.outfit_lock.strip()}")
-        if character is not None and character.l1_prompt.strip():
-            parts.append(f"{name}: {character.l1_prompt.strip()}")
+        key = (name or "").casefold()
+        if key in seen_names:
+            continue
+        seen_names.add(key)
+        identity = _character_identity(state, name, panel_text)
+        if identity:
+            parts.append(identity)
     if spec.setting_ref.strip():
         parts.append(spec.setting_ref.strip())
     if spec.action.strip():
         parts.append(spec.action.strip())
-    if note.strip():
-        parts.append(note.strip())
-    parts.append("single comic panel, no speech balloons, no captions, no letters")
+    clean_note = _filter_redraw_note(state, spec, note)
+    if clean_note:
+        parts.append(clean_note)
+    suffix = "single comic panel, no speech balloons, no captions"
+    if not _depicts_writing(spec, clean_note):
+        suffix += ", no letters"
+    parts.append(suffix)
     return ". ".join(parts)
 
 
@@ -294,27 +567,102 @@ def _png_data_url(path: Path) -> str:
     return "data:image/png;base64," + encoded
 
 
+def _stated_hair_color(state: AgentState, spec: PagePanelSpec | None) -> bool:
+    """True only when the cast text actually states a hair color."""
+    if spec is None:
+        return False
+    known = {character.name: character for character in state.characters}
+    texts: list[str] = []
+    for name in spec.characters:
+        row = bible_row(state, name)
+        if row is not None:
+            texts.extend([row.hair_lock, row.face_lock])
+            continue
+        character = known.get(name)
+        if character is not None:
+            texts.append(character.l1_prompt)
+    return bool(_HAIR_COLOR_RE.search(" ".join(texts)))
+
+
+def _mentions_hair_color(text: str) -> bool:
+    lowered = (text or "").casefold()
+    return bool(_HAIR_COLOR_RE.search(text)) or "hair color" in lowered or "hair colour" in lowered
+
+
+def _without_unstated_hair_redraw(
+    review: PanelReview,
+    state: AgentState,
+    spec: PagePanelSpec | None,
+) -> PanelReview:
+    """A redraw request is not evidence that an unstated hair color is wrong."""
+    if not review.redraw or spec is None or _stated_hair_color(state, spec):
+        return review
+    if review.issues:
+        if any(not _mentions_hair_color(issue) for issue in review.issues):
+            return review
+    elif not _mentions_hair_color(review.note):
+        return review
+    review.redraw = False
+    review.consistent = True
+    note = review.note.strip()
+    reason = "unstated hair color is not a defect"
+    review.note = f"{note}. {reason}" if note else reason
+    return review
+
+
+def _stated_appearance(state: AgentState, names: list[str]) -> str:
+    """Only appearance facts the cast text states; unspecified hair stays open."""
+    known = {character.name: character for character in state.characters}
+    lines: list[str] = []
+    for name in names:
+        row = bible_row(state, name)
+        if row is not None:
+            facts: list[str] = []
+            face_source = row.face_lock
+            if row.hair_lock.strip():
+                face_source = _without_hair_phrase(face_source)
+            face = _identity_text(face_source, keep_outfit=False)
+            if face:
+                facts.append(f"face: {face}")
+            facts.append(f"hair: {row.hair_lock.strip() or 'not stated (do not infer a color)'}")
+            outfit = _identity_text(row.outfit_lock, keep_outfit=True)
+            if outfit:
+                facts.append(f"outfit: {outfit}")
+            lines.append(f"- {name}: " + "; ".join(facts))
+            continue
+        character = known.get(name)
+        if character is not None and character.l1_prompt.strip():
+            body = _identity_text(character.l1_prompt, keep_outfit=True)
+            if body:
+                lines.append(f"- {name}: {body}")
+            else:
+                lines.append(f"- {name}: no appearance text")
+        else:
+            lines.append(f"- {name}: no appearance text")
+    return "\n".join(lines) if lines else "- (no named character in the panel spec)"
+
+
 async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
     found = _find_spec(state, art.panel_id)
-    action = found[1].action if found else ""
-    names = ", ".join(found[1].characters) if found else ""
+    spec = found[1] if found else None
+    action = spec.action if spec is not None else ""
+    setting = spec.setting_ref if spec is not None else ""
+    names = list(spec.characters) if spec is not None else []
+    appearance = _stated_appearance(state, names)
     messages = [
-        {
-            "role": "system",
-            "content": (
-                "You review one comic panel image against the cast description. "
-                "Request a redraw only when a named character is missing, the wrong "
-                "species, or clearly contradicts the appearance text. Call review_panel."
-            ),
-        },
+        {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
         {
             "role": "user",
             "content": [
                 {
                     "type": "text",
                     "text": (
-                        f"Panel {art.panel_id}. Action: {action}. "
-                        f"Characters: {names}. Prompt: {art.prompt}"
+                        f"Panel: {art.panel_id}\n"
+                        f"Action: {action or '(none)'}\n"
+                        f"Setting: {setting or '(none)'}\n"
+                        f"Characters: {', '.join(names) or '(none)'}\n"
+                        f"Stated appearance:\n{appearance}\n"
+                        f"Draw prompt: {art.prompt}"
                     ),
                 },
                 {"type": "image_url", "image_url": {"url": _png_data_url(Path(art.path))}},
@@ -616,11 +964,20 @@ async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw:
             return f"{panel_id} already used {state.max_redraws} redraws"
         if not art.redraw_requested and not note.strip():
             return f"{panel_id} was not flagged for redraw; pass note to explain why"
+        pending = _pending_other_panel_ids(state, panel_id)
+        if art.redraws >= 1 and pending:
+            shown = ", ".join(pending[:3])
+            return (
+                f"{panel_id} already has a redraw; finish or review the other planned "
+                f"panel(s) before another redraw ({shown}). Do not spend the image "
+                "budget on one panel while other panels are unreviewed"
+            )
     elif art.path:
         return f"{panel_id} is already drawn; review it or redraw it"
     message = await _draw(state, image, spec, art, note)
     if redraw and message.startswith("drew "):
         art.redraws += 1
+        message += "; it is unreviewed until review_panel runs on it"
     return message
 
 
@@ -637,6 +994,8 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         art.redraw_requested = False
         art.review_note = f"review failed: {type(exc).__name__}"
         return art.review_note
+    found = _find_spec(state, art.panel_id)
+    review = _without_unstated_hair_redraw(review, state, found[1] if found else None)
     art.consistent = review.consistent
     art.redraw_requested = review.redraw
     art.issues = list(review.issues)

@@ -54,6 +54,7 @@ STOP_REASONS = (
     "deadline",
     "operator_stop",
     "human_gate",
+    "rate_limit",
     "error",
 )
 

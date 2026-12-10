@@ -1,0 +1,197 @@
+"""Review sees the panel spec and only redraws on stated contradictions."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import re
+from pathlib import Path
+
+from PIL import Image
+
+from core.agent.state import AgentState, BibleCharacter, PanelArt
+from core.agent.tools import _render, _review_image
+from core.api import ChatProvider, ImageOutput
+from core.schemas import CharacterAsset, ComicPagePlan, ComicPagePlanSet
+
+
+def _png_bytes() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (24, 36), (30, 30, 30)).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _png_output() -> ImageOutput:
+    return ImageOutput("b64", "png", base64.b64encode(_png_bytes()).decode("ascii"))
+
+
+class FakeImage:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def generate_single_image(self, prompt, reference_image_paths=None, **kwargs):
+        self.calls += 1
+        return _png_output()
+
+
+class ReviewChat(ChatProvider):
+    def __init__(self) -> None:
+        self.messages = None
+
+    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        self.messages = messages
+        return {"consistent": True, "redraw": False, "issues": [], "note": "matches"}
+
+
+def _page_set(*panel_ids: str) -> ComicPagePlanSet:
+    panels = [
+        {
+            "panel_id": panel_id,
+            "action": f"action for {panel_id}",
+            "characters": ["R"],
+            "setting_ref": "desk",
+        }
+        for panel_id in panel_ids
+    ]
+    return ComicPagePlanSet(
+        unit_id="u1",
+        pages=[ComicPagePlan(page_id="page1", purpose="test", panels=panels)],
+    )
+
+
+def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
+    state = AgentState(out_dir=str(tmp_path), style_guide="manhua ink")
+    state.characters = [
+        CharacterAsset(name="R", l1_prompt="R, a young man with glossy hair"),
+    ]
+    state.bible = {
+        "R": BibleCharacter(
+            name="R",
+            identity_line="identity: R (male, protagonist)",
+            face_lock="a young man with glossy hair, standing in his Vienna apartment parlor",
+            hair_lock="",  # explicitly no color stated
+            outfit_lock="a grey coat",
+        )
+    }
+    state.pages = _page_set(*panel_ids)
+    return state
+
+
+def test_review_prompt_does_not_invent_an_unspecified_hair_color(tmp_path):
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = ReviewChat()
+
+    review = asyncio.run(_review_image(chat, state, art))
+
+    assert review.consistent is True
+    assert chat.messages is not None
+    system = re.sub(r"\s+", " ", chat.messages[0]["content"]).lower()
+    user = re.sub(r"\s+", " ", chat.messages[1]["content"][0]["text"]).lower()
+    assert "does not state a hair color" in system
+    assert "blond hair or dark hair is not a contradiction" in system
+    assert "action: action for p1" in user
+    assert "setting: desk" in user
+    assert "hair: not stated (do not infer a color)" in user
+    assert "stated appearance" in user
+    # The card's old scene is not a stated appearance fact for this panel.
+    assert "parlor" not in user
+    assert "apartment" not in user
+
+
+class HairRedrawChat(ChatProvider):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        self.calls += 1
+        return {
+            "consistent": False,
+            "redraw": True,
+            "issues": ["the hair is light blond"],
+            "note": "hair color mismatch",
+        }
+
+
+def test_unstated_hair_color_does_not_request_a_redraw(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    message = asyncio.run(_review(state, HairRedrawChat(), "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False
+    assert "unstated hair color is not a defect" in art.review_note
+    assert "not a defect" in message
+
+
+def test_a_stated_hair_color_can_still_be_a_redraw_reason(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    state.bible["R"].hair_lock = "dark hair"
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, HairRedrawChat(), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+
+
+def test_redraw_refuses_while_other_drawn_panels_are_unreviewed(tmp_path):
+    state = _state(tmp_path, "p1", "p2")
+    first = tmp_path / "p1.png"
+    second = tmp_path / "p2.png"
+    first.write_bytes(_png_bytes())
+    second.write_bytes(_png_bytes())
+    state.panels = [
+        PanelArt(
+            panel_id="p1",
+            page_id="page1",
+            path=str(first),
+            consistent=True,
+            redraw_requested=True,
+            redraws=1,
+        ),
+        PanelArt(panel_id="p2", page_id="page1", path=str(second), consistent=None),
+    ]
+    image = FakeImage()
+
+    message = asyncio.run(_render(state, image, "p1", "fix the coat", redraw=True))
+
+    assert "finish or review the other planned panel" in message
+    assert "p2" in message
+    assert image.calls == 0
+    assert state.panels[0].consistent is True
+
+
+def test_redraw_marks_the_panel_unreviewed(tmp_path):
+    state = _state(tmp_path, "p1")
+    first = tmp_path / "p1.png"
+    first.write_bytes(_png_bytes())
+    state.panels = [
+        PanelArt(
+            panel_id="p1",
+            page_id="page1",
+            path=str(first),
+            consistent=True,
+            redraw_requested=True,
+        ),
+    ]
+    image = FakeImage()
+
+    message = asyncio.run(_render(state, image, "p1", "fix the coat", redraw=True))
+
+    assert image.calls == 1
+    assert state.panels[0].redraws == 1
+    assert state.panels[0].consistent is None
+    assert "unreviewed until review_panel" in message

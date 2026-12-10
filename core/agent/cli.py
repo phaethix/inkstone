@@ -225,6 +225,7 @@ def run_agent_command(args) -> int:
     if state.status == "paused":
         state.status = "running"
         state.stop_reason = ""
+        state.error = ""
     if state.status == "completed" and not args.answer:
         print(f"already completed: {state.export_path or path}")
         _write_chapter_index(out_dir, chapter, path, state)

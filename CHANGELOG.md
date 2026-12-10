@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Generated images prefer inline bytes.** The Agnes/OpenAI-compatible image
+  providers request `response_format: b64_json` and use `b64_json` whenever the
+  response includes it, even when a URL is also present. The URL downloader is
+  only the fallback and still refuses non-public addresses; no SSRF check was
+  weakened.
+- **A provider 429 pauses instead of poisoning the checkpoint.** Exhausting
+  transport retries with `last status 429` writes `status: paused` /
+  `stop_reason: rate_limit` and keeps panels, plans and observations; a plain
+  rerun of the same `--out` continues without `--fresh`. Other exceptions stay
+  `error`.
+- **Panel prompts no longer repeat a character card against the panel.** The
+  drawn prompt uses one identity block per character, lets the panel action and
+  setting own scene/pose/clothing, and only suppresses letters when the panel
+  does not depict writing. A redraw note cannot restore the card's scene.
+- **Review judges the panel spec and stated facts.** The review prompt includes
+  the panel action/setting and explicitly does not treat an unstated hair color
+  as a contradiction. A redrawn panel is unreviewed again, and repeated redraws
+  are refused while other planned panels are undrawn or await review.
 - Chapter CLI runs now write `agent_trace.jsonl`, `runs.jsonl`, `review/`,
   `cas/`, `index/`, panels/pages and the export beside the chapter checkpoint,
   not in the parent project directory. Resumed chapter checkpoints are pointed

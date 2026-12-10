@@ -214,7 +214,9 @@ no review verdict. `--no-require-review` clears a stored review gate.
 
 **Recovery.** A stop is written to the checkpoint, `agent_trace.jsonl`, and
 `runs.jsonl`. Re-running the same `--out` resumes; `--answer` resumes a run that
-is `awaiting_user`; `--stop-file` pauses cleanly at a turn boundary.
+is `awaiting_user`; `--stop-file` pauses cleanly at a turn boundary. A provider
+429 after its retries pauses as `stop_reason: rate_limit` and can be resumed
+with a plain rerun; other errors still require a fix or `--fresh`.
 
 **Audit.** Every turn records the tool, its accepted or rejected arguments, the
 observation, whether the call was refused, the budgets, and the gate verdict.

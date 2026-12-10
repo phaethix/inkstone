@@ -135,6 +135,80 @@ def test_openai_compat_factory_does_not_send_agnes_key(monkeypatch):
     assert provider.api_key == "compat-secret"
 
 
+def _json_response(payload):
+    class FakeResp:
+        status_code = 200
+        text = json.dumps(payload)
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return payload
+
+    return FakeResp()
+
+
+def test_agnes_parser_prefers_b64_json_when_both_shapes_are_present(tmp_path, monkeypatch):
+    import core.api.image_provider as ip
+
+    raw = b"\x89PNG\r\nreal-bytes"
+    b64 = base64.b64encode(raw).decode()
+    payload = {"data": [{"url": "https://platform-outputs.example/a.png", "b64_json": b64}]}
+
+    def fail_download(*_a, **_k):
+        raise AssertionError("a b64_json response must not download the URL")
+
+    monkeypatch.setattr(ip, "download_image", fail_download)
+    api = AgnesImageAPI(api_key="k")
+    out = asyncio.run(api._parse_response(_json_response(payload), "prompt"))
+    assert out.fmt == "b64"
+    path = tmp_path / "a.png"
+    out.save(str(path))
+    assert path.read_bytes() == raw
+
+
+def test_openai_compat_parser_prefers_b64_json_when_both_shapes_are_present(tmp_path, monkeypatch):
+    import core.api.image_provider as ip
+
+    raw = b"\x89PNG\r\ncompat-bytes"
+    b64 = base64.b64encode(raw).decode()
+    payload = {"data": [{"url": "https://platform-outputs.example/a.png", "b64_json": b64}]}
+
+    def fail_download(*_a, **_k):
+        raise AssertionError("a b64_json response must not download the URL")
+
+    monkeypatch.setattr(ip, "download_image", fail_download)
+    out = OpenAICompatProvider._parse_response(_json_response(payload))
+    assert out.fmt == "b64"
+    path = tmp_path / "b.png"
+    out.save(str(path))
+    assert path.read_bytes() == raw
+
+
+def test_agnes_requests_b64_json_for_t2i(patch_async, monkeypatch):
+    captured = {}
+
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": [{"b64_json": base64.b64encode(b"x").decode()}]}
+
+    def fake_post(*_a, **kwargs):
+        captured["json"] = kwargs.get("json")
+        return FakeResp()
+
+    monkeypatch.setattr(retry_mod, "upstream_post", fake_post)
+    api = AgnesImageAPI(api_key="k")
+    asyncio.run(api.generate_single_image("p", max_retries=1))
+    assert captured["json"]["response_format"] == "b64_json"
+
+
 def test_image_output_save_url(tmp_path, monkeypatch):
     # Do not really download: stub download_image to verify .save() routing
     import core.api.image_provider as ip
@@ -285,6 +359,7 @@ def test_openai_compat_i2i_sends_resolved_image(patch_async, monkeypatch, tmp_pa
     asyncio.run(api.generate_single_image("p", reference_image_paths=[str(ref)], max_retries=1))
     assert "extra_body" in captured["json"]
     assert captured["json"]["extra_body"]["response_format"] == "url"
+    assert captured["json"]["response_format"] == "b64_json"
     assert captured["json"]["extra_body"]["image"][0].startswith("data:image/png;base64,")
 
 
