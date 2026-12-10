@@ -84,6 +84,15 @@ def test_chapter_cli_writes_all_evidence_beside_the_chapter_checkpoint(tmp_path,
 
     assert (parent / "chapters" / "index.json").is_file()
 
+    # The chapter run used the tool-name path and kept its bounded history
+    # beside the checkpoint; the parent stays an index directory.
+    from core.agent.state import AgentState
+
+    saved = AgentState.load(chapter / "agent_state.json")
+    assert saved.schema_version == 6
+    assert saved.recent_turns
+    assert not (parent / "agent_state.json").exists()
+
 
 def test_chapter_cli_resume_keeps_the_chapter_evidence_directory(tmp_path, monkeypatch):
     """A loaded chapter checkpoint must not revert ``out_dir`` to the parent."""

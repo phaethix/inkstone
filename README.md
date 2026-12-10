@@ -108,7 +108,8 @@ Agent is the product.
 ```
                          inkstone agent
                                │
-                    decide(action, args)  ← one tool per turn
+                 tool(name, args)  ← one production tool per turn
+                 decide(action, args) on a legacy provider
                                │
    read ─ extract ─ bible ─ plan ─ render ─ review ─ redraw
                                │
@@ -120,6 +121,12 @@ Agent is the product.
 The tools call the same implementations as `generate`: `core/screenwriter.py`
 for extract / bible / page plan, `core/comic/*` for layout, lettering and
 export. The Agent does not have a parallel toy path.
+
+Each production action has its own closed tool schema, so the director chooses
+a tool by name. A provider that cannot report which function it selected gets
+the legacy single `decide` function; its `action` and arguments normalize into
+the same dispatcher. An unknown tool or invalid arguments is recorded as an
+observation, not a failed run, so the next turn can choose a legal tool.
 
 <p align="center">
   <img src="assets/readme/section-quickstart.svg" width="100%" alt="Quick Start" />
@@ -209,8 +216,10 @@ no review verdict. `--no-require-review` clears a stored review gate.
 `runs.jsonl`. Re-running the same `--out` resumes; `--answer` resumes a run that
 is `awaiting_user`; `--stop-file` pauses cleanly at a turn boundary.
 
-**Audit.** Every turn records the action, its arguments, the observation, the
-budgets, and the gate verdict. Every panel and the export have a CAS manifest;
+**Audit.** Every turn records the tool, its accepted or rejected arguments, the
+observation, whether the call was refused, the budgets, and the gate verdict.
+The director and workers also see a bounded recent-turn history. Every panel and
+the export have a CAS manifest;
 `review/manifest.json` records the budgets, gates, model snapshot, artifact
 keys, and the knowledge provenance digest.
 

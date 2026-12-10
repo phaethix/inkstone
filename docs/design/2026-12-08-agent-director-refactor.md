@@ -31,7 +31,7 @@ removes the places where the two surfaces diverge.
 | Owner | Responsibility |
 |---|---|
 | Loop (`core/agent/loop.py`) | budgets (`image`, `chat`, `turn`, wall-clock deadline), operator stop file, checkpoint writes, trace writes, human-gate evaluation, export refusal |
-| Model (`decide` tool) | the **order** of production, nothing else |
+| Model (closed production tools, with a legacy `decide` fallback) | the **order** of production, nothing else |
 | Tools (`core/agent/tools.py`) | one production stage each; they refuse an over-budget call and return a readable observation |
 | Human | alias decisions, review decisions, `--answer` replies, `--require-review` gate, stop file |
 
@@ -47,9 +47,11 @@ never clears a gate, and never writes the checkpoint directly.
                      |        director loop (core/agent)          |
                      |  budgets | stop | deadline | gates | trace |
                      +------------------------+-------------------+
-                                              | decide(action, args)
+                                              | tool(name, args)
+                                              | decide fallback
                      +------------------------v-------------------+
-                     |           tool dispatcher (tools.py)       |
+                     |     tool registry + dispatcher             |
+                     |     (toolset.py, tools.py)                |
                      +--+--------+---------+---------+--------+---+
                         |        |         |         |        |
                    extract   bible     plan_pages  render   letter/export
@@ -136,11 +138,16 @@ after §3.1, §3.2 and the budget/gate evidence are demonstrable on `main`.
 
 `read_chapter`, `extract_cast`, `build_bible`, `plan_pages`, `render_panel`,
 `review_panel`, `redraw_panel`, `resolve_alias`, `letter_pages`,
-`check_structure`, `retrieve_knowledge`, `ask_user`, `export`, `finish`.
+`check_structure`, `retrieve_knowledge`, `ask_user`, `export`, `finish`,
+`delegate`.
 
-The allowlist is a constant in `core/agent/tools.py`. A `Decision.action`
-outside it is rejected by the `Literal` schema, and the dispatcher refuses it
-again at runtime. Tool calls are bounded by `max_redraws` and the budgets.
+The registry lives in `core/agent/toolset.py`: one schema per action, containing
+only that action's arguments. A provider that reports the selected function name
+calls a tool directly; a provider that cannot keeps the legacy single `decide`
+tool, whose `Decision.action` is checked by the `Literal` schema and normalized
+into the same dispatcher. An unknown tool or invalid arguments is an
+observation, not a failed run. Tool calls are bounded by `max_redraws` and the
+budgets.
 
 ## 4. Work breakdown and file touch list
 

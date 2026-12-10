@@ -13,8 +13,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from pydantic import ValidationError
-
 from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import (
     ChatBudgetExceeded,
@@ -27,10 +25,32 @@ from core.agent.budget import (
 )
 from core.agent.gates import refresh_gates
 from core.agent.roles import ROLE_NAMES, role_catalog_text, role_spec
-from core.agent.state import AgentState, ChapterRef, now_iso
+from core.agent.state import AgentState, ChapterRef, bounded_arguments, now_iso
 from core.agent.team import run_worker
-from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, DIRECTOR_PROMPT, Decision, execute
+from core.agent.tools import (
+    DECIDE_CHOICE,
+    DECIDE_TOOL,
+    DIRECTOR_PROMPT,
+    TOOL_CONTRACT_DECIDE,
+    TOOL_CONTRACT_DIRECT,
+    Decision,
+    execute,
+)
+from core.agent.toolset import (
+    ToolCallError,
+    ToolTurn,
+    director_tool_schemas,
+    normalize_decision,
+    normalize_tool_call,
+    split_tool_call,
+    supplied_arguments,
+)
 from core.agent.trace import append_answer, append_stop, append_turn, summarize
+from core.api.chat_provider import (
+    ToolArgumentsError,
+    ToolNameUnavailable,
+    supports_tool_selection,
+)
 from core.comic.runs import append_run
 from core.comic.segmentation import source_units
 
@@ -134,7 +154,7 @@ async def run_comic_agent(
             break
         started = time.monotonic()
         try:
-            decision = await _decide(counted, state)
+            turn = await _decide(counted, state)
         except ChatBudgetExceeded as exc:
             _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
             break
@@ -142,28 +162,51 @@ async def run_comic_agent(
             _finish_error(state, exc, state_path)
             break
         worker_stop: StopDecision | None = None
-        if decision.action == "delegate":
-            observation, worker_stop = await _delegate(state, decision, counted, image, stop_path)
+        if turn.refused or turn.decision is None:
+            action = (turn.tool or "invalid_tool")[:120]
+            observation = turn.error or "the model did not select a production tool"
+            if not turn.refused:
+                # Defensive: keep a decoded turn without a decision auditable.
+                turn = ToolTurn(
+                    tool=action,
+                    arguments=turn.arguments,
+                    refused=True,
+                    error=observation,
+                )
         else:
-            try:
-                observation = await execute(state, decision, counted, image)
-            except ChatBudgetExceeded as exc:
-                _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
-                break
-            except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
-                observation = f"error: {type(exc).__name__}: {exc}"
-        state.observations.append(f"{decision.action}: {observation}")
+            decision = turn.decision
+            action = decision.action
+            if action == "delegate":
+                observation, worker_stop = await _delegate(
+                    state, decision, counted, image, stop_path
+                )
+            else:
+                try:
+                    observation = await execute(state, decision, counted, image)
+                except ChatBudgetExceeded as exc:
+                    _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
+                    break
+                except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
+                    observation = f"error: {type(exc).__name__}: {exc}"
+        state.observations.append(f"{action}: {observation}")
         state.turns += 1
         refresh_gates(state)
+        state.record_turn(
+            tool=action,
+            arguments=turn.arguments,
+            observation=observation,
+            refused=turn.refused,
+        )
         append_turn(
             state,
-            action=decision.action,
+            action=action,
             observation=observation,
             duration_ms=int((time.monotonic() - started) * 1000),
-            arguments=decision.model_dump(exclude_defaults=True),
+            arguments=_trace_arguments(turn),
+            refused=turn.refused,
         )
         if on_event is not None:
-            on_event(decision.action, observation)
+            on_event(action, observation)
         _persist(state, state_path)
         if worker_stop is not None:
             _finish_stop(state, worker_stop, state_path)
@@ -225,22 +268,101 @@ async def _delegate(
     return outcome.summary, outcome.stop
 
 
-async def _decide(chat, state: AgentState) -> Decision:
-    messages = [
+def _director_messages(state: AgentState, tool_contract: str) -> list[dict]:
+    return [
         {
             "role": "system",
             "content": DIRECTOR_PROMPT.format(
                 max_redraws=state.max_redraws,
                 worker_roles=role_catalog_text(),
+                tool_contract=tool_contract,
             ),
         },
         {"role": "user", "content": state.prompt_view()},
     ]
-    raw = await chat.chat_function_call(messages, [DECIDE_TOOL], DECIDE_CHOICE)
+
+
+async def _decide(chat, state: AgentState) -> ToolTurn:
+    """Ask the model one turn, normalizing either tool-selection path.
+
+    A provider that reports the selected function name chooses from the closed
+    production tool schemas. A provider that cannot gets the legacy single
+    ``decide`` call. Unknown tools and invalid arguments come back as a refused
+    ``ToolTurn``; provider and budget failures still raise.
+    """
+    if supports_tool_selection(chat):
+        try:
+            call = await chat.chat_tool_call(
+                _director_messages(state, TOOL_CONTRACT_DIRECT),
+                director_tool_schemas(),
+            )
+        except ToolNameUnavailable:
+            # The backend said it cannot report a name after all; use the legacy
+            # forced call rather than pretending the choice was observed.
+            pass
+        except ToolArgumentsError as exc:
+            return ToolTurn(
+                tool=exc.tool or "decide",
+                refused=True,
+                error=str(exc),
+            )
+        else:
+            name, arguments = split_tool_call(call)
+            return _normalized_turn(name, arguments)
+
+    messages = _director_messages(state, TOOL_CONTRACT_DECIDE)
     try:
-        return Decision.model_validate(raw)
-    except ValidationError as exc:
-        raise RuntimeError(f"invalid decide payload: {exc}") from exc
+        raw = await chat.chat_function_call(messages, [DECIDE_TOOL], DECIDE_CHOICE)
+    except ToolArgumentsError as exc:
+        return ToolTurn(
+            tool=exc.tool or "decide",
+            refused=True,
+            error=str(exc),
+        )
+    return _legacy_turn(raw)
+
+
+def _normalized_turn(name: str, arguments: object) -> ToolTurn:
+    try:
+        decision = normalize_tool_call(name, arguments)
+    except ToolCallError as exc:
+        return ToolTurn(
+            tool=exc.tool or (name or "").strip(),
+            arguments=supplied_arguments(arguments),
+            refused=True,
+            error=exc.reason,
+        )
+    return ToolTurn(
+        tool=decision.action,
+        arguments=supplied_arguments(arguments),
+        decision=decision,
+    )
+
+
+def _legacy_turn(raw: object) -> ToolTurn:
+    try:
+        decision = normalize_decision(raw)
+    except ToolCallError as exc:
+        return ToolTurn(
+            tool=exc.tool or "decide",
+            arguments=supplied_arguments(raw),
+            refused=True,
+            error=exc.reason,
+        )
+    return ToolTurn(
+        tool=decision.action,
+        arguments=supplied_arguments(raw),
+        decision=decision,
+    )
+
+
+def _trace_arguments(turn: ToolTurn) -> dict:
+    if turn.decision is not None:
+        return turn.decision.model_dump(exclude_defaults=True)
+    if turn.arguments:
+        prefix = {"action": turn.tool} if turn.tool else {}
+        return {**prefix, **bounded_arguments(turn.arguments)}
+    return {}
 
 
 def _finish_stop(state: AgentState, stop: StopDecision, state_path: Path | None) -> None:

@@ -7,6 +7,9 @@ the zero-config default, with any OpenAI-compatible chat endpoint as a fallback
 to hedge the single-provider risk.
 
 - ``ChatProvider``: abstract base class defining the ``chat_function_call`` contract.
+- ``chat_tool_call``: optional companion that also reports which function the
+  model selected; providers that cannot see the name keep the single forced
+  ``decide`` contract.
 - ``AgnesChatAPI``: default implementation (``agnes-3.0-flash``).
 - ``OpenAICompatChatProvider``: fallback for OpenAI/compat chat endpoints.
 - ``get_chat_provider``: factory that picks a provider from config / args.
@@ -22,6 +25,7 @@ the error log still distinguishes them via the ``model_type`` tag
 import json
 import logging
 from abc import ABC, abstractmethod
+from typing import NamedTuple
 
 from requests import Response
 
@@ -30,6 +34,61 @@ from core.config import agnes_base_url
 from core.schemas import decode_tool_arguments
 
 logger = logging.getLogger(__name__)
+
+
+class ToolCall(NamedTuple):
+    """One function call: the selected name plus its parsed arguments.
+
+    A named two-tuple so callers may use ``call.name`` / ``call.arguments`` or
+    unpack ``name, arguments = call``.
+    """
+
+    name: str
+    arguments: dict
+
+
+class ToolNameUnavailable(RuntimeError):
+    """The backend cannot report which tool the model selected.
+
+    The director loop treats this as a capability signal and falls back to the
+    legacy forced ``decide`` call; it is not a provider failure.
+    """
+
+
+class ToolArgumentsError(RuntimeError):
+    """The selected tool's ``arguments`` blob could not be decoded.
+
+    Kept distinct from transport errors so a malformed argument payload is an
+    observation the director can recover from, not a run-level failure.
+    """
+
+    def __init__(self, message: str, *, tool: str = "") -> None:
+        super().__init__(message)
+        self.tool = tool
+
+
+def supports_tool_selection(provider: object) -> bool:
+    """Whether ``provider`` can tell the loop which of several tools was called.
+
+    A provider may declare ``reports_tool_name`` explicitly. If it does not, a
+    provider that overrides ``chat_tool_call`` is assumed capable; a provider
+    that only implements ``chat_function_call`` is not. Wrappers forward the
+    answer for their inner provider (see ``core.agent.budget.CountingChat``).
+    """
+    declared = getattr(provider, "reports_tool_name", None)
+    if isinstance(declared, bool):
+        return declared
+    method = getattr(type(provider), "chat_tool_call", None)
+    return method is not None and method is not ChatProvider.chat_tool_call
+
+
+def _tool_choice_for(tools: list[dict]) -> dict | str:
+    """Force the only offered tool; otherwise let the model pick one."""
+    if len(tools) == 1 and isinstance(tools[0], dict):
+        name = str(tools[0].get("function", {}).get("name") or "")
+        if name:
+            return {"type": "function", "function": {"name": name}}
+    return "auto"
 
 
 class ChatProvider(ABC):
@@ -43,6 +102,10 @@ class ChatProvider(ABC):
 
     # Subclasses declare the model identifier for config display.
     model: str = ""
+    # ``None`` means "not declared": callers then check whether the subclass
+    # overrides ``chat_tool_call``. A provider that parses the selected function
+    # name sets this True; one that only returns arguments may set it False.
+    reports_tool_name: bool | None = None
 
     @abstractmethod
     async def chat_function_call(
@@ -70,9 +133,46 @@ class ChatProvider(ABC):
         """
         ...
 
+    async def chat_tool_call(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        model: str | None = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 4.0,
+    ) -> ToolCall:
+        """Return the selected function name and its parsed arguments.
+
+        The base implementation only supports a single forced tool: it calls
+        ``chat_function_call`` and takes the name from the one schema it was
+        given. A provider that parses the name from a multi-tool response
+        overrides this and sets ``reports_tool_name = True``. Providers that
+        cannot do either keep the legacy single-``decide`` path.
+        """
+        if len(tools) != 1:
+            raise ToolNameUnavailable(
+                "this chat provider cannot report which of several tools was selected"
+            )
+        function = tools[0].get("function", {}) if isinstance(tools[0], dict) else {}
+        name = str(function.get("name") or "")
+        if not name:
+            raise ToolNameUnavailable("the tool schema has no function name")
+        arguments = await self.chat_function_call(
+            messages,
+            tools,
+            {"type": "function", "function": {"name": name}},
+            model=model,
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+        )
+        return ToolCall(name=name, arguments=arguments)
+
 
 class AgnesChatAPI(ChatProvider):
     """Agnes chat API wrapper (forced function calling -> structured JSON)."""
+
+    reports_tool_name = True
 
     def __init__(self, api_key: str, model: str = "agnes-3.0-flash"):
         self.api_key = api_key
@@ -131,6 +231,77 @@ class AgnesChatAPI(ChatProvider):
         )
         return self._parse_tool_args(resp)
 
+    async def chat_tool_call(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        model: str | None = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 4.0,
+    ) -> ToolCall:
+        """Let the model choose one of ``tools`` and report which it called."""
+        choice = _tool_choice_for(tools)
+        payload = {
+            "model": model or self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": choice,
+        }
+        selected = "auto" if isinstance(choice, str) else choice["function"]["name"]
+        logger.info(f"[AgnesChat] tool call -> {selected}")
+
+        def _collect(*, status_code, response, attempt, exc=None, final=False):
+            collect_provider_error(
+                "",
+                status_code=status_code,
+                response=response,
+                attempt=attempt,
+                exc=exc,
+                final=final,
+                model_type="chat",
+            )
+
+        resp = await retryable_post(
+            provider_tag="[AgnesChat]",
+            url=f"{self.base_url}/chat/completions",
+            headers=self.headers,
+            json_payload=payload,
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            size=None,
+            bucket="chat",
+            collect=_collect,
+        )
+        return self._parse_tool_call(resp)
+
+    @staticmethod
+    def _parse_tool_call(resp: Response) -> ToolCall:
+        """Parse both the selected function name and its arguments."""
+        result = resp.json()
+
+        if "error" in result:
+            err = result["error"]
+            raise RuntimeError(f"Agnes chat error: {err.get('message', err)}")
+
+        choices = result.get("choices", [])
+        if not choices:
+            raise RuntimeError("Agnes chat: no choices returned")
+        msg = choices[0].get("message", {})
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            raise RuntimeError(f"Agnes chat: no tool_calls in response: {json.dumps(msg)[:300]}")
+        function = calls[0].get("function") or {}
+        name = str(function.get("name") or "")
+        if not name:
+            raise RuntimeError("Agnes chat: tool call has no function name")
+        args_raw = function.get("arguments")
+        try:
+            arguments = decode_tool_arguments(args_raw)
+        except RuntimeError as e:
+            raise ToolArgumentsError(str(e).replace("chat:", "Agnes chat:", 1), tool=name) from e
+        return ToolCall(name=name, arguments=arguments)
+
     @staticmethod
     def _parse_tool_args(resp: Response) -> dict:
         result = resp.json()
@@ -150,6 +321,8 @@ class AgnesChatAPI(ChatProvider):
         try:
             return decode_tool_arguments(args_raw)
         except RuntimeError as e:
+            # Preserve the legacy exception type and message; only the new
+            # ``chat_tool_call`` path distinguishes undecodable arguments.
             raise RuntimeError(str(e).replace("chat:", "Agnes chat:", 1)) from e
 
 
@@ -161,6 +334,8 @@ class OpenAICompatChatProvider(ChatProvider):
     most compat gateways share this shape, which is exactly why the abstraction
     exists.
     """
+
+    reports_tool_name = True
 
     def __init__(
         self,
@@ -222,6 +397,50 @@ class OpenAICompatChatProvider(ChatProvider):
             collect=_collect,
         )
         return AgnesChatAPI._parse_tool_args(resp)
+
+    async def chat_tool_call(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        *,
+        model: str | None = None,
+        max_retries: int = 3,
+        retry_base_delay: float = 4.0,
+    ) -> ToolCall:
+        """Let the model choose one of ``tools`` and report which it called."""
+        choice = _tool_choice_for(tools)
+        payload = {
+            "model": model or self.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": choice,
+        }
+        selected = "auto" if isinstance(choice, str) else choice["function"]["name"]
+        logger.info(f"[OpenAICompatChat] tool call -> {selected}")
+
+        def _collect(*, status_code, response, attempt, exc=None, final=False):
+            collect_provider_error(
+                "",
+                status_code=status_code,
+                response=response,
+                attempt=attempt,
+                exc=exc,
+                final=final,
+                model_type="chat",
+            )
+
+        resp = await retryable_post(
+            provider_tag="[OpenAICompatChat]",
+            url=f"{self.base_url}/chat/completions",
+            headers=self.headers,
+            json_payload=payload,
+            max_retries=max_retries,
+            retry_base_delay=retry_base_delay,
+            size=None,
+            bucket="chat",
+            collect=_collect,
+        )
+        return AgnesChatAPI._parse_tool_call(resp)
 
 
 def get_chat_provider(

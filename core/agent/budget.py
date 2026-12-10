@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from core.agent.state import AgentState, now_iso
-from core.api import ChatProvider
+from core.api import ChatProvider, supports_tool_selection
 
 IMAGE_ACTIONS = frozenset({"render_panel", "redraw_panel"})
 CHAT_ACTIONS = frozenset({"extract_cast", "build_bible", "plan_pages", "review_panel"})
@@ -146,19 +146,29 @@ class CountingChat(ChatProvider):
         self.inner = inner
         self.state = state
         self.model = getattr(inner, "model", "")
+        # Resolve the capability once so a wrapper around a legacy provider
+        # keeps using the single forced ``decide`` call.
+        self.reports_tool_name = supports_tool_selection(inner)
 
-    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+    def _charge(self) -> None:
         remaining = self.state.remaining_chats()
         if remaining is not None and remaining <= 0:
             raise ChatBudgetExceeded(
                 f"chat budget spent ({self.state.chat_calls}/{self.state.chat_budget})"
             )
         self.state.chat_calls += 1
+
+    async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        self._charge()
         return await self.inner.chat_function_call(messages, tools, tool_choice, **kwargs)
+
+    async def chat_tool_call(self, messages, tools, **kwargs):
+        self._charge()
+        return await self.inner.chat_tool_call(messages, tools, **kwargs)
 
     def __getattr__(self, name: str):
         # Only reached for attributes this wrapper does not define. Guard the
-        # two instance attributes so construction cannot recurse.
+        # instance attributes set in ``__init__`` so construction cannot recurse.
         if name in {"inner", "state"}:
             raise AttributeError(name)
         return getattr(self.inner, name)

@@ -150,7 +150,8 @@ DECIDE_CHOICE = {"type": "function", "function": {"name": "decide"}}
 REVIEW_CHOICE = {"type": "function", "function": {"name": "review_panel"}}
 
 DIRECTOR_PROMPT = """\
-You direct a novel-to-comic production. Each turn you must call decide exactly once.
+You direct a novel-to-comic production. Each turn you must call exactly one tool:
+{tool_contract}
 Choose from the state you are shown. Do not repeat a step the state already finished.
 
 Actions:
@@ -193,8 +194,12 @@ Rules:
 - Do not claim quality you did not check. review_panel is the evidence for one panel,
   check_structure is the evidence for the run, and letter_pages reports source fidelity.
 - If a budget or a gate stops you, say so with ask_user or finish. Never invent completion.
-- Never set done=true. Only a delegated worker ends its own bounded run.
+- Never set done=true on a decide payload. Only a delegated worker ends its own
+  bounded run (through its report_done tool, or done=true on the legacy path).
 """
+
+TOOL_CONTRACT_DIRECT = "one of the production tools you are given, with that tool's own arguments"
+TOOL_CONTRACT_DECIDE = "the decide function once, with the action name and that action's arguments"
 
 
 def _elements(state: AgentState) -> StoryElements:

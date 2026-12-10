@@ -299,11 +299,12 @@ comic_out/<project_id>/
 | File | Role |
 |---|---|
 | `core/agent/loop.py` | Turn loop, stop/budget enforcement, checkpoint, `status_text` |
-| `core/agent/tools.py` | The fourteen production actions plus opt-in `delegate`; each mutates `AgentState` and returns an observation |
+| `core/agent/toolset.py` | Closed per-action tool schemas for the fourteen production actions plus opt-in `delegate`; normalizes a selected tool into the dispatcher |
+| `core/agent/tools.py` | The production actions' prompt and dispatcher; each mutates `AgentState` and returns an observation |
 | `core/agent/team.py` | Bounded specialist worker loop and handoff record; same state/tools, no export/finish/ask/alias/delegate |
 | `core/agent/roles.py` | Closed role catalog (screenwriter, painter, letterer, reviewer) and allowed actions |
 | `core/agent/operator.py` | Model-free local export/letter/structure/gates/roles operations for MCP and operators |
-| `core/agent/state.py` | `agent_state.json` schema 6: budgets, bible rows, panels + CAS keys, lettering, gates, knowledge refs/rounds + digests, handoffs, chapter scope, structure evidence |
+| `core/agent/state.py` | `agent_state.json` schema 6: budgets, bible rows, panels + CAS keys, lettering, gates, knowledge refs/rounds + digests, handoffs, chapter scope, structure evidence, bounded `recent_turns` |
 | `core/agent/budget.py` | Image/chat accounting, `CountingChat`, stop decisions, stop-file resolution |
 | `core/agent/gates.py` | Alias candidates, review/coverage/export gates |
 | `core/agent/trace.py` | `agent_trace.jsonl` writer/reader (turn/worker_turn/handoff; action + arguments + observation + budgets) and the deterministic episode summary |

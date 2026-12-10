@@ -106,7 +106,7 @@ Operator flags:
 | `--out DIR` | Run directory, default `comic_out/agent`; resume uses `agent_state.json` there |
 | `--book PATH` | Source novel for a fresh run; default `examples/scene1.txt` |
 | `--image-budget N` | Hard cap on panel image calls for the run (default 4) |
-| `--chat-budget N` | Cap on chat calls (decide, extract, bible, plan, review); 0 = unlimited |
+| `--chat-budget N` | Cap on chat calls (director tool or `decide`, extract, bible, plan, review); 0 = unlimited |
 | `--max-turns N` | Cap on director decisions (default 16) |
 | `--deadline-minutes N` | Pause at a wall-clock deadline; 0 = none |
 | `--stop-file PATH` | Pause at the next turn boundary when this file exists |
@@ -142,8 +142,11 @@ Operator flags:
   unreviewed panel under `--require-review`, or a planned panel that was never
   drawn. `check_structure` records the evidence and the checkpoint's `gates`
   shows the current block and why.
-- The director's production actions are these fourteen (`core/agent/tools.py`),
-  plus `delegate` only when `--team` is on:
+- The director's closed tool surface is these fourteen production actions plus
+  opt-in `delegate` (`core/agent/toolset.py`). Each is its own schema; providers
+  that can report the selected function name let the model choose one,
+  otherwise the loop falls back to the single `decide` tool. `delegate` is
+  refused unless `--team` is on:
 
 | Action | Cost | Rule |
 |---|---|---|
@@ -161,7 +164,7 @@ Operator flags:
 | `ask_user` | none | Sets `awaiting_user` and `pending_question`; resume with `--answer` |
 | `export` | none (local bind) | pdf, cbz, or png; refused while a gate blocks, and never silently skips an undrawn planned panel |
 | `finish` | none | Only after a gate-clean export; sets `completed` and a summary |
-| `delegate` | chat call(s) | Opt-in `--team`; hands a bounded task to a fixed role. The worker uses the same state/tools and cannot export, finish, ask the user, resolve aliases, or delegate again. Handoffs are in `agent_state.json` and `agent_trace.jsonl`. |
+| `delegate` | chat call(s) | Opt-in `--team`; hands a bounded task to a fixed role. The worker is offered only that role's tools plus `report_done`, uses the same state, and cannot export, finish, ask the user, resolve aliases, or delegate again. Handoffs are in `agent_state.json` and `agent_trace.jsonl`. |
 
 Do not invent action names outside this list, and do not claim lettering or a
 gate was satisfied unless `letter_pages`/`check_structure` ran and said so.

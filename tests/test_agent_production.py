@@ -17,7 +17,7 @@ from PIL import Image
 
 from core.agent.loop import fresh_state, run_comic_agent
 from core.agent.state import AgentState
-from core.api import ChatProvider, ImageOutput
+from core.api import ChatProvider, ImageOutput, ToolCall
 
 SOURCE = "第一章\n祥子望着骆驼。\n骆驼祥子笑了。"
 
@@ -64,8 +64,21 @@ def _page_payload(*, dialogue: str = "骆驼祥子笑了", caption: str = "祥�
     }
 
 
+def _scripted_call(item: dict) -> ToolCall:
+    """Accept either an explicit ``tool`` script row or a legacy action row."""
+    if "tool" in item:
+        return ToolCall(str(item["tool"]), dict(item.get("arguments") or {}))
+    name = str(item.get("action") or "")
+    if item.get("done"):
+        return ToolCall("report_done", {"summary": str(item.get("summary") or "")})
+    arguments = {key: value for key, value in item.items() if key not in {"action", "done"}}
+    return ToolCall(name, arguments)
+
+
 class ScriptedChat(ChatProvider):
     """Answers each forced tool by name; a list per tool lets a stage retry."""
+
+    reports_tool_name = True
 
     def __init__(self, decisions, *, bible=None, page=None, reviews=None, cast=None):
         self.decisions = list(decisions)
@@ -74,6 +87,13 @@ class ScriptedChat(ChatProvider):
         self.reviews = list(reviews or [])
         self.cast = cast or [{"name": "祥子", "l1_prompt": "a young rickshaw puller"}]
         self.calls: list[tuple[str, list[dict]]] = []
+
+    async def chat_tool_call(self, messages, tools, **kwargs):
+        if not self.decisions:
+            raise AssertionError("director asked for a turn the script does not have")
+        call = _scripted_call(self.decisions.pop(0))
+        self.calls.append((call.name, messages))
+        return call
 
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
         name = tool_choice["function"]["name"]

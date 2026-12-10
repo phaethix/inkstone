@@ -1,9 +1,9 @@
 """Bounded specialist workers over the same comic production state.
 
 The supervisor delegates one task to one fixed-role worker. The worker sees the
-same ``AgentState`` and calls the same stage tools, but its action allowlist is
-closed by :mod:`core.agent.roles`. It cannot ask the user, resolve an alias,
-export, finish, or delegate again; those belong to the supervisor and the human.
+same ``AgentState`` and calls the same stage tools, but it is offered only the
+tool schemas its role allows. It cannot ask the user, resolve an alias, export,
+finish, or delegate again; those belong to the supervisor and the human.
 
 A worker turn is not a director turn: it does not consume ``max_turns``. Every
 worker chat call still goes through ``CountingChat`` and the shared chat budget,
@@ -20,9 +20,25 @@ from pathlib import Path
 
 from core.agent.budget import ChatBudgetExceeded, StopDecision, stop_before_worker_turn
 from core.agent.roles import ROLE_NAMES, role_spec
-from core.agent.state import AgentState, Handoff, now_iso
-from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, Decision, execute
+from core.agent.state import AgentState, Handoff, bounded_arguments, now_iso
+from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, execute
+from core.agent.toolset import (
+    REPORT_DONE_TOOL_NAME,
+    ToolCallError,
+    ToolTurn,
+    normalize_decision,
+    normalize_report_done,
+    normalize_tool_call,
+    split_tool_call,
+    supplied_arguments,
+    worker_tool_schemas,
+)
 from core.agent.trace import append_handoff, append_worker_turn
+from core.api.chat_provider import (
+    ToolArgumentsError,
+    ToolNameUnavailable,
+    supports_tool_selection,
+)
 
 WORKER_PROMPT = """\
 You are a specialist worker in a comic production, working under a supervising
@@ -32,19 +48,30 @@ director. The director delegated this task:
 Your role: {role}
 {role_prompt}
 
-Allowed actions for this role (nothing else):
+Allowed production actions for this role (nothing else):
 {allowed}
 
 Rules:
-- Call decide exactly once per turn. Do not call a tool directly.
-- Set done=true and put a one-line result in summary when the task is finished
-  or cannot proceed. The action you send with done=true is ignored.
+{tool_rules}
 - Never ask the user, export, finish, resolve an alias, or delegate. The
   supervisor owns those.
 - Do not invent completion. Report what you did in the observation.
-- If the state lacks something you need, say so in summary with done=true.
+- If the state lacks something you need, finish the delegation and say so.
 
 Current state:
+"""
+
+WORKER_RULES_DIRECT = """\
+- Call exactly one of the allowed production tools per turn, using that tool's
+  own arguments.
+- Call report_done with a one-line summary when the task is finished or cannot
+  proceed.
+"""
+
+WORKER_RULES_DECIDE = """\
+- Call decide exactly once per turn. Do not call a tool directly.
+- Set done=true and put a one-line result in summary when the task is finished
+  or cannot proceed. The action you send with done=true is ignored.
 """
 
 
@@ -57,7 +84,13 @@ class WorkerOutcome:
     summary: str = ""
 
 
-def _decision_messages(state: AgentState, role: str, task: str, remaining: int) -> list[dict]:
+def _decision_messages(
+    state: AgentState,
+    role: str,
+    task: str,
+    remaining: int,
+    tool_rules: str,
+) -> list[dict]:
     spec = role_spec(role)
     assert spec is not None
     prompt = WORKER_PROMPT.format(
@@ -65,6 +98,7 @@ def _decision_messages(state: AgentState, role: str, task: str, remaining: int) 
         role=spec.name,
         role_prompt=spec.prompt,
         allowed=", ".join(spec.actions),
+        tool_rules=tool_rules.strip(),
     )
     prompt += state.prompt_view()
     prompt += f"\n\nYou have at most {remaining} worker turn(s) left in this delegation."
@@ -72,6 +106,118 @@ def _decision_messages(state: AgentState, role: str, task: str, remaining: int) 
         {"role": "system", "content": prompt},
         {"role": "user", "content": f"Complete the delegated {spec.name} task."},
     ]
+
+
+async def _worker_decide(chat, state: AgentState, spec, task: str, remaining: int) -> ToolTurn:
+    """Ask a worker for one bounded turn, normalizing either tool path.
+
+    The direct path offers only the role's production tools plus the
+    ``report_done`` control tool. The legacy path keeps the forced ``decide``
+    call for providers that cannot report the selected function name.
+    """
+    if supports_tool_selection(chat):
+        try:
+            call = await chat.chat_tool_call(
+                _decision_messages(state, spec.name, task, remaining, WORKER_RULES_DIRECT),
+                worker_tool_schemas(spec.actions),
+            )
+        except ToolNameUnavailable:
+            pass
+        except ToolArgumentsError as exc:
+            return ToolTurn(
+                tool=exc.tool or "decide",
+                refused=True,
+                error=str(exc),
+            )
+        else:
+            name, arguments = split_tool_call(call)
+            return _worker_turn(name, arguments, allowed=spec.actions)
+
+    messages = _decision_messages(state, spec.name, task, remaining, WORKER_RULES_DECIDE)
+    try:
+        raw = await chat.chat_function_call(messages, [DECIDE_TOOL], DECIDE_CHOICE)
+    except ToolArgumentsError as exc:
+        return ToolTurn(
+            tool=exc.tool or "decide",
+            refused=True,
+            error=str(exc),
+        )
+    return _worker_legacy_turn(raw)
+
+
+def _worker_turn(
+    name: str,
+    arguments: object,
+    *,
+    allowed: tuple[str, ...],
+) -> ToolTurn:
+    if name == REPORT_DONE_TOOL_NAME:
+        try:
+            done = normalize_report_done(arguments)
+        except ToolCallError as exc:
+            return ToolTurn(
+                tool=REPORT_DONE_TOOL_NAME,
+                arguments=supplied_arguments(arguments),
+                refused=True,
+                error=exc.reason,
+            )
+        return ToolTurn(
+            tool=REPORT_DONE_TOOL_NAME,
+            arguments=supplied_arguments(arguments),
+            done=True,
+            summary=done.summary.strip(),
+        )
+    # Compatibility with a scripted provider that returns an allowed production
+    # tool plus the old ``done`` flag instead of calling report_done. A
+    # disallowed tool falls through to the allowlist check and is an
+    # observation, not a silent completion.
+    if isinstance(arguments, dict) and arguments.get("done") is True and name in allowed:
+        return ToolTurn(
+            tool=(name or "").strip() or "done",
+            arguments={
+                key: value for key, value in arguments.items() if key not in {"done", "summary"}
+            },
+            done=True,
+            summary=str(arguments.get("summary") or "").strip(),
+        )
+    try:
+        decision = normalize_tool_call(name, arguments)
+    except ToolCallError as exc:
+        return ToolTurn(
+            tool=exc.tool or (name or "").strip(),
+            arguments=supplied_arguments(arguments),
+            refused=True,
+            error=exc.reason,
+        )
+    return ToolTurn(
+        tool=decision.action,
+        arguments=supplied_arguments(arguments),
+        decision=decision,
+    )
+
+
+def _worker_legacy_turn(raw: object) -> ToolTurn:
+    try:
+        decision = normalize_decision(raw)
+    except ToolCallError as exc:
+        return ToolTurn(
+            tool=exc.tool or "decide",
+            arguments=supplied_arguments(raw),
+            refused=True,
+            error=exc.reason,
+        )
+    if decision.done:
+        return ToolTurn(
+            tool="done",
+            arguments=supplied_arguments(raw),
+            done=True,
+            summary=decision.summary.strip(),
+        )
+    return ToolTurn(
+        tool=decision.action,
+        arguments=supplied_arguments(raw),
+        decision=decision,
+    )
 
 
 def _new_handoff(state: AgentState, role: str, task: str) -> Handoff:
@@ -133,12 +279,7 @@ async def run_worker(
         remaining = max(1, state.max_worker_turns - worker_turn + 1)
         started = time.monotonic()
         try:
-            raw = await chat.chat_function_call(
-                _decision_messages(state, spec.name, task, remaining),
-                [DECIDE_TOOL],
-                DECIDE_CHOICE,
-            )
-            decision = Decision.model_validate(raw)
+            turn = await _worker_decide(chat, state, spec, task, remaining)
         except ChatBudgetExceeded as exc:
             stop = StopDecision("chat_budget", str(exc))
             handoff.status = "stopped"
@@ -150,13 +291,57 @@ async def run_worker(
             handoff.reason = f"{type(exc).__name__}: {exc}"
             break
 
-        if decision.done:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        if turn.done:
             handoff.status = "completed"
             completed_early = True
-            result_summary = decision.summary.strip() or f"{spec.name} reported done"
+            result_summary = turn.summary or f"{spec.name} reported done"
             handoff.turns = worker_turn - 1
+            state.record_turn(
+                tool=turn.tool or REPORT_DONE_TOOL_NAME,
+                arguments=bounded_arguments(turn.arguments),
+                observation=result_summary,
+                actor=spec.name,
+            )
+            append_worker_turn(
+                state,
+                handoff_id=handoff.handoff_id,
+                role=spec.name,
+                worker_turn=worker_turn,
+                action=turn.tool or REPORT_DONE_TOOL_NAME,
+                observation=result_summary,
+                arguments=bounded_arguments(turn.arguments),
+                duration_ms=duration_ms,
+            )
             break
 
+        if turn.refused or turn.decision is None:
+            observation = turn.error or "the worker did not select a production tool"
+            tool = (turn.tool or "invalid_tool")[:120]
+            handoff.turns = worker_turn
+            observations.append(observation)
+            state.observations.append(f"{spec.name}/{tool}: {observation}")
+            state.record_turn(
+                tool=tool,
+                arguments=bounded_arguments(turn.arguments),
+                observation=observation,
+                refused=True,
+                actor=spec.name,
+            )
+            append_worker_turn(
+                state,
+                handoff_id=handoff.handoff_id,
+                role=spec.name,
+                worker_turn=worker_turn,
+                action=tool,
+                observation=observation,
+                arguments=bounded_arguments(turn.arguments),
+                duration_ms=duration_ms,
+                refused=True,
+            )
+            continue
+
+        decision = turn.decision
         actions.append(decision.action)
         if decision.action not in spec.actions:
             observation = (
@@ -165,6 +350,13 @@ async def run_worker(
             handoff.turns = worker_turn
             observations.append(observation)
             state.observations.append(f"{spec.name}/{decision.action}: {observation}")
+            state.record_turn(
+                tool=decision.action,
+                arguments=bounded_arguments(turn.arguments),
+                observation=observation,
+                refused=True,
+                actor=spec.name,
+            )
             append_worker_turn(
                 state,
                 handoff_id=handoff.handoff_id,
@@ -172,8 +364,9 @@ async def run_worker(
                 worker_turn=worker_turn,
                 action=decision.action,
                 observation=observation,
-                arguments=decision.model_dump(exclude_defaults=True),
-                duration_ms=int((time.monotonic() - started) * 1000),
+                arguments=bounded_arguments(turn.arguments),
+                duration_ms=duration_ms,
+                refused=True,
             )
             continue
 
@@ -192,6 +385,12 @@ async def run_worker(
         handoff.turns = worker_turn
         observations.append(observation)
         state.observations.append(f"{spec.name}/{decision.action}: {observation}")
+        state.record_turn(
+            tool=decision.action,
+            arguments=bounded_arguments(turn.arguments),
+            observation=observation,
+            actor=spec.name,
+        )
         append_worker_turn(
             state,
             handoff_id=handoff.handoff_id,
@@ -199,7 +398,7 @@ async def run_worker(
             worker_turn=worker_turn,
             action=decision.action,
             observation=observation,
-            arguments=decision.model_dump(exclude_defaults=True),
+            arguments=bounded_arguments(turn.arguments),
             duration_ms=int((time.monotonic() - started) * 1000),
         )
         if on_event is not None:

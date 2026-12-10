@@ -5,7 +5,11 @@ from core.api.chat_provider import (
     AgnesChatAPI,
     ChatProvider,
     OpenAICompatChatProvider,
+    ToolArgumentsError,
+    ToolCall,
+    ToolNameUnavailable,
     get_chat_provider,
+    supports_tool_selection,
 )
 from core.api.image_provider import (
     ImageProvider,
@@ -22,5 +26,9 @@ __all__ = [
     "AgnesChatAPI",
     "ChatProvider",
     "OpenAICompatChatProvider",
+    "ToolArgumentsError",
+    "ToolCall",
+    "ToolNameUnavailable",
     "get_chat_provider",
+    "supports_tool_selection",
 ]

@@ -15,7 +15,7 @@ For a first run in under 15 minutes see
 flowchart TD
     CLI["inkstone agent"] --> LOOP["director loop<br/>core/agent/loop.py"]
     WEB["Web Agent skeleton<br/>/agent"] -.-> LOOP
-    LOOP -->|"decide(action, args)"| MODEL["chat model"]
+    LOOP -->|"tool(name, args)<br/>decide fallback"| MODEL["chat model"]
     LOOP --> BUDGET["budgets + deadline<br/>core/agent/budget.py"]
     LOOP --> GATES["human gates<br/>core/agent/gates.py"]
     LOOP --> STATE["agent_state.json<br/>(atomic, per turn)"]
@@ -38,9 +38,9 @@ clear a gate, or write the checkpoint.
 
 ### The tool set is fixed
 
-The model calls `decide` exactly once per turn with one of these actions:
+Each production action is its own tool schema, and the model calls one per turn:
 
-| Action | Cost | Runs |
+| Tool | Cost | Runs |
 |---|---|---|
 | `read_chapter` | — | `core.comic.segmentation.source_units`; returns a bounded excerpt |
 | `extract_cast` | 1 chat | `screenwriter.extract_story_elements` |
@@ -58,10 +58,27 @@ The model calls `decide` exactly once per turn with one of these actions:
 | `finish` | — | requires a successful export and clear gates |
 | `delegate` | worker chat calls | opt-in only (`--team`); hands a bounded task to a fixed role, which uses the same tools and state |
 
-An action outside this `Literal` is rejected by the schema; the dispatcher
-refuses it again at runtime. There is no dynamic tool creation and no generic
-agent runtime. The optional specialist workers are fixed comic roles, not a
-plugin system.
+`core/agent/toolset.py` builds one schema per action with only the arguments
+that action uses, and normalizes the selected name plus arguments into the same
+`Decision` and `execute` path. The registry is checked against the dispatcher's
+closed `ActionName` list at import, so neither list can grow alone. There is no
+dynamic tool creation and no generic agent runtime. The optional specialist
+workers are fixed comic roles, not a plugin system.
+
+**Provider capability.** Agnes and OpenAI-compatible providers return the name
+of the function the model selected (`chat_tool_call`), so the director can
+choose among the production tools. A backend that can only return the argument
+dict, or can only force one function, falls back to the old single `decide`
+tool; the `action` field and its arguments are decoded through the same
+normalizer. The loop does not claim the model chose among tools when the
+provider cannot report the name.
+
+**Invalid calls are observations.** An unknown tool, a tool outside a worker's
+role, or arguments that fail schema validation never reaches `execute`: the
+loop records an observation naming the problem, appends a `refused: true` trace
+row, persists the checkpoint, and lets the next turn choose a legal tool. A
+provider transport failure, chat-budget stop, operator stop file, or deadline
+still stops the run as before.
 
 ## Optional multi-agent mode
 
@@ -82,15 +99,21 @@ bounded task to one fixed worker:
 | `letterer` | `letter_pages` |
 | `reviewer` | `review_panel`, `check_structure`, `retrieve_knowledge` |
 
+A worker is offered only its role's tool schemas, plus the `report_done`
+control tool that ends the bounded delegation (it is not a production action
+and has no side effect on the comic). The allowlist is still enforced in code
+after the response: a disallowed tool returned anyway becomes an observation
+and does not execute.
+
 Workers share the same `AgentState` and tool implementations. They cannot ask
 the user, resolve an alias, export, finish, or delegate again. Every handoff is
 written to `agent_state.json` (`handoffs`) and `agent_trace.jsonl`
 (`kind: handoff`, plus `kind: worker_turn` per worker decision, with role,
-handoff id, action, arguments, observation and counters). The review manifest's
-`agent.team` block records the same handoffs. Worker chat calls count against the
-shared chat budget and image calls against the shared image budget; a worker's
-own turn limit does not stop the supervisor, while the operator stop file,
-deadline and chat budget do.
+handoff id, action, arguments, observation, refusal flag and counters). The
+review manifest's `agent.team` block records the same handoffs. Worker chat calls
+count against the shared chat budget and image calls against the shared image
+budget; a worker's own turn limit does not stop the supervisor, while the
+operator stop file, deadline and chat budget do.
 
 Default is off: a plain `inkstone agent` is the single-director path, so existing
 demos, checkpoints and CI remain valid.
@@ -100,7 +123,7 @@ demos, checkpoints and CI remain valid.
 | Flag | Counts | On exhaustion |
 |---|---|---|
 | `--image-budget N` | panel image calls | the draw is refused as an observation; the director may still letter / check / export what exists |
-| `--chat-budget N` | every forced chat call (decide, extract, bible, plan, review) | pause before the next call, `stop_reason: chat_budget` |
+| `--chat-budget N` | every chat call (director tool or `decide`, extract, bible, plan, review) | pause before the next call, `stop_reason: chat_budget` |
 | `--max-turns N` | director decisions | pause between turns, `stop_reason: turn_limit` |
 | `--deadline-minutes N` | wall clock from the checkpoint start | pause before the next turn, `stop_reason: deadline` |
 | `--stop-file PATH` | existence of a file | pause at the next turn boundary, `stop_reason: operator_stop` |
@@ -139,9 +162,10 @@ comic_out/agent/
 ├── agent_state.json      checkpoint (schema 6): budgets, cast, bible rows,
 │                         pages, panels + review verdicts, lettering stats,
 │                         gates, knowledge refs/rounds + digests, handoffs,
-│                         structure evidence
+│                         structure evidence, recent_turns
 ├── agent_trace.jsonl     one line per supervisor turn, plus worker_turn and
-│                         handoff records (role, task, artifacts), stop/answer lines
+│                         handoff records (role, task, artifacts), stop/answer lines;
+│                         refused calls carry `refused: true`
 ├── runs.jsonl            cross-surface audit: image intent/result/failure,
 │                         gate refusals, export, stops (`source: "agent"`)
 ├── review/
@@ -166,6 +190,17 @@ comic_out/agent/
 log. `runs.jsonl` is shared with `generate`, so one project audit sees both
 surfaces. `review/` and `cas/` use the same layout and manifest schema as the
 batch path; a director panel is not a second-class artifact.
+
+### Bounded recent-turn history
+
+The checkpoint carries `recent_turns` (the last 8 turns): turn number, tool
+name, the accepted or rejected arguments, the bounded observation, `refused`,
+and the actor (`director` or a worker role). The prompt view includes it beside
+`recent_observations`, so the director and workers can see what was just tried
+without replaying prompt bodies. Argument strings and observations are
+truncated; prompt bodies and unread source text are not stored. This is an
+additive field: schema 6 is not renumbered, and an older checkpoint loads with
+an empty list.
 
 ## Memory lifecycle
 
@@ -320,6 +355,11 @@ and only then ask for a confirmed local export. The Agent Skill
   bounded worker catalog, not a general agent runtime. Workers share the
   supervisor's model/provider and budget; per-role model routing is not
   implemented.
+- **Tool-name selection depends on the provider.** Agnes and the
+  OpenAI-compatible provider report the selected function. A backend that only
+  returns tool arguments keeps the legacy single `decide` function; the action
+  and arguments still go through the same dispatcher, but that backend cannot
+  be said to choose among separate tools.
 - **Embedding retrieval is optional and operator-configured.** No default
   endpoint, model or key ships; local `local-hash` embeddings are a lexical
   baseline, not a trained semantic model. Keyword remains the default.
@@ -329,8 +369,8 @@ and only then ask for a confirmed local export. The Agent Skill
 - **Panel budget is 4 per plan**, an experience value like the batch path.
 - **Long books**: `plan_pages` plans everything read in one chapter in one chat
   call and replaces the previous plan; use `--chapter` for isolation.
-- **Model view is bounded** (30 pages, 40 bible rows); beyond that the director
-  sees counts, not every row.
+- **Model view is bounded** (30 pages, 40 bible rows, 8 recent turns); beyond
+  that the director sees counts, not every row or every past turn.
 - **Release train:** `v0.2.0` is tagged; later `main` commits (agentic RAG,
   interventions, MCP plan/draw, chapter scaffolding, Web skeleton) are
   unreleased until the next tag.

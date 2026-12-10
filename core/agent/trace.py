@@ -46,6 +46,7 @@ def turn_record(
     observation: str,
     duration_ms: int = 0,
     arguments: dict | None = None,
+    refused: bool = False,
 ) -> dict:
     record = {
         "kind": "turn",
@@ -61,6 +62,8 @@ def turn_record(
     }
     if arguments:
         record["arguments"] = arguments
+    if refused:
+        record["refused"] = True
     return record
 
 
@@ -84,6 +87,7 @@ def append_turn(
     observation: str,
     duration_ms: int = 0,
     arguments: dict | None = None,
+    refused: bool = False,
 ) -> Path:
     return _append(
         state.out_dir,
@@ -93,6 +97,7 @@ def append_turn(
             observation=observation,
             duration_ms=duration_ms,
             arguments=arguments,
+            refused=refused,
         ),
     )
 
@@ -107,6 +112,7 @@ def worker_turn_record(
     observation: str,
     arguments: dict | None = None,
     duration_ms: int = 0,
+    refused: bool = False,
 ) -> dict:
     """One worker turn. Supervisor turns stay ``kind: turn``."""
     record = {
@@ -125,6 +131,8 @@ def worker_turn_record(
     }
     if arguments:
         record["arguments"] = arguments
+    if refused:
+        record["refused"] = True
     return record
 
 
@@ -168,6 +176,7 @@ def append_worker_turn(
     observation: str,
     arguments: dict | None = None,
     duration_ms: int = 0,
+    refused: bool = False,
 ) -> Path:
     return _append(
         state.out_dir,
@@ -180,6 +189,7 @@ def append_worker_turn(
             observation=observation,
             arguments=arguments,
             duration_ms=duration_ms,
+            refused=refused,
         ),
     )
 

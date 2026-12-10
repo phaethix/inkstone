@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 from core.agent.loop import fresh_state, run_comic_agent
-from core.api import ChatProvider, ImageOutput
+from core.api import ChatProvider, ImageOutput, ToolCall
 
 
 def _png_output() -> ImageOutput:
@@ -30,12 +30,30 @@ class FakeImage:
         return _png_output()
 
 
+def _scripted_call(item: dict) -> ToolCall:
+    """Accept either an explicit ``tool`` script row or a legacy action row."""
+    if "tool" in item:
+        return ToolCall(str(item["tool"]), dict(item.get("arguments") or {}))
+    name = str(item.get("action") or "")
+    if item.get("done"):
+        return ToolCall("report_done", {"summary": str(item.get("summary") or "")})
+    arguments = {key: value for key, value in item.items() if key not in {"action", "done"}}
+    return ToolCall(name, arguments)
+
+
 class ScriptedChat(ChatProvider):
     """Returns the next director decision, or a fixed stage payload, by tool name."""
+
+    reports_tool_name = True
 
     def __init__(self, decisions, reviews=None):
         self.decisions = list(decisions)
         self.reviews = list(reviews or [])
+
+    async def chat_tool_call(self, messages, tools, **kwargs):
+        if not self.decisions:
+            raise AssertionError("director asked for a turn the script does not have")
+        return _scripted_call(self.decisions.pop(0))
 
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
         name = tool_choice["function"]["name"]

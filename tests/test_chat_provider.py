@@ -21,16 +21,16 @@ from core.api.chat_provider import (
     AgnesChatAPI,
     ChatProvider,
     OpenAICompatChatProvider,
+    ToolNameUnavailable,
     get_chat_provider,
+    supports_tool_selection,
 )
 
 
-def _tool_call_body(args, call_n=0):
+def _tool_call_body(args, call_n=0, name="extract"):
     """Build a chat-completion body whose first choice emits one tool call."""
     return {
-        "choices": [
-            {"message": {"tool_calls": [{"function": {"name": "extract", "arguments": args}}]}}
-        ]
+        "choices": [{"message": {"tool_calls": [{"function": {"name": name, "arguments": args}}]}}]
     }
 
 
@@ -111,6 +111,72 @@ def test_agnes_chat_returns_parsed_args(patch_async, monkeypatch):
     )
     assert out == {"characters": [{"name": "方鸿渐"}]}
     assert fake_post.calls["n"] == 1
+
+
+def test_agnes_chat_tool_call_returns_name_and_arguments(patch_async, monkeypatch):
+    body = _tool_call_body(json.dumps({"panel_id": "p1"}), name="render_panel")
+    fake_post = _fake_chat_post([200], body)
+    monkeypatch.setattr(retry_mod, "upstream_post", fake_post)
+    api = AgnesChatAPI(api_key="k")
+    call = asyncio.run(
+        api.chat_tool_call(
+            messages=[{"role": "user", "content": "x"}],
+            tools=[
+                {"type": "function", "function": {"name": "render_panel"}},
+                {"type": "function", "function": {"name": "review_panel"}},
+            ],
+        )
+    )
+    assert call.name == "render_panel"
+    assert call.arguments == {"panel_id": "p1"}
+    # A named two-tuple also unpacks for callers that prefer that shape.
+    name, arguments = call
+    assert (name, arguments) == ("render_panel", {"panel_id": "p1"})
+    assert supports_tool_selection(api) is True
+
+
+def test_openai_compat_chat_tool_call_returns_name_and_arguments(patch_async, monkeypatch):
+    body = _tool_call_body(json.dumps({"chapter_index": 0}), name="read_chapter")
+    fake_post = _fake_chat_post([200], body)
+    monkeypatch.setattr(retry_mod, "upstream_post", fake_post)
+    api = OpenAICompatChatProvider(api_key="k", base_url="https://example.com/v1", model="m")
+    call = asyncio.run(
+        api.chat_tool_call(
+            messages=[{"role": "user", "content": "x"}],
+            tools=[
+                {"type": "function", "function": {"name": "read_chapter"}},
+                {"type": "function", "function": {"name": "plan_pages"}},
+            ],
+        )
+    )
+    assert call.name == "read_chapter"
+    assert call.arguments == {"chapter_index": 0}
+
+
+def test_base_provider_without_tool_name_falls_back_to_one_forced_tool():
+    class OnlyForced(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {"ok": True}
+
+    provider = OnlyForced()
+    assert supports_tool_selection(provider) is False
+    with pytest.raises(ToolNameUnavailable):
+        asyncio.run(
+            provider.chat_tool_call(
+                messages=[],
+                tools=[
+                    {"type": "function", "function": {"name": "a"}},
+                    {"type": "function", "function": {"name": "b"}},
+                ],
+            )
+        )
+    call = asyncio.run(
+        provider.chat_tool_call(
+            messages=[],
+            tools=[{"type": "function", "function": {"name": "a"}}],
+        )
+    )
+    assert call == ("a", {"ok": True})
 
 
 def test_agnes_chat_repairs_broken_outer_arguments(patch_async, monkeypatch):

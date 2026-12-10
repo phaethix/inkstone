@@ -39,6 +39,11 @@ SCHEMA_VERSION = 6
 # pages and cast faster than the budget would suggest.
 MAX_PROMPT_PAGES = 30
 MAX_PROMPT_BIBLE = 40
+# Structured recent turns are a bounded history, not a transcript: enough for
+# the director and a worker to see what was just tried, never a prompt body.
+MAX_RECENT_TURNS = 8
+MAX_TURN_OBSERVATION_CHARS = 600
+MAX_TURN_ARGUMENT_CHARS = 300
 
 AgentStatus = Literal["running", "awaiting_user", "completed", "paused", "error"]
 
@@ -195,6 +200,26 @@ class KnowledgeRound(BaseModel):
     at: str = ""
 
 
+class TurnRecord(BaseModel):
+    """One recent turn kept for the next model view.
+
+    This is the structured tool-call / tool-result history, not a prompt
+    transcript: the tool name, the accepted or rejected arguments, the
+    observation, and whether the call was refused. Observations and argument
+    strings are bounded by the module constants above.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    turn: int = 0
+    tool: str = ""
+    arguments: dict = Field(default_factory=dict)
+    observation: str = ""
+    refused: bool = False
+    actor: str = "director"
+    at: str = ""
+
+
 class Handoff(BaseModel):
     """One supervisor -> specialist worker delegation, written for inspection.
 
@@ -231,6 +256,29 @@ class GateState(BaseModel):
     export_blocked: bool = False
     alias_pending: int = 0
     blocked_reason: str = ""
+
+
+def _bounded_value(value, depth: int = 0):
+    """Shrink a history argument value without keeping prompt or source bodies."""
+    if isinstance(value, str):
+        if len(value) <= MAX_TURN_ARGUMENT_CHARS:
+            return value
+        return value[:MAX_TURN_ARGUMENT_CHARS] + "…"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if depth >= 3:
+        return "…"
+    if isinstance(value, dict):
+        return {str(key): _bounded_value(item, depth + 1) for key, item in list(value.items())[:12]}
+    if isinstance(value, (list, tuple)):
+        return [_bounded_value(item, depth + 1) for item in list(value)[:8]]
+    return str(value)[:MAX_TURN_ARGUMENT_CHARS]
+
+
+def bounded_arguments(arguments: dict | None) -> dict:
+    """The arguments as stored in ``recent_turns`` (bounded string values)."""
+    bounded = _bounded_value(arguments or {})
+    return bounded if isinstance(bounded, dict) else {}
 
 
 class AgentState(BaseModel):
@@ -289,6 +337,9 @@ class AgentState(BaseModel):
     max_worker_turns: int = 4
     gates: GateState = Field(default_factory=GateState)
     observations: list[str] = Field(default_factory=list)
+    # Additive field: older checkpoints load with an empty history, and schema
+    # 6 is not renumbered for it.
+    recent_turns: list[TurnRecord] = Field(default_factory=list)
     summary: str = ""
     export_path: str = ""
     export_format: str = ""
@@ -344,6 +395,32 @@ class AgentState(BaseModel):
             f"images {self.image_calls}/{self.image_budget}, chat {chat}, "
             f"turns {self.turns}/{self.max_turns}"
         )
+
+    def record_turn(
+        self,
+        *,
+        tool: str,
+        arguments: dict | None,
+        observation: str,
+        refused: bool = False,
+        actor: str = "director",
+    ) -> None:
+        """Append one bounded structured turn for the next model view."""
+        text = observation or ""
+        if len(text) > MAX_TURN_OBSERVATION_CHARS:
+            text = text[:MAX_TURN_OBSERVATION_CHARS] + "…"
+        self.recent_turns.append(
+            TurnRecord(
+                turn=self.turns,
+                tool=str(tool or "")[:120],
+                arguments=bounded_arguments(arguments),
+                observation=text,
+                refused=refused,
+                actor=actor,
+                at=now_iso(),
+            )
+        )
+        self.recent_turns = self.recent_turns[-MAX_RECENT_TURNS:]
 
     # -- lookups ---------------------------------------------------------
 
@@ -539,5 +616,16 @@ class AgentState(BaseModel):
                 ],
             },
             "recent_observations": self.observations[-8:],
+            "recent_turns": [
+                {
+                    "turn": turn.turn,
+                    "tool": turn.tool,
+                    "arguments": turn.arguments,
+                    "observation": turn.observation,
+                    "refused": turn.refused,
+                    "actor": turn.actor,
+                }
+                for turn in self.recent_turns[-MAX_RECENT_TURNS:]
+            ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)

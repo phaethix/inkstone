@@ -20,6 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema 3, as recorded).
 
 ### Added
+- **Per-action tool schemas for the director.** `core/agent/toolset.py` defines
+  one closed schema per production action with only that action's arguments.
+  Agnes and the OpenAI-compatible provider expose `chat_tool_call`, which returns
+  the selected function name plus its parsed arguments; the chosen tool
+  normalizes into the existing `Decision`/`execute` path, so budgets, gates,
+  CAS, review and checkpoints are unchanged.
+- **Role-limited worker tools.** A specialist worker is offered only its role's
+  schemas plus the `report_done` control tool; the allowlist is still enforced
+  after the response, so a disallowed call is an observation with no side effect.
+- **Bounded structured turn history.** `AgentState.recent_turns` keeps the last
+  8 turns (tool, accepted/rejected arguments, bounded observation, refusal flag,
+  actor) and is included in `prompt_view()`. It is additive: schema 6 is not
+  renumbered and older checkpoints load with an empty list.
 - **Agentic retrieval controller.** `core/knowledge/agentic.py` runs bounded
   retrieve → judge sufficiency → reformulate/retrieve-again with a hard
   `--knowledge-rounds` cap, approved-doc filtering and per-round reasons in
@@ -60,6 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `absent`.
 
 ### Changed
+- **Invalid tool calls are recoverable.** An unknown tool or arguments that fail
+  schema validation no longer set the director run to `status=error`; they are
+  recorded as observations, traced with `refused: true`, checkpointed, and the
+  next turn can choose a legal tool. Provider transport failures, chat-budget
+  stops, the operator stop file and the deadline keep their stop behavior.
+- **Legacy `decide` fallback.** A provider that cannot report the selected
+  function name keeps the single forced `decide` tool; `chat_function_call`
+  still returns only the parsed arguments dict.
 - Demo and README now state that the committed offline fixture was recorded with
   a **scripted chat provider and a fake image provider**. It exercises the loop,
   budgets, gates, CAS/review and eval plumbing; it is not evidence of live model
