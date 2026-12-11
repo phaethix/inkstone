@@ -386,3 +386,60 @@ def test_reconciled_stage_outfit_beats_the_derived_cardigan() -> None:
     assert "a brown cardigan" not in adult
     assert "a school dress" in child
     assert "a brown cardigan" not in child
+
+
+def test_a_split_style_guide_does_not_invite_a_split_panel() -> None:
+    state = _related_state()
+    state.style_guide = "cinematic panel composition (splash/inset/diagonal)"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p1",
+            characters=["陌生女人"],
+            setting_ref="a station",
+            action="the seated novelist",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "diagonal" not in lowered
+    assert "split" not in lowered
+    assert "splash" not in lowered
+    assert "one continuous scene" in lowered
+
+
+def test_a_letter_writer_note_does_not_add_the_handwriting_instruction() -> None:
+    state = _related_state()
+    state.source_text = "你，从来也没有认识过我的你啊！"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p4",
+            characters=["陌生女人"],
+            setting_ref="a room",
+            action="the letter writer's face, crying",
+        ),
+        note="the letter writer's face",
+    )
+    lowered = prompt.lower()
+
+    assert "must not be readable as english" not in lowered
+    assert "no letters" in lowered
+
+
+def test_an_actual_letter_close_up_still_gets_the_handwriting_instruction() -> None:
+    state = _related_state()
+    state.source_text = "你，从来也没有认识过我的你啊！"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2",
+            characters=["陌生女人"],
+            setting_ref="a desk",
+            action="close-up of the letter, Chinese handwriting",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "must not be readable as english" in lowered
+    assert "no english words or salutation" in lowered

@@ -155,6 +155,18 @@ _AGE_PHRASE_PATTERNS = (
     ),
     re.compile(r"(?i)\b\d{1,3}\s*(?:y/o|yo)\b"),
     re.compile(
+        r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)\s*"
+        r"(?:(?:-|–|—)?\s*to\s*(?:-|–|—)?|-|–|—)\s*(?:early|mid|late)\s*"
+        r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|"
+        r"eighties|nineties)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:early|mid|late)\s*"
+        r"(?:(?:-|–|—)?\s*to\s*(?:-|–|—)?|-|–|—)\s*(?:early|mid|late)\s*"
+        r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|"
+        r"eighties|nineties)\b"
+    ),
+    re.compile(
         r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)?[-\s]?\s*"
         r"(?:\d0s|teens|twenties|thirties|forties|fifties|sixties|seventies|"
         r"eighties|nineties)\b"
@@ -164,7 +176,8 @@ _AGE_PHRASE_PATTERNS = (
         r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
     ),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
-    re.compile(r"(?i)\b(?:young|youthful|teenage|adolescent|middle-aged|elderly)\b"),
+    re.compile(r"(?i)\bplayful\s+youth\b"),
+    re.compile(r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly)\b"),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
 )

@@ -114,17 +114,38 @@ def normalize_lettering_to_source(text: str | None, source: str) -> str | None:
     for variant in variants:
         if _is_source_span(variant, source):
             return variant
-    # Recover a source sentence only when the paraphrase's opening uniquely
-    # identifies it; otherwise drop the invented wording.
+    # Recover a source sentence when the paraphrase's opening, or a long
+    # shared phrase, uniquely identifies it; otherwise drop the invented
+    # wording rather than pretending it is faithful.
     compact = _compact_lettering(cleaned)
     if len(compact) < 4:
         return None
     prefix = compact[:4]
-    if source.count(prefix) != 1:
+    if source.count(prefix) == 1:
+        recovered = _source_sentence(source, source.find(prefix))
+        if recovered:
+            return recovered
+    caption = _compact_lettering(cleaned.rstrip(_TRAILING_STOPS))
+    minimum = max(6, len(caption) // 3)
+    for size in range(len(caption), minimum - 1, -1):
+        for offset in range(0, len(caption) - size + 1):
+            phrase = caption[offset : offset + size]
+            if source.count(phrase) != 1:
+                continue
+            recovered = _source_sentence(source, source.find(phrase))
+            if recovered:
+                return recovered
+    return None
+
+
+def _source_sentence(source: str, index: int) -> str | None:
+    if not source or index < 0 or index >= len(source):
         return None
-    start = source.find(prefix)
+    start = index
+    while start < len(source) and source[start] in " \t\n":
+        start += 1
     end = start
-    while end < len(source) and source[end] not in "。！？!?":
+    while end < len(source) and source[end] not in "，,；;。！？!?":
         end += 1
     if end < len(source):
         end += 1

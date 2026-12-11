@@ -9,6 +9,7 @@ from core.comic.visual_bible import (
     infer_gender,
     infer_narrative_function,
     stated_present_age,
+    strip_age_phrases,
 )
 from core.schemas import CharacterAsset, PagePanelSpec
 
@@ -190,7 +191,7 @@ def _novelist_state() -> AgentState:
             name="F. 著名的小说家",
             face_lock="young handsome man",
             role="著名小说家，信件接收者",
-            aliases=[],
+            aliases=["R"],
         ),
         "继父（因斯布鲁克商人）": BibleCharacter(
             name="继父（因斯布鲁克商人）",
@@ -288,6 +289,7 @@ def test_reconciled_stage_outfits_are_copied_to_the_row() -> None:
     state = _novelist_state()
     apply_merge(state, "F. 著名的小说家", "F.")
     apply_merge(state, "著名小说家r", "F.")
+    state.bible["F."].face_lock = "about 41 years old, a man"
     canon = CharacterCanon(
         canonical_name="F.",
         aliases=["F. 著名的小说家", "著名小说家r"],
@@ -295,7 +297,11 @@ def test_reconciled_stage_outfits_are_copied_to_the_row() -> None:
         gender="male",
         narrative_function="letter_reader",
         stages=[
-            CharacterStage(stage="adult", outfit_lock="a dark present-day suit"),
+            CharacterStage(
+                stage="adult",
+                outfit_lock="a dark present-day suit",
+                hair_lock="Glossy youthful hair, held back lightly",
+            ),
             CharacterStage(stage="default", outfit_lock="a grey suit"),
         ],
     )
@@ -306,3 +312,52 @@ def test_reconciled_stage_outfits_are_copied_to_the_row() -> None:
     assert row.stage_outfits["adult"] == "a dark present-day suit"
     assert row.outfit_lock == "a dark present-day suit"
     assert row.narrative_function == "letter_reader"
+    assert "youthful" not in row.hair_lock.lower()
+    assert "youthful" not in row.stage_hair["adult"].lower()
+
+
+def test_present_age_removes_a_mid_to_late_twenties_range_and_youthful_hair() -> None:
+    from core.comic.visual_bible import apply_stated_age_to_face_lock
+
+    face = apply_stated_age_to_face_lock(
+        "Young man in his mid-to-late twenties, slim and tall, "
+        "agile, bright and expressive face, charming playful youth, "
+        "glossy youthful hair",
+        41,
+    )
+    hair = strip_age_phrases("Glossy youthful hair, held back lightly, no white, no beard")
+
+    assert "mid-to-" not in face
+    assert "mid-to-late" not in face
+    assert "youthful" not in face.lower()
+    assert "youth" not in face.lower().replace("young", "")
+    assert "about 41 years old" in face
+    assert "youthful" not in hair.lower()
+
+
+def test_a_present_prompt_drops_a_mid_to_late_range_and_youthful_hair() -> None:
+    state = _novelist_state()
+    state.bible["F. 著名的小说家"].face_lock = (
+        "Young man in his mid-to-late twenties, slim and tall, "
+        "agile, bright and expressive face, charming playful youth"
+    )
+    state.bible[
+        "F. 著名的小说家"
+    ].hair_lock = "Glossy youthful hair, held back lightly, no white, no beard"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p1a",
+            characters=["R"],
+            timeline="present",
+            setting_ref="Vienna station",
+            action="Young man in his mid-to-late twenties holding a hat",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "about 41 years old" in lowered
+    assert "mid-to-" not in lowered
+    assert "mid-to-late" not in lowered
+    assert "youthful" not in lowered
+    assert "playful youth" not in lowered

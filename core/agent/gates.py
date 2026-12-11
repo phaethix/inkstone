@@ -142,6 +142,7 @@ def resolve_alias(
         apply_merge(state, match.alias, match.canonical)
         refresh_gates(state)
         return f"merged {match.alias} into {match.canonical}"
+    prune_blocked_aliases(state)
     refresh_gates(state)
     return f"kept {match.alias} and {match.canonical} separate"
 
@@ -176,6 +177,42 @@ def _row_from_character(character, canonical: str, alias: str) -> BibleCharacter
         role=character.role,
         aliases=list(dict.fromkeys([alias, character.name])),
     )
+
+
+def alias_is_blocked(state: AgentState, alias: str, row: BibleCharacter) -> bool:
+    """A kept/pending alias, or another person's name, is not this row's alias."""
+    alias_key = normalize_name(alias)
+    row_key = normalize_name(row.name)
+    if not alias_key:
+        return True
+    if alias_key == row_key:
+        return False
+    for key in state.bible:
+        if normalize_name(key) == alias_key and normalize_name(key) != row_key:
+            return True
+    for character in state.characters:
+        if (
+            normalize_name(character.name) == alias_key
+            and normalize_name(character.name) != row_key
+        ):
+            return True
+    for candidate in state.alias_candidates:
+        alias_key_pair = normalize_name(candidate.alias)
+        canonical_key = normalize_name(candidate.canonical)
+        if alias_key not in {alias_key_pair, canonical_key}:
+            continue
+        other_key = canonical_key if alias_key == alias_key_pair else alias_key_pair
+        if row_key != other_key:
+            continue
+        if candidate.decision != "merge":
+            return True
+    return False
+
+
+def prune_blocked_aliases(state: AgentState) -> None:
+    """Remove kept/pending aliases that were copied onto the wrong row."""
+    for row in state.bible.values():
+        row.aliases = [alias for alias in row.aliases if not alias_is_blocked(state, alias, row)]
 
 
 def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
@@ -351,26 +388,11 @@ def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
         ]
         if len(role_rows) == 1:
             return role_rows[0]
-    # A plan often uses an initial/OCR spelling ("r·") of a longer alias
-    # ("著名小说家r"). Match a short suffix only when exactly one row owns it.
-    if lookup_key and len(lookup_key) <= 3:
-        suffix_rows = [
-            row
-            for row in state.bible.values()
-            if any(
-                normalize_name(candidate).endswith(lookup_key)
-                and len(normalize_name(candidate)) > len(lookup_key)
-                for candidate in (row.name, *row.aliases)
-            )
-        ]
-        if len(suffix_rows) == 1:
-            return suffix_rows[0]
-    # A short initial or a "novelist" spelling should resolve to the only
-    # literary protagonist even before the reconcile alias was recorded.
+    # A descriptive "novelist" spelling can resolve to the only literary
+    # protagonist; a bare short name must be an actual name/alias.
     literary_markers = ("小说家", "作家", "novelist", "author")
-    short_initial = bool(lookup_key) and len(lookup_key) <= 2
     named_literary = any(marker in lookup_key.casefold() for marker in literary_markers)
-    if short_initial or named_literary:
+    if named_literary:
         literary_rows = [
             row
             for row in state.bible.values()

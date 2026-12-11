@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is impossible while image calls remain, returns an observation with the real
   counts and the next production step instead of `awaiting_user`. Genuine
   alias/style/gate questions still pause.
+- **Export runs lettering before it can finish an unlettered plan.** If any
+  planned panel has caption/dialogue/sfx text and the pages are not lettered,
+  ``export`` runs ``letter_pages`` first (no chat budget needed) and binds the
+  lettered pages. If lettering cannot run, export is refused with an observation
+  that says so; a plan with no lettering text still exports art-only. ``finish``
+  refuses an unlettered plan and rewrites a summary that claims a budget or
+  rate-limit stop while chats, turns and images remain and no current
+  rate-limit stop is active.
 - **A reconcile merge never deletes a person when the canonical name is
   missing.** If ``F. 著名的小说家 -> F.`` names a canonical form the cast never
   extracted, the alias character and bible row are renamed to ``F.`` instead of
@@ -33,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   panel that shows him gets his identity block. The same path is used by
   ``resolve_alias`` and by automatic ``build_bible`` merges; unrelated cast
   members such as the stepfather stay separate.
+- **A kept or low-confidence alias never becomes another person's alias.** Low
+  confidence merges are no longer copied onto the canonical row, and
+  ``resolve_alias``/keep prunes the name from the other row. ``bible_row`` no
+  longer treats a short name as the literary protagonist unless it is an actual
+  name or alias: ``old john``, ``约翰``, ``仆人``, ``母亲``, ``儿子``, ``她`` and
+  ``他`` do not resolve to the novelist, while recorded ``R``/``F.`` aliases
+  still do.
 - **Panel prompts no longer repeat a character card against the panel.** The
   drawn prompt uses one identity block per character, lets the panel action and
   setting own scene/pose/clothing, and only suppresses letters when the panel
@@ -55,9 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries ``about 41``. A panel with ``timeline: past`` (or a child/teen stage)
   does not get the adult present age; "young" in a present-day action is
   removed in favour of the locked age, but an elderly servant elsewhere in the
-  same action is preserved. Review refuses to certify a present-age lock that
-  was missing from the draw prompt, and a clearly younger face at the locked
-  age still redraws. Possessive mentions are removed before matching:
+  same action is preserved. Mid-to-late ranges, “youthful hair” and “playful
+  youth” are removed for the present identity; a flashback keeps its younger
+  wording. Review refuses to certify a present-age lock that was missing from
+  the draw prompt, forces a redraw when the prompt still carries youthful
+  wording, and does not accept an “adult face” note as proof of about 41.
+  Possessive mentions are removed before matching:
   “作家的女邻居” and “作家的仆人” no longer inherit the novelist’s gender, age
   or literary role.
 - **Narrative functions follow roles, not the letter genre.** The letter author
@@ -69,7 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit non-defect sentences are dropped; remaining hair text cannot make
   the image model hide a character's head. Real contradictions still keep the
   redraw.
-- **One planned panel is one scene.** Inset-shaped panels get a continuous
+- **One planned panel is one scene.** Split/diagonal/splash style language is
+  removed from the style guide and split action wording becomes “single scene”;
+  the suffix asks for one continuous scene. Inset-shaped panels get a continuous
   single-scene instruction (no borders, gutters or sub-panels), and inset/layout
   wording such as “a small framed inset inside the letter page” or “Outside the
   inset, in the margin:” is removed without leaving “Outside the ,”. The cast
@@ -77,7 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   background servant, the child in the deathbed) with their identity, or stops
   claiming the listed names are the only people. Redraw notes cannot remove a
   person the planned scene shows or replace action/reconciled clothing with the
-  derived outfit lock.
+  derived outfit lock. “The letter writer's face” is a person description, not
+  a letter in the picture; only action/setting writing cues trigger the Chinese
+  handwriting instruction.
 - **The stage is decided from the person, not a possessive setting.** Curly
   and straight apostrophes are normalized, so “Child’s deathbed scene” and
   “Child's deathbed scene” do not tag the adult mother as a child. Chinese

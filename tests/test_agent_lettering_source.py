@@ -8,6 +8,7 @@ from PIL import Image
 
 from core.agent.state import AgentState, ChapterRef, PanelArt
 from core.agent.tools import _letter_pages
+from core.comic.lettering_lang import normalize_lettering_to_source
 from core.schemas import ComicPagePlan, ComicPagePlanSet
 
 SOURCE = (
@@ -73,3 +74,22 @@ def test_lettering_is_normalized_to_source_or_dropped(tmp_path):
     assert lettering.invalid_spans == 0
     assert lettering.issues == []
     assert Path(lettering.lettered_path).is_file()
+
+
+LIVE_SOURCE = (
+    "这天清晨返回维也纳。这封信大约有二三十页，是个陌生女人的笔迹，"
+    "我好奇心切，轻手轻脚地围着那堆越码越高的书堆，"
+    "当时象着了魔似的被你吸引住了。"
+)
+
+
+def test_the_four_live_caption_cases_use_source_spans():
+    cases = {
+        "这天清晨，他返回维也纳。": "这天清晨返回维也纳。",
+        "这封信大约有二三十页，是个陌生女人的笔迹。": "这封信大约有二三十页，是个陌生女人的笔迹",
+        "我轻手轻脚地围着那堆越码越高的书堆。": "轻手轻脚地围着那堆越码越高的书堆，",
+        "我当时象着了魔似的被你吸引住了。": "当时象着了魔似的被你吸引住了。",
+    }
+    for caption, expected in cases.items():
+        assert normalize_lettering_to_source(caption, LIVE_SOURCE) == expected
+        assert expected in LIVE_SOURCE

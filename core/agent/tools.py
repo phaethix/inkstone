@@ -30,10 +30,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import charge_image
 from core.agent.gates import (
+    alias_is_blocked,
     apply_merge,
     bible_row,
     find_alias_candidates,
     merge_alias_candidates,
+    normalize_name,
+    prune_blocked_aliases,
     refresh_gates,
     resolve_alias,
 )
@@ -181,8 +184,11 @@ Request a redraw when:
   younger remembered/flashback age does not override the present frame's age.
   When the prompt locks an adult age such as about 41, a clearly younger adult
   face (roughly late twenties to early thirties) is an age contradiction even
-  without grey hair, wrinkles or other old-age markers. An empty keep note is
-  not an age check.
+  without grey hair, wrinkles or other old-age markers. Do not keep it merely
+  because the face is recognisably an adult; a late-twenties or early-thirties
+  face is younger than about 41. An empty keep note is not an age check. A
+  redraw should ask for a man of about 41; grey hair or a beard is not required
+  unless the source states it.
 
 Set ``gender_consistent`` to false for a locked-gender contradiction and
 ``age_consistent`` to false for a locked present-age contradiction; otherwise
@@ -569,7 +575,12 @@ _NUMERIC_AGE_RE = re.compile(
 
 _YOUTH_WORD_RE = re.compile(r"(?i)\b(?:young(?:er)?|youthful)\s+(?=(?:man|men|guy|male)\b)")
 _YOUTH_AGE_RE = re.compile(
-    r"(?i)\bin\s+his\s+(?:early|mid|late)?[-\s]?(?:twenties|thirties|\d0s)\b"
+    r"(?i)\bin\s+his\s+(?:"
+    r"(?:early|mid|late)\s*"
+    r"(?:(?:-|–|—)?\s*to\s*(?:-|–|—)?|(?:-|–|—))\s*"
+    r"(?:early|mid|late)\s*"
+    r"|(?:early|mid|late)\s*"
+    r")?(?:twenties|thirties|\d0s)\b"
 )
 
 
@@ -689,6 +700,7 @@ def _character_identity(
             # The adult present-age lock does not belong to a child/teen panel.
             bits.append(f"stage: {panel_stage}")
         face_source = row.face_lock
+        age: int | None = None
         if young_stage:
             face_source = strip_age_phrases(face_source)
         else:
@@ -707,6 +719,8 @@ def _character_identity(
         if face:
             bits.append(f"face: {face}")
         hair_text = _row_stage_lock(row, row.stage_hair, panel_stage, row.hair_lock)
+        if hair_text and age is not None:
+            hair_text = strip_age_phrases(hair_text)
         if hair_text:
             bits.append(f"hair: {hair_text}")
         # The panel action's clothing wins over a hashed default outfit; a
@@ -744,6 +758,14 @@ def _scene_place_terms(text: str) -> set[str]:
     return {word for word in _SCENE_PLACE_WORDS if re.search(rf"\b{re.escape(word)}\b", lowered)}
 
 
+_ADULT_ONLY_AGE_NOTE_RE = re.compile(
+    r"(?i)\b(?:adult|grown[- ]?up)\b[^.]{0,60}\b(?:face|age)\b"
+    r"|\b(?:face|age)\b[^.]{0,60}\b(?:adult|grown[- ]?up)\b"
+)
+_YOUTH_PROMPT_RE = re.compile(
+    r"(?i)\b(?:youthful|youth)\b|\b(?:mid-to-late|early|late)[-\s]twenties\b"
+    r"|\byoung\s+man\b"
+)
 _PERSON_NOUN_RE = re.compile(
     r"(?i)\b(?:child|boy|girl|woman|man|mother|father|servant|maid|butler|"
     r"count|countess|guest|driver|clerk|nurse|doctor|porter)\b"
@@ -1008,9 +1030,36 @@ def _cjk_source(state: AgentState) -> bool:
     return source_lettering_script(state.read_text() or state.source_text) in {"cjk", "mixed"}
 
 
-def _depicts_writing(spec: PagePanelSpec, note: str) -> bool:
-    text = " ".join((spec.action or "", spec.setting_ref or "", note or ""))
+def _depicts_writing(spec: PagePanelSpec) -> bool:
+    text = " ".join((spec.action or "", spec.setting_ref or ""))
+    # "the letter writer" is a person, not a letter in the picture.
+    text = re.sub(
+        r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b",
+        " ",
+        text,
+    )
     return bool(_DIEGETIC_WRITING_RE.search(text))
+
+
+_COMPOSITION_STYLE_RE = re.compile(
+    r"(?i)\b(?:diagonal|split(?:-screen)?|inset|splash|collage|triptych|"
+    r"multi[- ]?(?:panel|scene))\b"
+)
+_SPLIT_ACTION_RE = re.compile(
+    r"(?i)\b(?:diagonal\s+split|split[- ]screen|split\s+panel|collage|triptych|"
+    r"multi[- ]?(?:panel|scene))\b"
+)
+
+
+def _sanitize_style_guide(text: str) -> str:
+    """A single panel prompt must not advertise split/multi-scene layouts."""
+    cleaned = re.sub(
+        r"\([^)]*\)",
+        lambda match: "" if _COMPOSITION_STYLE_RE.search(match.group(0)) else match.group(0),
+        text or "",
+    )
+    cleaned = _COMPOSITION_STYLE_RE.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -1021,7 +1070,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     lettering stays a later step; diegetic handwriting is not suppressed.
     """
     parts: list[str] = []
-    style = state.style_guide.strip() or (
+    style = _sanitize_style_guide(state.style_guide.strip()) or (
         "clean black ink line art, soft cel shading, flat colors, single cinematic scene"
     )
     parts.append(style)
@@ -1077,12 +1126,14 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if spec.setting_ref.strip():
         parts.append(spec.setting_ref.strip())
     action = _scene_action(spec)
+    if action:
+        action = _SPLIT_ACTION_RE.sub("single scene", action)
     if action and present_age is not None:
         # "Young" in a present-day action must not override the locked 41;
         # keep an elderly servant elsewhere in the same action.
         action = _strip_youth_words(action)
     clean_note = _filter_redraw_note(state, spec, note)
-    writing = _depicts_writing(spec, clean_note)
+    writing = _depicts_writing(spec)
     cjk_writing = writing and _cjk_source(state)
     if cjk_writing:
         # A Chinese letter should not be filled with invented English prose.
@@ -1092,6 +1143,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         action = re.sub(r"\s+", " ", action).strip(" ,;.-")
     if action:
         parts.append(action)
+    if present_age is not None:
+        parts.append(
+            f"present-day age about {present_age}; do not make the age-locked adult look younger"
+        )
     if clean_note:
         parts.append(clean_note)
     if cjk_writing:
@@ -1107,7 +1162,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
             "no panel borders, no gutters, no sub-panels"
         )
     else:
-        suffix = "single comic panel"
+        suffix = "single comic panel, one continuous scene"
     suffix += ", no speech balloons, no captions"
     if not writing:
         suffix += ", no letters"
@@ -1198,10 +1253,27 @@ def _enforce_locked_verdicts(
             # The generation prompt never carried the lock; a keep note cannot
             # certify an age check that was not asked for.
             forced.append("the panel prompt did not carry the locked present-day age")
+    if (
+        age is not None
+        and review.age_consistent is not False
+        and _YOUTH_PROMPT_RE.search(prompt or "")
+    ):
+        forced.append("the draw prompt still describes a younger face than the locked present age")
+    if (
+        age is not None
+        and review.age_consistent is not False
+        and _ADULT_ONLY_AGE_NOTE_RE.search(review.note or "")
+    ):
+        forced.append(
+            "the keep note only calls the face an adult; it does not "
+            "establish the locked present age"
+        )
     if not forced:
         return review
     review.consistent = False
     review.redraw = True
+    if age is not None and any("age" in issue.casefold() for issue in forced):
+        review.age_consistent = False
     existing = {issue.casefold() for issue in review.issues}
     for issue in forced:
         if issue.casefold() not in existing:
@@ -1359,6 +1431,8 @@ def _stated_appearance(
             if face:
                 facts.append(f"face: {face}")
             hair_text = _row_stage_lock(row, row.stage_hair, stage, row.hair_lock)
+            if hair_text and age is not None:
+                hair_text = strip_age_phrases(hair_text)
             facts.append(f"hair: {hair_text or 'not stated (do not infer a color)'}")
             if not action_clothing:
                 outfit_text = _row_stage_lock(row, row.stage_outfits, stage, row.outfit_lock)
@@ -1618,8 +1692,8 @@ def _derive_bible_rows(
                 if previous_age is None:
                     row.face_lock = previous.face_lock or row.face_lock
             elif previous_age == present_age:
-                # Another lock-free run; keep the richer existing face text.
-                row.face_lock = previous.face_lock
+                # Keep richer existing face text but clean younger age wording.
+                row.face_lock = apply_stated_age_to_face_lock(previous.face_lock, present_age)
             # else: the source states a different present age; use the new
             # source-backed lock rather than the older card.
             row.outfit_lock = previous.outfit_lock or row.outfit_lock
@@ -1636,10 +1710,12 @@ def _derive_bible_rows(
             row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases]))
         rows[character.name] = row
     state.bible = rows
+    prune_blocked_aliases(state)
 
 
 def _apply_recon_stages(state: AgentState, canons) -> None:
     """Copy reconciled stage outfits/hair and narrative functions into rows."""
+    prune_blocked_aliases(state)
     for canon in canons or ():
         name = (canon.canonical_name or "").strip()
         row = bible_row(state, name) if name else None
@@ -1669,7 +1745,14 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             continue
         for alias in (canon.canonical_name, *canon.aliases):
             cleaned_alias = (alias or "").strip()
-            if cleaned_alias and cleaned_alias not in row.aliases:
+            if (
+                cleaned_alias
+                and cleaned_alias not in row.aliases
+                and (
+                    normalize_name(cleaned_alias) == normalize_name(row.name)
+                    or not alias_is_blocked(state, cleaned_alias, row)
+                )
+            ):
                 row.aliases.append(cleaned_alias)
         if row.gender not in {"male", "female"} and canon.gender in {"male", "female"}:
             row.gender = canon.gender
@@ -1696,6 +1779,8 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             )
             if chosen:
                 row.outfit_lock = chosen
+        if stage_hair and _age_from_text(row.face_lock) is not None:
+            stage_hair = {key: strip_age_phrases(value) for key, value in stage_hair.items()}
         if stage_hair:
             row.stage_hair.update(stage_hair)
             chosen_hair = (
@@ -1739,12 +1824,9 @@ async def _build_bible(state: AgentState, chat) -> str:
     if recon.style_guide.strip():
         state.style_guide = recon.style_guide.strip()
 
-    aliases: dict[str, list[str]] = {}
-    for merge in recon.merges:
-        if merge.confidence == "high":
-            continue
-        aliases.setdefault(merge.canonical, []).append(merge.alias)
-    _derive_bible_rows(state, aliases=aliases, source="reconcile")
+    # A low-confidence merge is a question, not an alias. Never copy it onto
+    # the canonical row; resolve_alias/keep will keep the names separate.
+    _derive_bible_rows(state, source="reconcile")
     _apply_recon_stages(state, recon.canons)
 
     pending = [
@@ -1759,6 +1841,7 @@ async def _build_bible(state: AgentState, chat) -> str:
                 if merge.confidence != "high"
             ],
         )
+    prune_blocked_aliases(state)
     refresh_gates(state)
     AgentArtifacts(state).record_plan("bible", recon.model_dump(mode="json"))
     rows = len(state.bible)
@@ -1971,7 +2054,7 @@ def _lettering_texts(spec: PagePanelSpec) -> list[str]:
 def _letter_pages(state: AgentState) -> str:
     if state.pages is None:
         return "plan pages before lettering"
-    source = state.read_text()
+    source = state.read_text() or state.source_text
     if not source.strip():
         return "read a chapter before lettering"
     page_dir = Path(state.out_dir) / "agent_pages"
@@ -2283,6 +2366,40 @@ def _retrieve_knowledge(state: AgentState, decision: Decision) -> str:
     )
 
 
+def _plan_has_lettering_text(state: AgentState) -> bool:
+    if state.pages is None:
+        return False
+    for page in state.pages.pages:
+        for spec in page.panels:
+            for kind in ("caption", "dialogue", "sfx"):
+                value = getattr(spec, kind, None)
+                if isinstance(value, str) and value.strip():
+                    return True
+    return False
+
+
+def _all_pages_lettered(state: AgentState) -> bool:
+    if state.pages is None:
+        return True
+    for page in state.pages.pages:
+        entry = state.page_lettering(page.page_id)
+        if entry is None or not entry.lettered_path:
+            return False
+        if not Path(entry.lettered_path).is_file():
+            return False
+    return True
+
+
+def _letter_before_export(state: AgentState) -> str:
+    """Run lettering when planned text exists; return an observation or refusal."""
+    if not _plan_has_lettering_text(state) or _all_pages_lettered(state):
+        return ""
+    detail = _letter_pages(state)
+    if detail.startswith("lettered "):
+        return detail
+    return f"export refused: planned panels have lettering; run letter_pages first ({detail})"
+
+
 def _export_page_dir(state: AgentState) -> tuple[Path, int, int]:
     """Compose the bindable page directory; return (dir, pages, art_only_pages)."""
     assert state.pages is not None
@@ -2342,6 +2459,9 @@ def _export(state: AgentState, decision: Decision) -> str:
     fmt = (decision.export_format or state.export_format or "pdf").strip().lower()
     if fmt not in EXPORT_FORMATS:
         return f"unknown export format {fmt!r}; use one of {', '.join(EXPORT_FORMATS)}"
+    lettering_detail = _letter_before_export(state)
+    if lettering_detail.startswith("export refused:"):
+        return lettering_detail
     page_dir, written, art_only = _export_page_dir(state)
     if written == 0:
         return "no rendered page to export"
@@ -2382,12 +2502,34 @@ def _export(state: AgentState, decision: Decision) -> str:
     except OSError:
         pass
     extra = f"; {art_only} page(s) exported art-only (run letter_pages first)" if art_only else ""
-    return f"exported {written} page(s) as {fmt} to {target}{extra}"
+    prefix = f"{lettering_detail}; " if lettering_detail else ""
+    return f"{prefix}exported {written} page(s) as {fmt} to {target}{extra}"
+
+
+_SUMMARY_STOP_RE = re.compile(r"(?i)\b(?:stopped|paused|halted|exhausted|ran out|hit)\b")
+_SUMMARY_BUDGET_RE = re.compile(r"(?i)\b(?:budget|rate[- ]?limit|429|quota)\b")
+
+
+def _false_budget_summary(state: AgentState, summary: str) -> bool:
+    """A stop claim is false when counters show room and no active 429 pause."""
+    text = (summary or "").strip()
+    if not text or state.stop_reason == "rate_limit":
+        return False
+    if not (_SUMMARY_STOP_RE.search(text) and _SUMMARY_BUDGET_RE.search(text)):
+        return False
+    chats = state.remaining_chats()
+    return (
+        (chats is None or chats > 0)
+        and state.remaining_turns() > 0
+        and state.remaining_images() > 0
+    )
 
 
 def _finish(state: AgentState, decision: Decision) -> str:
     if not state.export_path:
         return "export the comic before finish"
+    if _plan_has_lettering_text(state) and not _all_pages_lettered(state):
+        return "cannot finish: planned panels have lettering; run letter_pages and export again"
     reason = refresh_gates(state)
     if reason:
         return f"cannot finish: {reason}"
@@ -2395,7 +2537,10 @@ def _finish(state: AgentState, decision: Decision) -> str:
     state.stop_reason = ""
     from core.agent.trace import summarize
 
-    state.summary = decision.summary.strip() or summarize(state)
+    summary = decision.summary.strip()
+    if _false_budget_summary(state, summary):
+        summary = "completed; " + summarize(state)
+    state.summary = summary or summarize(state)
     return state.summary
 
 

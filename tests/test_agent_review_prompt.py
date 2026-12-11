@@ -393,3 +393,89 @@ def test_possessive_child_setting_does_not_tag_the_adult_as_child(tmp_path):
     user = re.sub(r"\s+", " ", chat.messages[1]["content"][0]["text"]).lower()
     assert "stage: child" not in user
     assert "mother's hands" in user
+
+
+def test_youthful_prompt_words_force_a_present_age_redraw(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="about 41 years old, glossy youthful hair, playful youth",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, GenderAgeReviewChat(age_consistent=True), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("younger face" in issue for issue in art.issues)
+
+
+def test_the_review_prompt_rejects_a_late_twenties_adult_for_41(tmp_path):
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    chat = ReviewChat()
+
+    asyncio.run(_review_image(chat, state, art))
+
+    system = re.sub(r"\s+", " ", chat.messages[0]["content"]).lower()
+    assert "late-twenties or early-thirties" in system
+    assert "do not keep it merely because the face is recognisably an adult" in system
+
+
+def test_a_flashback_panel_does_not_get_the_adult_age_check(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    state.pages.pages[0].panels[0].timeline = "past"
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="a young man of about 41",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, GenderAgeReviewChat(age_consistent=False), "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False
+
+
+def test_an_adult_face_note_does_not_certify_the_locked_41(tmp_path):
+    from core.agent.tools import _review
+
+    class AdultFaceNoteChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {
+                "consistent": True,
+                "redraw": False,
+                "issues": [],
+                "note": (
+                    "The present-day age of about 41 is consistent with the visible adult face."
+                ),
+                "gender_consistent": True,
+                "age_consistent": True,
+            }
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="about 41 years old, a man",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, AdultFaceNoteChat(), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("only calls the face an adult" in issue for issue in art.issues)
