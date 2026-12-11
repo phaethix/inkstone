@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from core.agent.state import AgentState, BibleCharacter, ChapterRef
-from core.agent.tools import _derive_bible_rows
+from core.agent.gates import apply_merge, bible_row, resolve_alias
+from core.agent.state import AgentState, AliasCandidate, BibleCharacter, ChapterRef
+from core.agent.tools import _derive_bible_rows, panel_prompt
 from core.comic.visual_bible import (
     infer_gender,
     infer_narrative_function,
     stated_present_age,
 )
-from core.schemas import CharacterAsset
+from core.schemas import CharacterAsset, PagePanelSpec
 
 SOURCE = (
     "第一章\n"
@@ -169,3 +170,139 @@ def test_related_possessive_roles_do_not_steal_letter_roles() -> None:
         == "letter_writer"
     )
     assert infer_narrative_function(name="老约翰", role="作家的仆人") == "servant"
+
+
+def _novelist_state() -> AgentState:
+    state = _state(
+        CharacterAsset(
+            name="F. 著名的小说家",
+            role="著名小说家，信件接收者",
+            l1_prompt="young handsome man, slim build",
+        ),
+        CharacterAsset(
+            name="继父（因斯布鲁克商人）",
+            role="继父，因斯布鲁克的商人",
+            l1_prompt="a quiet merchant",
+        ),
+    )
+    state.bible = {
+        "F. 著名的小说家": BibleCharacter(
+            name="F. 著名的小说家",
+            face_lock="young handsome man",
+            role="著名小说家，信件接收者",
+            aliases=[],
+        ),
+        "继父（因斯布鲁克商人）": BibleCharacter(
+            name="继父（因斯布鲁克商人）",
+            face_lock="a quiet merchant",
+            role="继父，因斯布鲁克的商人",
+        ),
+    }
+    return state
+
+
+def test_a_merge_keeps_the_novelist_when_the_canonical_is_not_in_the_cast() -> None:
+    state = _novelist_state()
+
+    assert apply_merge(state, "F. 著名的小说家", "F.") is True
+    assert [character.name for character in state.characters] == [
+        "F.",
+        "继父（因斯布鲁克商人）",
+    ]
+    assert "F." in state.bible
+    assert "F. 著名的小说家" not in state.bible
+    assert "F. 著名的小说家" in state.bible["F."].aliases
+    assert "继父（因斯布鲁克商人）" in state.bible
+    assert bible_row(state, "r·") is state.bible["F."]
+
+    assert apply_merge(state, "著名小说家r", "F.") is True
+    assert "著名小说家r" in state.bible["F."].aliases
+    for plan_name in ("r·", "著名小说家r", "F. 著名的小说家"):
+        row = bible_row(state, plan_name)
+        assert row is not None and row.name == "F.", plan_name
+
+
+def test_a_present_panel_gets_41_and_a_flashback_does_not() -> None:
+    state = _novelist_state()
+    apply_merge(state, "F. 著名的小说家", "F.")
+    apply_merge(state, "著名小说家r", "F.")
+
+    present = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p1a",
+            characters=["r·"],
+            timeline="present",
+            setting_ref="his apartment",
+            action="A slim young man in a sport suit reads the newspaper",
+        ),
+    )
+    flashback = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2a",
+            characters=["r·"],
+            timeline="past",
+            setting_ref="a memory",
+            action="A slim young man in a sport suit reads the newspaper",
+        ),
+    )
+
+    assert "about 41 years old" in present
+    assert "young man" not in present.lower()
+    assert "about 41 years old" not in flashback
+    assert "young man" in flashback.lower()
+
+
+def test_resolve_alias_merge_uses_the_same_missing_canonical_repair() -> None:
+    state = _novelist_state()
+    state.alias_candidates = [
+        AliasCandidate(
+            alias="F. 著名的小说家",
+            canonical="F.",
+            reason="reconcile",
+            confidence="low",
+        )
+    ]
+
+    observation = resolve_alias(
+        state,
+        alias="F. 著名的小说家",
+        canonical="F.",
+        decision="merge",
+        reason="same novelist",
+    )
+
+    assert "merged" in observation
+    assert [character.name for character in state.characters] == [
+        "F.",
+        "继父（因斯布鲁克商人）",
+    ]
+    assert "F." in state.bible
+
+
+def test_reconciled_stage_outfits_are_copied_to_the_row() -> None:
+    from core.agent.tools import _apply_recon_stages
+    from core.schemas import CharacterCanon, CharacterStage
+
+    state = _novelist_state()
+    apply_merge(state, "F. 著名的小说家", "F.")
+    apply_merge(state, "著名小说家r", "F.")
+    canon = CharacterCanon(
+        canonical_name="F.",
+        aliases=["F. 著名的小说家", "著名小说家r"],
+        role="著名小说家，信件接收者",
+        gender="male",
+        narrative_function="letter_reader",
+        stages=[
+            CharacterStage(stage="adult", outfit_lock="a dark present-day suit"),
+            CharacterStage(stage="default", outfit_lock="a grey suit"),
+        ],
+    )
+
+    _apply_recon_stages(state, [canon])
+
+    row = state.bible["F."]
+    assert row.stage_outfits["adult"] == "a dark present-day suit"
+    assert row.outfit_lock == "a dark present-day suit"
+    assert row.narrative_function == "letter_reader"

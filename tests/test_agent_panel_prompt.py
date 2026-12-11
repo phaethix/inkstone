@@ -285,3 +285,104 @@ def test_bible_outfit_wins_over_the_l1_outfit_it_replaced() -> None:
     assert "plain grey high-collar shirt" not in lowered  # belongs to the son
     assert "stylish sportswear" not in lowered
     assert "outfit: a grey coat" in lowered
+
+
+def test_curly_apostrophe_setting_does_not_make_an_adult_a_child() -> None:
+    state = _related_state()
+    for apostrophe in ("’", "'"):
+        prompt = panel_prompt(
+            state,
+            PagePanelSpec(
+                panel_id="p3b",
+                characters=["陌生女人"],
+                setting_ref=f"Child{apostrophe}s deathbed scene",
+                action=(
+                    "Outside the inset, in the margin: the mother's hands grip the "
+                    "edge of the table, the pen still in one hand, ink-wet"
+                ),
+            ),
+        )
+        lowered = prompt.lower()
+        assert "stage: child" not in lowered
+        assert "outside the ," not in lowered
+        assert "in the margin:" in lowered
+        assert "child" in lowered  # the deathbed scene still belongs to the panel
+
+
+def test_a_redraw_note_cannot_remove_the_child_in_the_bed() -> None:
+    prompt = panel_prompt(
+        _related_state(),
+        PagePanelSpec(
+            panel_id="p3b",
+            characters=["陌生女人"],
+            setting_ref="Child’s deathbed scene",
+            action=(
+                "the mother's hands grip the edge of the table while the child lies in the bed"
+            ),
+        ),
+        note=(
+            "remove the child figure, keep only the adult woman, and use Brown "
+            "cardigan over cream dress per bible outfit lock"
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "remove the child" not in lowered
+    assert "keep only the adult woman" not in lowered
+    assert "brown cardigan" not in lowered
+    assert "child" in lowered
+
+
+def test_chinese_letter_close_up_does_not_ask_for_legible_english() -> None:
+    state = _related_state()
+    state.source_text = "你，从来也没有认识过我的你啊！"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2a",
+            characters=["陌生女人"],
+            setting_ref="a desk",
+            action="Close-up of the letter: a legible handwritten line in English",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "legible handwritten" not in lowered
+    assert "must not be readable as english sentences" in lowered
+    assert "no english words or salutation" in lowered
+    assert "no speech balloons" in lowered
+    assert "no captions" in lowered
+    assert "no letters" not in lowered
+
+
+def test_reconciled_stage_outfit_beats_the_derived_cardigan() -> None:
+    state = _related_state()
+    woman = state.bible["陌生女人"]
+    woman.outfit_lock = "a brown cardigan over a cream dress"
+    woman.stage_outfits = {
+        "adult": "a plain modest mourning dress",
+        "child": "a school dress",
+    }
+    adult = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p3b",
+            characters=["陌生女人"],
+            setting_ref="Child’s deathbed scene",
+            action="the mother's hands grip the edge of the table",
+        ),
+    )
+    child = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p4a",
+            characters=["陌生女人"],
+            setting_ref="a schoolroom",
+            action="the girl by the window",
+        ),
+    )
+
+    assert "a plain modest mourning dress" in adult
+    assert "a brown cardigan" not in adult
+    assert "a school dress" in child
+    assert "a brown cardigan" not in child

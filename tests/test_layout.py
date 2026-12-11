@@ -343,3 +343,26 @@ def test_trimmed_panel_keeps_centered_letterbox_behavior():
     # centered; the cell edges stay background.
     assert canvas.getpixel((0, 50)) == (255, 255, 255)
     assert canvas.getpixel((100, 50)) == art_color
+
+
+def test_short_caption_bar_follows_text_and_stays_inside_the_panel():
+    eng = LayoutEngine(bg=(0, 0, 0))
+    art = Image.new("RGB", (700, 700), (60, 80, 110))
+    canvas = Image.new("RGB", (1400, 700), (0, 0, 0))
+
+    eng._place_panel(canvas, PanelImage(art, caption="这天清晨。"), (0, 0, 1400, 700))
+
+    px = canvas.load()
+    xs = []
+    ys = []
+    for y in range(canvas.height):
+        for x in range(canvas.width):
+            r, g, b = px[x, y]
+            if r > 230 and g > 230 and b > 220:
+                xs.append(x)
+                ys.append(y)
+    assert xs and ys
+    width = max(xs) - min(xs) + 1
+    assert width < 1400 * 0.5, "short caption still spans most of the panel"
+    assert min(xs) >= 0 and max(xs) < 1400
+    assert min(ys) >= 0 and max(ys) < 700

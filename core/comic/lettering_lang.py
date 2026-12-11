@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Literal
 
 from core.comic.fonts import text_requires_cjk
@@ -64,6 +65,71 @@ def truncate_lettering(text: str, *, kind: str) -> str:
     if len(text) <= limit:
         return text
     return text[:limit].rstrip("，,、;； ")
+
+
+_OUTER_QUOTES = "\"'“”‘’「」『』"
+_TRAILING_STOPS = ".。!！?？,，;；、"
+
+
+def _compact_lettering(text: str) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+
+
+def _is_source_span(text: str, source: str) -> bool:
+    if not text:
+        return False
+    if text in source:
+        return True
+    compact = _compact_lettering(text)
+    return bool(compact) and compact in _compact_lettering(source)
+
+
+def normalize_lettering_to_source(text: str | None, source: str) -> str | None:
+    """Return a source-faithful spelling of one lettering line, or None.
+
+    Only mechanical differences are repaired: surrounding quotation marks and
+    a final stop where the source has a comma or no stop. A paraphrase is not
+    a source span and is dropped; the fidelity check itself is not loosened.
+    """
+    if not text or not str(text).strip() or not source:
+        return None
+    cleaned = str(text).strip()
+    variants: list[str] = []
+
+    def add(value: str) -> None:
+        value = value.strip()
+        if value and value not in variants:
+            variants.append(value)
+
+    add(cleaned)
+    unquoted = cleaned.strip(_OUTER_QUOTES)
+    add(unquoted)
+    for base in list(variants):
+        trimmed = base
+        for _ in range(2):
+            if not trimmed or trimmed[-1] not in _TRAILING_STOPS:
+                break
+            trimmed = trimmed[:-1].rstrip()
+            add(trimmed)
+    for variant in variants:
+        if _is_source_span(variant, source):
+            return variant
+    # Recover a source sentence only when the paraphrase's opening uniquely
+    # identifies it; otherwise drop the invented wording.
+    compact = _compact_lettering(cleaned)
+    if len(compact) < 4:
+        return None
+    prefix = compact[:4]
+    if source.count(prefix) != 1:
+        return None
+    start = source.find(prefix)
+    end = start
+    while end < len(source) and source[end] not in "。！？!?":
+        end += 1
+    if end < len(source):
+        end += 1
+    recovered = source[start:end].strip()
+    return recovered if _is_source_span(recovered, source) else None
 
 
 def retain_source_lettering(text: str | None, source: str) -> str | None:

@@ -1,0 +1,75 @@
+"""Lettering is normalized to source spans before drawing, never paraphrased."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PIL import Image
+
+from core.agent.state import AgentState, ChapterRef, PanelArt
+from core.agent.tools import _letter_pages
+from core.schemas import ComicPagePlan, ComicPagePlanSet
+
+SOURCE = (
+    "这天清晨返回维也纳。"
+    "你，从来也没有认识过我的你啊！"
+    "现在我在这个世界上只有你，只有你一个人，可是你从来也没有认识过我。"
+    "如果你手里拿着这封信，那你就知道，是个已死的女人在这里向你诉说她的身世，"
+    "诉说她的生命。"
+)
+
+
+def _state(tmp_path: Path) -> AgentState:
+    state = AgentState(out_dir=str(tmp_path), source_text=SOURCE)
+    state.chapters = [ChapterRef(index=0, text=SOURCE, read=True, chars=len(SOURCE))]
+    page = ComicPagePlan(
+        page_id="page1",
+        panels=[
+            {
+                "panel_id": "p1a",
+                "caption": "这天清晨，他返回维也纳，回到寓所。",
+            },
+            {
+                "panel_id": "p2a",
+                "caption": "“你，从来也没有认识过我的你啊！”",
+            },
+            {
+                "panel_id": "p3b",
+                "caption": "现在我在这个世界上只有你，只有你一个人。",
+            },
+            {
+                "panel_id": "p4b",
+                "caption": (
+                    "如果你手里拿着这封信，那你就知道，是个已死的女人在这里向你诉说她的身世。"
+                ),
+            },
+        ],
+    )
+    state.pages = ComicPagePlanSet(unit_id="u", pages=[page])
+    state.panels = []
+    for spec in page.panels:
+        path = tmp_path / f"{spec.panel_id}.png"
+        Image.new("RGB", (120, 120), (60, 80, 110)).save(path)
+        state.panels.append(PanelArt(panel_id=spec.panel_id, page_id=page.page_id, path=str(path)))
+    return state
+
+
+def test_lettering_is_normalized_to_source_or_dropped(tmp_path):
+    state = _state(tmp_path)
+
+    detail = _letter_pages(state)
+
+    captions = {spec.panel_id: spec.caption for spec in state.pages.pages[0].panels}
+    assert captions["p1a"] == "这天清晨返回维也纳。", "the paraphrase must use source wording"
+    assert captions["p2a"] == "你，从来也没有认识过我的你啊！"
+    assert captions["p3b"] == "现在我在这个世界上只有你，只有你一个人"
+    assert captions["p4b"] == (
+        "如果你手里拿着这封信，那你就知道，是个已死的女人在这里向你诉说她的身世"
+    )
+    assert "0/4" not in detail
+    lettering = state.lettering[0]
+    assert lettering.boxes == 4
+    assert lettering.valid_spans == 4
+    assert lettering.invalid_spans == 0
+    assert lettering.issues == []
+    assert Path(lettering.lettered_path).is_file()

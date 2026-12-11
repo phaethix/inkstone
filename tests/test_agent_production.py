@@ -260,7 +260,7 @@ def test_review_gate_refuses_export_until_every_panel_is_reviewed(tmp_path):
     assert state.status == "completed"
 
 
-def test_invented_lettering_is_reported_as_a_failed_span(tmp_path):
+def test_invented_lettering_is_dropped_rather_than_drawn(tmp_path):
     payload = _page_payload(dialogue="这句台词并不在原文里", caption="祥子望着骆驼。")
     chat = ScriptedChat(
         [
@@ -275,12 +275,13 @@ def test_invented_lettering_is_reported_as_a_failed_span(tmp_path):
         page=payload,
     )
     state, _image = _run(tmp_path, chat)
-    assert state.lettering[0].invalid_spans >= 1
-    assert state.structure is not None and state.structure.ok is False
-    assert any(
-        check.name == "lettering_fidelity" and check.status == "fail"
-        for check in state.structure.checks
-    )
+    # The invented dialogue is not a source span, so it is dropped before
+    # drawing; the true caption remains the only lettering.
+    assert state.pages.pages[0].panels[0].dialogue is None
+    assert state.lettering[0].boxes == 1
+    assert state.lettering[0].valid_spans == 1
+    assert state.lettering[0].invalid_spans == 0
+    assert state.structure is not None and state.structure.ok is True
 
 
 def test_chat_budget_stops_the_run_with_a_reason(tmp_path):

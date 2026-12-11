@@ -180,13 +180,33 @@ keep a redraw alive. A redraw leaves the new image unreviewed until
 other planned panels are still undrawn or unreviewed, so the image budget cannot
 disappear into one panel.
 
+A high-confidence reconcile merge whose canonical name is absent from the cast
+does not delete the alias. ``F. 著名的小说家 -> F.`` renames the surviving
+character and bible row to ``F.`` and keeps the alias, so plans that say
+``r·``, ``著名小说家r`` or ``F. 著名的小说家`` still resolve to the novelist.
+The same path backs ``resolve_alias`` and automatic ``build_bible`` merges; a
+different person such as the stepfather is never folded in to make this work.
+
 `build_bible` also uses a numeric age stated for the character in the present
 scene as the panel lock (for example 41 in the present birthday frame), rather
-than an extracted "early 20s" card or a younger remembered age. Possessive role
-text is not treated as the character's own identity: “作家的女邻居” and
-“作家的仆人” do not inherit the novelist's gender or age. A child-stage panel
-uses the child stage, not the adult present-age lock, and action-stated clothing
-(e.g. a mourning dress) is not replaced by a hashed default.
+than an extracted "early 20s" card or a younger remembered age. The lookup
+resolves plan aliases first, so a present-day panel that names ``r·`` carries
+``about 41``. A panel whose ``timeline`` is ``past``/``liminal``, or whose stage
+is child/teen, does not receive the adult age; "young" in a present-day action
+is removed in favour of the lock while an elderly servant elsewhere in the
+action is preserved. Review refuses to certify an age lock that was missing
+from the draw prompt, and a clearly younger face at the locked age still
+redraws. Possessive role text is not treated as the character's own identity:
+“作家的女邻居” and “作家的仆人” do not inherit the novelist's gender or age.
+
+A stage is decided from the person, not a possessive prop: curly and straight
+apostrophes are normalized, so “Child’s deathbed scene” / “Child's deathbed
+scene” leaves the adult mother at the adult stage. Reconciled per-stage outfits
+and hair are copied into the bible row, so the adult panel uses the reconciled
+dress rather than the derived cardigan, and a child panel uses the reconciled
+child outfit. A redraw note cannot remove a person the planned scene shows
+(the child in the deathbed) or replace action/reconciled clothing with the
+derived outfit lock.
 
 Narrative functions follow the role: the letter author is `letter_writer`, the
 recipient is `letter_reader` when stated (`信件接收者`/`收信人`), and
@@ -235,13 +255,24 @@ URL. A URL-only response still goes through the SSRF-checked downloader, which
 keeps refusing non-public addresses (including fake-IP DNS answers).
 
 An `inset` panel is still one planned image: its prompt removes inset/layout
-wording (including “a small framed inset inside the letter page”) and asks for
-one continuous scene with no panel borders, gutters or sub-panels. The page
-compositor, not the image model, owns page layout. If the action stages a known
-background person such as a servant, that person's identity is added to the
-cast boundary rather than claiming the listed names are the only people.
-Dialogue bubbles are sized to their text (not a fixed fraction of the panel) and
-clamped inside the owning panel's band, so an overlay cannot sit on a gutter.
+wording (including “a small framed inset inside the letter page” and “Outside
+the inset, in the margin:”, without leaving “Outside the ,”) and asks for one
+continuous scene with no panel borders, gutters or sub-panels. The page
+compositor, not the image model, owns page layout. If the action or setting
+stages a known person such as a servant or the child in the deathbed, that
+person's identity is added to the cast boundary rather than claiming the listed
+names are the only people. Captions and dialogue bubbles follow their text
+width (not a fixed fraction of the panel) and are clamped inside the owning
+panel's band.
+
+Lettering is normalized before drawing. Surrounding quotation marks and a final
+stop are repaired when the source has a comma or no stop; a paraphrase whose
+opening uniquely identifies a source sentence is replaced by that sentence, and
+otherwise dropped. The strict source-span check is unchanged, the stored plan
+text is mutated to match the drawn text, and the page-plan artifact is
+rewritten. A Chinese letter close-up asks for decorative, non-readable strokes
+with no English words or salutation, while still asking for no speech balloons
+or captions; the compositor adds the real lettering later.
 
 ### Bounded recent-turn history
 

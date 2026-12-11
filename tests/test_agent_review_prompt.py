@@ -336,3 +336,60 @@ def test_redraw_marks_the_panel_unreviewed(tmp_path):
     assert state.panels[0].redraws == 1
     assert state.panels[0].consistent is None
     assert "unreviewed until review_panel" in message
+
+
+def test_a_keep_note_cannot_certify_an_age_lock_missing_from_the_prompt(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="a man at a desk, single comic panel",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, GenderAgeReviewChat(), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("did not carry the locked present-day age" in issue for issue in art.issues)
+
+
+def test_a_prompt_that_carries_41_is_not_forced_for_that_reason(tmp_path):
+    from core.agent.tools import _review
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="a woman of about 41 years old at a desk",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, GenderAgeReviewChat(), "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False
+
+
+def test_possessive_child_setting_does_not_tag_the_adult_as_child(tmp_path):
+    state = _state(tmp_path, "p1")
+    state.pages.pages[0].panels[0].setting_ref = "Child’s deathbed scene"
+    state.pages.pages[0].panels[
+        0
+    ].action = "Outside the inset, in the margin: the mother's hands grip the table"
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = ReviewChat()
+
+    asyncio.run(_review_image(chat, state, art))
+
+    user = re.sub(r"\s+", " ", chat.messages[1]["content"][0]["text"]).lower()
+    assert "stage: child" not in user
+    assert "mother's hands" in user

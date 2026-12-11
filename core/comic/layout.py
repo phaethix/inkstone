@@ -349,10 +349,17 @@ class LayoutEngine:
         draw = ImageDraw.Draw(canvas)
         sfx_top = y0 + 12
         if panel.caption:
-            bw = int(cw * 0.9)
-            bh = min(self._bubble_height(panel.caption, bw), max(ch - 8, 1))
+            # Caption bars follow their text, like dialogue bubbles, instead of
+            # always spanning 90% of the panel.
+            bw, bh = self._fit_dialogue_box(
+                panel.caption,
+                max(24, cw - 16),
+                max(24, ch - 16),
+            )
             bx = x0 + (cw - bw) // 2
             by = y0 + 4
+            bx = min(max(bx, x0 + 4), max(x0 + 4, x1 - 4 - bw))
+            by = min(max(by, y0 + 4), max(y0 + 4, y1 - 4 - bh))
             self._draw_caption(draw, (bx, by, bw, bh), panel.caption)
             sfx_top = by + bh + 8
         if panel.dialogue:

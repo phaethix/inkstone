@@ -27,6 +27,7 @@ import unicodedata
 
 from core.agent.budget import review_coverage
 from core.agent.state import AgentState, AliasCandidate, AliasDecision, BibleCharacter, now_iso
+from core.schemas import CharacterAsset
 
 _STRIP = re.compile(r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（）\[\]【】<>《》/\\|]+")
 # Honorifics and role prefixes that do not make a name a different person when
@@ -145,39 +146,167 @@ def resolve_alias(
     return f"kept {match.alias} and {match.canonical} separate"
 
 
+def _character_index(state: AgentState, name: str) -> int | None:
+    key = normalize_name(name)
+    for index, character in enumerate(state.characters):
+        if normalize_name(character.name) == key:
+            return index
+    return None
+
+
+def _row_key(state: AgentState, name: str) -> str | None:
+    key = normalize_name(name)
+    for row_key in state.bible:
+        if normalize_name(row_key) == key:
+            return row_key
+    return None
+
+
+def _add_aliases(row: BibleCharacter, *names: str) -> None:
+    for name in names:
+        cleaned = (name or "").strip()
+        if cleaned and cleaned not in row.aliases:
+            row.aliases.append(cleaned)
+
+
+def _row_from_character(character, canonical: str, alias: str) -> BibleCharacter:
+    return BibleCharacter(
+        name=canonical,
+        face_lock=character.l1_prompt.strip(),
+        role=character.role,
+        aliases=list(dict.fromkeys([alias, character.name])),
+    )
+
+
 def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
-    """Merge one alias into its canonical character, keeping the plan coherent.
+    """Merge one alias into its canonical character, keeping the person alive.
 
-    Returns ``False`` when the alias was not an extracted character (the bible
-    stage may name a form the cast never had); the caller then only records the
-    decision.
+    A reconcile merge can name a canonical form the cast never extracted
+    (``F. 著名的小说家 -> F.``). The old code removed the alias character and
+    row, then had nowhere to write the canonical identity. Now the surviving
+    character/row is renamed to the canonical name and keeps the alias, so the
+    person remains in ``state.characters`` and ``state.bible``.
     """
+    alias = (alias or "").strip()
+    canonical = (canonical or "").strip()
     alias_key = normalize_name(alias)
-    if not any(normalize_name(character.name) == alias_key for character in state.characters):
+    canonical_key = normalize_name(canonical)
+    if not alias_key or not canonical_key or alias_key == canonical_key:
         return False
-    _merge_character(state, alias, canonical)
-    _rewrite_plan_names(state, alias, canonical)
-    return True
+    alias_index = _character_index(state, alias)
+    canonical_index = _character_index(state, canonical)
+    alias_row_key = _row_key(state, alias)
+    canonical_row_key = _row_key(state, canonical)
+    if alias_index is None and alias_row_key is None:
+        # The alias was only a reconcile spelling. If its canonical row is
+        # already present, record the alias so plan names can resolve to it.
+        if canonical_row_key is not None:
+            row = state.bible[canonical_row_key]
+            _add_aliases(row, alias)
+            if _character_index(state, canonical) is None:
+                state.characters.append(
+                    CharacterAsset(name=canonical, role=row.role, l1_prompt=row.face_lock)
+                )
+            return True
+        return False
 
+    if canonical_index is None and canonical_row_key is None:
+        # Promote the alias: rename the surviving character and row rather than
+        # deleting both and losing the novelist.
+        alias_character = state.characters[alias_index] if alias_index is not None else None
+        if alias_character is not None:
+            alias_character.name = canonical
+        if alias_row_key is not None:
+            row = state.bible.pop(alias_row_key)
+        elif alias_character is not None:
+            row = _row_from_character(alias_character, canonical, alias)
+        else:
+            return False
+        if alias_character is None:
+            state.characters.append(
+                CharacterAsset(name=canonical, role=row.role, l1_prompt=row.face_lock)
+            )
+        row.name = canonical
+        _add_aliases(row, alias)
+        state.bible[canonical] = row
+    else:
+        # Canonical exists in the cast and/or bible; fold the alias into it.
+        if canonical_index is None and alias_index is not None:
+            state.characters[alias_index].name = canonical
+        elif canonical_index is None and alias_index is None and alias_row_key is not None:
+            alias_row = state.bible.get(alias_row_key)
+            state.characters.append(
+                CharacterAsset(
+                    name=canonical,
+                    role=alias_row.role if alias_row is not None else "",
+                    l1_prompt=alias_row.face_lock if alias_row is not None else "",
+                )
+            )
+        elif alias_index is not None and alias_index != canonical_index:
+            alias_character = state.characters.pop(alias_index)
+            if canonical_index is not None and canonical_index > alias_index:
+                canonical_index -= 1
+            if canonical_index is not None:
+                target = state.characters[canonical_index]
+                if not target.l1_prompt.strip() and alias_character.l1_prompt.strip():
+                    target.l1_prompt = alias_character.l1_prompt
+        alias_row = state.bible.get(alias_row_key) if alias_row_key is not None else None
+        if canonical_row_key is None and alias_row_key is not None:
+            row = state.bible.pop(alias_row_key)
+            row.name = canonical
+            state.bible[canonical] = row
+            canonical_row_key = canonical
+        elif alias_row_key is not None and alias_row_key != canonical_row_key:
+            state.bible.pop(alias_row_key, None)
+        row = state.bible.get(canonical_row_key or "") or state.bible.get(canonical)
+        if row is not None and alias_row is not None and alias_row is not row:
+            if not row.face_lock.strip():
+                row.face_lock = alias_row.face_lock
+            if not row.hair_lock.strip():
+                row.hair_lock = alias_row.hair_lock
+            if not row.outfit_lock.strip():
+                row.outfit_lock = alias_row.outfit_lock
+            if not row.role.strip():
+                row.role = alias_row.role
+            if row.gender not in {"male", "female"} and alias_row.gender in {"male", "female"}:
+                row.gender = alias_row.gender
+            row.stage_outfits = {**alias_row.stage_outfits, **row.stage_outfits}
+            row.stage_hair = {**alias_row.stage_hair, **row.stage_hair}
+            _add_aliases(row, alias_row.name)
+        if row is None and canonical_index is not None:
+            row = _row_from_character(state.characters[canonical_index], canonical, alias)
+            state.bible[canonical] = row
+        if row is not None:
+            _add_aliases(row, alias)
 
-def _merge_character(state: AgentState, alias: str, canonical: str) -> None:
-    alias_key = normalize_name(alias)
-    state.characters = [
-        character for character in state.characters if normalize_name(character.name) != alias_key
-    ]
-    for name, row in list(state.bible.items()):
-        if normalize_name(name) == alias_key:
-            state.bible.pop(name, None)
-            continue
-        if normalize_name(name) == normalize_name(canonical):
-            if alias not in row.aliases:
-                row.aliases.append(alias)
-    merged_pair = {alias_key, normalize_name(canonical)}
+    if _character_index(state, canonical) is None:
+        row = next(
+            (
+                candidate
+                for candidate in state.bible.values()
+                if normalize_name(candidate.name) == canonical_key
+                or canonical in candidate.aliases
+                or any(normalize_name(alias) == canonical_key for alias in candidate.aliases)
+            ),
+            None,
+        )
+        if row is not None and not any(
+            normalize_name(character.name) == normalize_name(row.name)
+            or any(normalize_name(character.name) == normalize_name(alias) for alias in row.aliases)
+            for character in state.characters
+        ):
+            state.characters.append(
+                CharacterAsset(name=canonical, role=row.role, l1_prompt=row.face_lock)
+            )
+
+    merged_pair = {alias_key, canonical_key}
     for candidate in state.alias_candidates:
         if candidate.decision:
             continue
         if {normalize_name(candidate.alias), normalize_name(candidate.canonical)} == merged_pair:
             candidate.decision = "merge"
+    _rewrite_plan_names(state, alias, canonical)
+    return True
 
 
 def _rewrite_plan_names(state: AgentState, alias: str, canonical: str) -> None:
@@ -191,15 +320,69 @@ def _rewrite_plan_names(state: AgentState, alias: str, canonical: str) -> None:
             ]
 
 
+_ROLE_LOOKUP_MARKERS: dict[str, tuple[str, ...]] = {
+    "仆人": ("仆", "servant", "butler", "maid"),
+    "servant": ("仆", "servant", "butler", "maid"),
+    "女仆": ("仆", "servant", "maid"),
+    "男仆": ("仆", "servant", "butler"),
+    "管家": ("仆", "servant", "butler"),
+}
+
+
 def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
     # A staged plan reference (``陌生女人@child``) uses the same identity row
     # as the base character; the stage is applied by the panel prompt.
     lookup = (name or "").split("@", 1)[0]
+    lookup_key = normalize_name(lookup)
     for key, row in state.bible.items():
-        if normalize_name(key) == normalize_name(lookup):
+        if normalize_name(key) == lookup_key:
             return row
-        if any(normalize_name(alias) == normalize_name(lookup) for alias in row.aliases):
+        if any(normalize_name(alias) == lookup_key for alias in row.aliases):
             return row
+    role_markers = _ROLE_LOOKUP_MARKERS.get(lookup_key)
+    if role_markers:
+        role_rows = [
+            row
+            for row in state.bible.values()
+            if any(
+                marker.casefold() in f"{row.role} {row.identity_line}".casefold()
+                for marker in role_markers
+            )
+        ]
+        if len(role_rows) == 1:
+            return role_rows[0]
+    # A plan often uses an initial/OCR spelling ("r·") of a longer alias
+    # ("著名小说家r"). Match a short suffix only when exactly one row owns it.
+    if lookup_key and len(lookup_key) <= 3:
+        suffix_rows = [
+            row
+            for row in state.bible.values()
+            if any(
+                normalize_name(candidate).endswith(lookup_key)
+                and len(normalize_name(candidate)) > len(lookup_key)
+                for candidate in (row.name, *row.aliases)
+            )
+        ]
+        if len(suffix_rows) == 1:
+            return suffix_rows[0]
+    # A short initial or a "novelist" spelling should resolve to the only
+    # literary protagonist even before the reconcile alias was recorded.
+    literary_markers = ("小说家", "作家", "novelist", "author")
+    short_initial = bool(lookup_key) and len(lookup_key) <= 2
+    named_literary = any(marker in lookup_key.casefold() for marker in literary_markers)
+    if short_initial or named_literary:
+        literary_rows = [
+            row
+            for row in state.bible.values()
+            if any(
+                marker
+                in f"{row.role} {row.identity_line} {row.narrative_function} "
+                f"{' '.join(row.aliases)}".casefold()
+                for marker in literary_markers
+            )
+        ]
+        if len(literary_rows) == 1:
+            return literary_rows[0]
     return None
 
 

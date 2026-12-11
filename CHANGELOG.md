@@ -25,12 +25,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is impossible while image calls remain, returns an observation with the real
   counts and the next production step instead of `awaiting_user`. Genuine
   alias/style/gate questions still pause.
+- **A reconcile merge never deletes a person when the canonical name is
+  missing.** If ``F. 著名的小说家 -> F.`` names a canonical form the cast never
+  extracted, the alias character and bible row are renamed to ``F.`` instead of
+  being removed. The alias stays on the surviving row, so plan names such as
+  ``r·``, ``著名小说家r`` and ``F. 著名的小说家`` resolve to the novelist and a
+  panel that shows him gets his identity block. The same path is used by
+  ``resolve_alias`` and by automatic ``build_bible`` merges; unrelated cast
+  members such as the stepfather stay separate.
 - **Panel prompts no longer repeat a character card against the panel.** The
   drawn prompt uses one identity block per character, lets the panel action and
   setting own scene/pose/clothing, and only suppresses letters when the panel
   does not depict writing. A redraw note cannot restore the card's scene.
   A child-stage panel drops the adult age/hashed outfit, and action-stated
   clothing (e.g. a mourning dress) is not replaced by a hashed wardrobe.
+  Reconciled per-stage outfits/hair are copied into the bible row, so an adult
+  panel uses the reconciled adult dress rather than the derived cardigan, and
+  a child panel uses the reconciled child outfit.
 - **Review judges the panel spec and stated facts.** The review prompt includes
   the panel action/setting, the locked gender and the stated present-day age,
   and explicitly does not treat an unstated hair color as a contradiction. A
@@ -39,10 +50,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are refused while other planned panels are undrawn or await review.
 - **The bible locks the source's present-day age.** A numeric age stated for
   the character in the present scene replaces a younger extracted card or
-  remembered age (e.g. 41 over a 25-year-old flashback). Possessive mentions
-  are removed before matching: “作家的女邻居” and “作家的仆人” no longer
-  inherit the novelist’s gender, age or literary role; a child stage does not
-  carry the adult age.
+  remembered age (e.g. 41 over a 25-year-old flashback). Plan aliases are
+  resolved before the age lookup, so a present-day panel naming ``r·`` still
+  carries ``about 41``. A panel with ``timeline: past`` (or a child/teen stage)
+  does not get the adult present age; "young" in a present-day action is
+  removed in favour of the locked age, but an elderly servant elsewhere in the
+  same action is preserved. Review refuses to certify a present-age lock that
+  was missing from the draw prompt, and a clearly younger face at the locked
+  age still redraws. Possessive mentions are removed before matching:
+  “作家的女邻居” and “作家的仆人” no longer inherit the novelist’s gender, age
+  or literary role.
 - **Narrative functions follow roles, not the letter genre.** The letter author
   is `letter_writer`, the recipient/novelist is `letter_reader` when stated,
   and `narrator`/`叙述者` no longer turns every character into the writer.
@@ -54,14 +71,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redraw.
 - **One planned panel is one scene.** Inset-shaped panels get a continuous
   single-scene instruction (no borders, gutters or sub-panels), and inset/layout
-  wording such as “a small framed inset inside the letter page” is removed while
-  the scene content stays. The cast boundary includes a known person named only
-  by the action (e.g. a background servant) with their identity, or stops
-  claiming the listed names are the only people.
-- **Lettering stays in its panel and shrinks to its text.** Deferred boxes are
-  clamped to the owning panel band, and the composed dialogue bubble width
-  follows the text instead of a fixed 80% bar. `LETTERING_VERSION` is bumped so
-  resumed runs re-letter the old geometry.
+  wording such as “a small framed inset inside the letter page” or “Outside the
+  inset, in the margin:” is removed without leaving “Outside the ,”. The cast
+  boundary includes a known person named only by the action or setting (a
+  background servant, the child in the deathbed) with their identity, or stops
+  claiming the listed names are the only people. Redraw notes cannot remove a
+  person the planned scene shows or replace action/reconciled clothing with the
+  derived outfit lock.
+- **The stage is decided from the person, not a possessive setting.** Curly
+  and straight apostrophes are normalized, so “Child’s deathbed scene” and
+  “Child's deathbed scene” do not tag the adult mother as a child. Chinese
+  possessive stage phrases are handled too.
+- **Captions and dialogue follow their text.** The composed caption bar uses
+  the same text-fitted width as a dialogue bubble instead of 90% of the panel,
+  stays inside the owning panel, and a short caption no longer leaves a nearly
+  full-width empty bar. `LETTERING_VERSION` is bumped so resumed runs re-letter
+  the old geometry.
+- **Lettering is normalized to a source span or dropped.** Before drawing, a
+  caption/dialogue line is matched against the source with only surrounding
+  quotation marks and a final stop repaired. A paraphrase is replaced by the
+  source sentence it came from when its opening uniquely identifies it, or
+  dropped; the strict fidelity check is unchanged. Stored plan text and the
+  drawn lettering agree, and the page-plan artifact is rewritten.
+- **A Chinese letter close-up does not ask for English handwriting.** The image
+  prompt asks for decorative, non-readable strokes and no English words or
+  salutation, while keeping “no speech balloons, no captions”; the English
+  salutation invented by the image model is not requested.
 - Chapter CLI runs now write `agent_trace.jsonl`, `runs.jsonl`, `review/`,
   `cas/`, `index/`, panels/pages and the export beside the chapter checkpoint,
   not in the parent project directory. Resumed chapter checkpoints are pointed

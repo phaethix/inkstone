@@ -105,8 +105,13 @@ class BibleCharacter(BaseModel):
     face_lock: str = ""
     hair_lock: str = ""
     outfit_lock: str = ""
+    # Per-stage locks from the reconciled bible (adult/child/teen/...); older
+    # checkpoints load with an empty map and use outfit_lock/hair_lock.
+    stage_outfits: dict[str, str] = Field(default_factory=dict)
+    stage_hair: dict[str, str] = Field(default_factory=dict)
     role: str = ""
     gender: str = "unknown"
+    narrative_function: str = ""
     aliases: list[str] = Field(default_factory=list)
     source: Literal["reconcile", "derived"] = "derived"
 
