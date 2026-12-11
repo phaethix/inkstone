@@ -145,6 +145,14 @@ of the same `--out` continues without `--fresh` (there is no extra retry loop
 inside the turn). Other exceptions — programming errors and non-retryable
 provider failures — still stop as `error`.
 
+`ask_user` is audited against the checkpoint before it pauses. The audit reads
+the remaining image/chat/turn budgets, planned/drawn/undrawn panels, unreviewed
+panels and redraw flags. A question that calls an already-drawn panel undrawn,
+or says a redraw is impossible while image calls remain, returns an observation
+with the real counts and the next step (redraw, review, letter/check/export)
+instead of entering `awaiting_user`. Genuine alias, name, style and gate
+questions still pause.
+
 ## Human gates
 
 Export is refused — as an observation, not a crash — while:
@@ -174,10 +182,16 @@ disappear into one panel.
 
 `build_bible` also uses a numeric age stated for the character in the present
 scene as the panel lock (for example 41 in the present birthday frame), rather
-than an extracted "early 20s" card or a younger remembered age. Narrative
-functions follow the role: the letter author is `letter_writer`, the recipient
-is `letter_reader` when stated, and `narrator`/`叙述者` does not turn every
-character into the writer.
+than an extracted "early 20s" card or a younger remembered age. Possessive role
+text is not treated as the character's own identity: “作家的女邻居” and
+“作家的仆人” do not inherit the novelist's gender or age. A child-stage panel
+uses the child stage, not the adult present-age lock, and action-stated clothing
+(e.g. a mourning dress) is not replaced by a hashed default.
+
+Narrative functions follow the role: the letter author is `letter_writer`, the
+recipient is `letter_reader` when stated (`信件接收者`/`收信人`), and
+`narrator`/`叙述者` does not turn every character into the writer. A parent role
+such as “陌生女人的母亲” stays `parent`.
 
 ## Artifacts: one storage path with `generate`
 
@@ -221,10 +235,13 @@ URL. A URL-only response still goes through the SSRF-checked downloader, which
 keeps refusing non-public addresses (including fake-IP DNS answers).
 
 An `inset` panel is still one planned image: its prompt removes inset/layout
-wording and asks for one continuous scene with no panel borders, gutters or
-sub-panels. The page compositor, not the image model, owns page layout. Dialogue
-bubbles are sized to their text (not a fixed fraction of the panel) and clamped
-inside the owning panel's band, so an overlay cannot sit on a gutter.
+wording (including “a small framed inset inside the letter page”) and asks for
+one continuous scene with no panel borders, gutters or sub-panels. The page
+compositor, not the image model, owns page layout. If the action stages a known
+background person such as a servant, that person's identity is added to the
+cast boundary rather than claiming the listed names are the only people.
+Dialogue bubbles are sized to their text (not a fixed fraction of the panel) and
+clamped inside the owning panel's band, so an overlay cannot sit on a gutter.
 
 ### Bounded recent-turn history
 

@@ -192,10 +192,13 @@ def _rewrite_plan_names(state: AgentState, alias: str, canonical: str) -> None:
 
 
 def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
+    # A staged plan reference (``陌生女人@child``) uses the same identity row
+    # as the base character; the stage is applied by the panel prompt.
+    lookup = (name or "").split("@", 1)[0]
     for key, row in state.bible.items():
-        if normalize_name(key) == normalize_name(name):
+        if normalize_name(key) == normalize_name(lookup):
             return row
-        if any(normalize_name(alias) == normalize_name(name) for alias in row.aliases):
+        if any(normalize_name(alias) == normalize_name(lookup) for alias in row.aliases):
             return row
     return None
 

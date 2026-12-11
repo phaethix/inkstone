@@ -72,7 +72,8 @@ _STAGE_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "child",
         re.compile(
-            r"(童年|孩童|小孩|幼年|儿童|小男孩|as a child|childhood|\bchild\b)",
+            r"(童年|孩童|小孩|幼年|儿童|小男孩|小女孩|as a child|childhood|"
+            r"schoolgirl|schoolboy|\bchild\b|\bgirl\b|\bboy\b)",
             re.IGNORECASE,
         ),
     ),
@@ -124,7 +125,8 @@ def _cn_number_to_int(text: str) -> int | None:
 
 _AGE_RE = re.compile(r"(\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁")
 _AGE_EN_RE = re.compile(
-    r"\b(?:aged?\s+)?(\d{1,3})\s*(?:years?[-\s]?old|y/o|yo)\b|\bage\s+(\d{1,3})\b",
+    r"\b(?:aged?\s+)?(\d{1,3})\s*[-\s]\s*years?[-\s]old\b"
+    r"|\b(?:aged?\s+)?(\d{1,3})\s*(?:y/o|yo)\b|\bage\s+(\d{1,3})\b",
     re.I,
 )
 
@@ -139,7 +141,7 @@ def _age_from_text(blob: str) -> int | None:
         if value is not None:
             return value
     for match in _AGE_EN_RE.finditer(blob):
-        raw = match.group(1) or match.group(2)
+        raw = match.group(1) or match.group(2) or match.group(3)
         if raw:
             return int(raw)
     return None
@@ -148,9 +150,10 @@ def _age_from_text(blob: str) -> int | None:
 # Age phrases that must not survive next to a source-stated present age.
 _AGE_PHRASE_PATTERNS = (
     re.compile(
-        r"(?i)\b(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
-        r"(?:years?[-\s]?old|y/o|yo)\b"
+        r"(?i)\b(?:of\s+)?(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
+        r"[-\s]\s*years?[-\s]old\b"
     ),
+    re.compile(r"(?i)\b\d{1,3}\s*(?:y/o|yo)\b"),
     re.compile(
         r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)?[-\s]?\s*"
         r"(?:\d0s|teens|twenties|thirties|forties|fifties|sixties|seventies|"
@@ -284,12 +287,14 @@ _LITERARY_IDENTITY_MARKERS = ("小说家", "作家", "novelist", "author")
 
 
 def _is_literary_identity(name: str, role: str) -> bool:
-    return _blob_has_marker(f"{name or ''} {role or ''}", _LITERARY_IDENTITY_MARKERS)
+    own_role = strip_possessive_mentions(role)
+    return _blob_has_marker(f"{name or ''} {own_role}", _LITERARY_IDENTITY_MARKERS)
 
 
 def _age_identity_terms(name: str, role: str) -> set[str]:
-    terms = {name.strip(), role.strip()}
-    for token in re.split(r"[,，;；/、|（）()\s]+", role or ""):
+    own_role = strip_possessive_mentions(role)
+    terms = {name.strip(), own_role.strip()}
+    for token in re.split(r"[,，;；/、|（）()\s]+", own_role):
         token = token.strip()
         if len(token) >= 2:
             terms.add(token)
@@ -579,16 +584,31 @@ _LETTER_WRITER_MARKERS = (
 _LETTER_READER_MARKERS = (
     "收信",
     "收信人",
+    "收件人",
+    "收件者",
     "读信",
+    "读信人",
     "看信",
+    "信件接收者",
+    "接收者",
     "letter reader",
     "letter-reader",
+    "letter recipient",
     "reading the letter",
     "reads the letter",
     "read the letter",
 )
 _SERVANT_FUNCTION_MARKERS = ("仆", "butler", "servant", "男仆")
-_PARENT_FUNCTION_MARKERS = ("母", "妈", "mother", "widow", "父", "father", "parent")
+_PARENT_FUNCTION_MARKERS = (
+    "母",
+    "妈",
+    "寡妇",
+    "mother",
+    "widow",
+    "父",
+    "father",
+    "parent",
+)
 _CHILD_FUNCTION_MARKERS = (
     "孩子",
     "男孩",
@@ -700,6 +720,30 @@ def _blob_has_marker(blob: str, markers: tuple[str, ...]) -> bool:
     return any(marker in blob or marker.casefold() in lower for marker in markers)
 
 
+_POSSESSIVE_MENTION_RE = re.compile(r"[^，,;；。！？\s]+的(?=[^，,;；。！？\s])")
+
+
+def strip_possessive_mentions(text: str) -> str:
+    """Drop "X的" modifiers without dropping the noun they modify.
+
+    A role like ``作家的女邻居`` describes the neighbour, not the novelist;
+    ``陌生女人的母亲`` describes the mother, not the letter writer. Marker
+    matching must not read the possessive as the character's own identity.
+    """
+    text = re.sub(r"(写信|读信|收信|看信)的", r"\1", text or "")
+    return _POSSESSIVE_MENTION_RE.sub("", text)
+
+
+def _gender_from_blob(blob: str) -> GenderLiteral | None:
+    female = _blob_has_marker(blob, _FEMALE_MARKERS)
+    male = _blob_has_marker(blob, _MALE_MARKERS)
+    if female and not male:
+        return "female"
+    if male and not female:
+        return "male"
+    return None
+
+
 def infer_gender(
     *,
     name: str = "",
@@ -708,19 +752,22 @@ def infer_gender(
     aliases: Iterable[str] | None = None,
     explicit: str = "unknown",
 ) -> GenderLiteral:
-    """Infer gender from explicit field, then role/name/face markers."""
+    """Infer gender from explicit field, then name, own role, and face markers.
+
+    Name markers are checked first: ``陌生女人`` is female even when the role
+    mentions ``作家的女邻居``. Possessive mentions are removed from the role
+    before marker matching, so another person's gender cannot cancel hers.
+    """
     if explicit in {"male", "female", "nonbinary"}:
         return explicit  # type: ignore[return-value]
-    parts = [name or "", role or "", face_lock or ""]
-    if aliases:
-        parts.extend(aliases)
-    blob = " ".join(parts)
-    female = _blob_has_marker(blob, _FEMALE_MARKERS)
-    male = _blob_has_marker(blob, _MALE_MARKERS)
-    if female and not male:
-        return "female"
-    if male and not female:
-        return "male"
+    for blob in (name or "", strip_possessive_mentions(role), face_lock or ""):
+        gender = _gender_from_blob(blob)
+        if gender is not None:
+            return gender
+    for alias in aliases or ():
+        gender = _gender_from_blob(alias or "")
+        if gender is not None:
+            return gender
     # Face-lock pronouns alone
     face = (face_lock or "").casefold()
     if re.search(r"\b(woman|girl|female|lady)\b", face):
@@ -847,14 +894,27 @@ def infer_narrative_function(
     }
     if text in allowed:
         return text
-    blob = f"{name or ''} {role or ''}"
+    name_blob = name or ""
+    # "作家的女邻居" and "陌生女人的母亲" describe the relation, not this
+    # character's own role. Remove the possessive modifier before matching.
+    role_blob = strip_possessive_mentions(role)
+    blob = f"{name_blob} {role_blob}"
     # Reader before writer: a role that says "收信人, 叙述者" is the recipient,
     # not the author. "narrator"/"叙述者" is deliberately not a writer marker:
     # it is true of most characters in a first-person letter and must not
     # override a clearer child / parent / servant / protagonist role.
     if _blob_has_marker(blob, _LETTER_READER_MARKERS):
         return "letter_reader"
-    if _blob_has_marker(blob, _LETTER_WRITER_MARKERS):
+    # A mother named "陌生女人的母亲" is still the mother even though the name
+    # quotes the letter writer. A writer named 陌生女人 with a mother role is
+    # not forced to parent, because the name and role do not both say parent.
+    if _blob_has_marker(name_blob, _PARENT_FUNCTION_MARKERS) and _blob_has_marker(
+        role_blob, _PARENT_FUNCTION_MARKERS
+    ):
+        return "parent"
+    if _blob_has_marker(name_blob, _LETTER_WRITER_MARKERS):
+        return "letter_writer"
+    if _blob_has_marker(role_blob, _LETTER_WRITER_MARKERS):
         return "letter_writer"
     if _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS):
         return "servant"

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from core.agent.state import AgentState, BibleCharacter, ChapterRef
 from core.agent.tools import _derive_bible_rows
-from core.comic.visual_bible import stated_present_age
+from core.comic.visual_bible import (
+    infer_gender,
+    infer_narrative_function,
+    stated_present_age,
+)
 from core.schemas import CharacterAsset
 
 SOURCE = (
@@ -100,3 +104,68 @@ def test_a_servant_does_not_inherit_the_master_age() -> None:
     _derive_bible_rows(state)
 
     assert "41" not in state.bible["老约翰"].face_lock
+
+
+def test_a_related_character_does_not_inherit_gender_or_present_age() -> None:
+    state = _state(
+        CharacterAsset(
+            name="陌生女人",
+            role="信的作者，作家的女邻居，丧子之痛",
+            l1_prompt="a woman",
+        ),
+        CharacterAsset(name="老约翰", role="作家的仆人", l1_prompt="an old servant"),
+        CharacterAsset(
+            name="作家",
+            role="著名小说家，信件接收者",
+            l1_prompt="young handsome man in his early 20s",
+        ),
+    )
+
+    _derive_bible_rows(state)
+
+    woman = state.bible["陌生女人"]
+    servant = state.bible["老约翰"]
+    novelist = state.bible["作家"]
+    assert woman.gender == "female"
+    assert woman.outfit_lock != "a plain grey high-collar shirt with dark trousers"
+    assert "41" not in woman.face_lock
+    assert "41" not in servant.face_lock
+    assert "about 41 years old" in novelist.face_lock
+    assert novelist.identity_line == "identity: 作家 (male, letter_reader)"
+    assert woman.identity_line == "identity: 陌生女人 (female, letter_writer)"
+    assert servant.identity_line == "identity: 老约翰 (male, servant)"
+
+
+def test_an_old_inherited_numeric_age_is_not_preserved_for_related_roles() -> None:
+    state = _state(
+        CharacterAsset(
+            name="陌生女人", role="信的作者，作家的女邻居，丧子之痛", l1_prompt="a woman"
+        ),
+        CharacterAsset(name="老约翰", role="作家的仆人", l1_prompt="an old servant"),
+        CharacterAsset(
+            name="作家",
+            role="著名小说家，信件接收者",
+            l1_prompt="young man in his early 20s",
+        ),
+    )
+    state.bible = {
+        name: BibleCharacter(name=name, face_lock="about 41 years old")
+        for name in ("陌生女人", "老约翰", "作家")
+    }
+
+    _derive_bible_rows(state)
+
+    assert "41" not in state.bible["陌生女人"].face_lock
+    assert "41" not in state.bible["老约翰"].face_lock
+    assert "about 41 years old" in state.bible["作家"].face_lock
+
+
+def test_related_possessive_roles_do_not_steal_letter_roles() -> None:
+    assert infer_gender(name="陌生女人", role="信的作者，作家的女邻居，丧子之痛") == "female"
+    assert infer_narrative_function(name="女主的母亲", role="陌生女人的母亲") == "parent"
+    assert infer_narrative_function(name="作家", role="著名小说家，信件接收者") == "letter_reader"
+    assert (
+        infer_narrative_function(name="陌生女人", role="信的作者，作家的女邻居，丧子之痛")
+        == "letter_writer"
+    )
+    assert infer_narrative_function(name="老约翰", role="作家的仆人") == "servant"

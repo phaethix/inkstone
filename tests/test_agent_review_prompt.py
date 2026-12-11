@@ -63,7 +63,7 @@ def _page_set(*panel_ids: str) -> ComicPagePlanSet:
 def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
     state = AgentState(out_dir=str(tmp_path), style_guide="manhua ink")
     state.characters = [
-        CharacterAsset(name="R", l1_prompt="R, a woman of about 41 with glossy hair"),
+        CharacterAsset(name="R", l1_prompt="R, a woman of about 41 years old with glossy hair"),
     ]
     state.bible = {
         "R": BibleCharacter(
@@ -80,6 +80,37 @@ def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
     }
     state.pages = _page_set(*panel_ids)
     return state
+
+
+def test_review_prompt_requires_an_adult_age_check(tmp_path):
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = ReviewChat()
+
+    asyncio.run(_review_image(chat, state, art))
+
+    system = re.sub(r"\s+", " ", chat.messages[0]["content"]).lower()
+    assert "clearly younger adult" in system
+    assert "empty keep note is not an age check" in system
+    assert "child-stage panel" in system
+
+
+def test_a_child_stage_review_does_not_apply_the_adult_age(tmp_path):
+    state = _state(tmp_path, "p1")
+    state.pages.pages[0].panels[0].action = "the girl in her school dress"
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = ReviewChat()
+
+    asyncio.run(_review_image(chat, state, art))
+
+    user = re.sub(r"\s+", " ", chat.messages[1]["content"][0]["text"]).lower()
+    assert "stage: child" in user
+    assert "about 41" not in user
+    assert "age: about" not in user
 
 
 def test_review_prompt_does_not_invent_an_unspecified_hair_color(tmp_path):

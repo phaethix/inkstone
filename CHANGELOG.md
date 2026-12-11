@@ -18,10 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `stop_reason: rate_limit` and keeps panels, plans and observations; a plain
   rerun of the same `--out` continues without `--fresh`. Other exceptions stay
   `error`.
+- **ask_user may not stop on a false budget/panel premise.** Before pausing,
+  the loop compares the question with the checkpoint: remaining image/chat/turn
+  budgets, planned panels, undrawn panels, unreviewed panels and redraw flags.
+  A question that calls p4_a/p5_b undrawn when they are drawn, or says a redraw
+  is impossible while image calls remain, returns an observation with the real
+  counts and the next production step instead of `awaiting_user`. Genuine
+  alias/style/gate questions still pause.
 - **Panel prompts no longer repeat a character card against the panel.** The
   drawn prompt uses one identity block per character, lets the panel action and
   setting own scene/pose/clothing, and only suppresses letters when the panel
   does not depict writing. A redraw note cannot restore the card's scene.
+  A child-stage panel drops the adult age/hashed outfit, and action-stated
+  clothing (e.g. a mourning dress) is not replaced by a hashed wardrobe.
 - **Review judges the panel spec and stated facts.** The review prompt includes
   the panel action/setting, the locked gender and the stated present-day age,
   and explicitly does not treat an unstated hair color as a contradiction. A
@@ -30,19 +39,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are refused while other planned panels are undrawn or await review.
 - **The bible locks the source's present-day age.** A numeric age stated for
   the character in the present scene replaces a younger extracted card or
-  remembered age (e.g. 41 over a 25-year-old flashback); generic family/servant
-  roles cannot inherit the protagonist's age.
+  remembered age (e.g. 41 over a 25-year-old flashback). Possessive mentions
+  are removed before matching: “作家的女邻居” and “作家的仆人” no longer
+  inherit the novelist’s gender, age or literary role; a child stage does not
+  carry the adult age.
 - **Narrative functions follow roles, not the letter genre.** The letter author
   is `letter_writer`, the recipient/novelist is `letter_reader` when stated,
   and `narrator`/`叙述者` no longer turns every character into the writer.
+  “陌生女人的母亲” is `parent`, not the writer; “信件接收者” is
+  `letter_reader`.
 - **Unstated-hair review text cannot keep a redraw alive.** Hair-only issues and
   explicit non-defect sentences are dropped; remaining hair text cannot make
   the image model hide a character's head. Real contradictions still keep the
   redraw.
 - **One planned panel is one scene.** Inset-shaped panels get a continuous
-  single-scene instruction (no borders, gutters or sub-panels), inset/layout
-  wording is removed from the action, and a cast boundary line prevents extra
-  people.
+  single-scene instruction (no borders, gutters or sub-panels), and inset/layout
+  wording such as “a small framed inset inside the letter page” is removed while
+  the scene content stays. The cast boundary includes a known person named only
+  by the action (e.g. a background servant) with their identity, or stops
+  claiming the listed names are the only people.
 - **Lettering stays in its panel and shrinks to its text.** Deferred boxes are
   clamped to the owning panel band, and the composed dialogue bubble width
   follows the text instead of a fixed 80% bar. `LETTERING_VERSION` is bumped so

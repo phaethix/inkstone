@@ -145,6 +145,138 @@ def test_redraw_note_cannot_hide_a_head_to_avoid_unstated_hair() -> None:
     assert "Vienna train station" in prompt
 
 
+def _related_state() -> AgentState:
+    state = AgentState(out_dir="/tmp/agent-panel-prompt", style_guide="manhua ink")
+    state.characters = [
+        CharacterAsset(
+            name="陌生女人",
+            role="信的作者，作家的女邻居，丧子之痛",
+            l1_prompt="a woman",
+        ),
+        CharacterAsset(name="老约翰", role="作家的仆人", l1_prompt="an old servant"),
+        CharacterAsset(name="作家", role="小说家", l1_prompt="a man"),
+    ]
+    state.bible = {
+        "陌生女人": BibleCharacter(
+            name="陌生女人",
+            identity_line="identity: 陌生女人 (female, letter_writer)",
+            gender="female",
+            face_lock="about 41 years old, a woman with dark hair",
+            outfit_lock="a plain grey high-collar shirt with dark trousers",
+        ),
+        "老约翰": BibleCharacter(
+            name="老约翰",
+            identity_line="identity: 老约翰 (male, servant)",
+            gender="male",
+            face_lock="a short grey-haired man",
+            outfit_lock="a dark coat",
+        ),
+        "作家": BibleCharacter(
+            name="作家",
+            identity_line="identity: 作家 (male, letter_reader)",
+            gender="male",
+            face_lock="about 41 years old, a man",
+            outfit_lock="a brown cardigan",
+        ),
+    }
+    return state
+
+
+def test_an_inset_with_framed_layout_keeps_only_the_scene_content() -> None:
+    prompt = panel_prompt(
+        _related_state(),
+        PagePanelSpec(
+            panel_id="p2_b",
+            shape_hint="inset",
+            characters=["陌生女人"],
+            setting_ref="a bedroom",
+            action=(
+                "A small framed inset inside the letter page: a woman in black "
+                "mourning dress beside a child's bed"
+            ),
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "framed inset" not in lowered
+    assert "letter page" not in lowered
+    assert "a woman in black mourning dress" in lowered
+    assert "one continuous single scene" in lowered
+    assert "no panel borders" in lowered
+
+
+def test_a_child_stage_panel_drops_the_adult_age_and_hashed_outfit() -> None:
+    prompt = panel_prompt(
+        _related_state(),
+        PagePanelSpec(
+            panel_id="p4_a",
+            characters=["陌生女人"],
+            setting_ref="a schoolroom",
+            action="the girl in her school dress by the window",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "about 41 years old" not in lowered
+    assert "stage: child" in lowered
+    assert "school dress" in lowered
+    assert "grey high-collar shirt" not in lowered
+
+
+def test_action_clothing_beats_the_hashed_outfit() -> None:
+    prompt = panel_prompt(
+        _related_state(),
+        PagePanelSpec(
+            panel_id="p2_b",
+            characters=["陌生女人"],
+            setting_ref="a bedroom",
+            action="a woman in black mourning dress beside the bed",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "black mourning dress" in lowered
+    assert "grey high-collar shirt" not in lowered
+
+
+def test_action_servant_is_not_excluded_by_a_single_cast_line() -> None:
+    prompt = panel_prompt(
+        _related_state(),
+        PagePanelSpec(
+            panel_id="p1_a",
+            characters=["作家"],
+            setting_ref="a study",
+            action="the seated writer at his desk; a servant in the background places tea",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "the only people in the image are" not in lowered
+    assert "老约翰" in prompt
+    assert "identity: 老约翰" in prompt
+    assert "a servant in the background" in lowered
+
+
+def test_an_old_checkpoint_row_is_corrected_at_prompt_time() -> None:
+    state = _related_state()
+    state.bible["陌生女人"].gender = "unknown"
+    state.bible["陌生女人"].identity_line = "identity: 陌生女人 (unknown, letter_writer)"
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2_b",
+            characters=["陌生女人"],
+            setting_ref="a bedroom",
+            action="a woman in black mourning dress beside the bed",
+        ),
+    )
+    lowered = prompt.lower()
+
+    assert "identity: 陌生女人 (female, letter_writer)" in prompt
+    assert "about 41 years old" not in lowered
+    assert "grey high-collar shirt" not in lowered
+
+
 def test_bible_outfit_wins_over_the_l1_outfit_it_replaced() -> None:
     state = _state()
     prompt = panel_prompt(state, _spec("R waits on the platform", "Vienna train station"))
