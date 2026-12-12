@@ -57,6 +57,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reconciled per-stage outfits/hair are copied into the bible row, so an adult
   panel uses the reconciled adult dress rather than the derived cardigan, and
   a child panel uses the reconciled child outfit.
+- **A present-age keep needs visible silver temples, not a claim.** When about 41
+  is locked, a keep note that merely says the age is consistent or that the
+  hair description is respected is forced to redraw unless the note reports
+  visible silver temples or the structured ``visible_silver_temples`` check is
+  true. Entirely dark hair is a redraw; a full grey head or beard is not
+  required. Flashbacks and child characters skip the check.
+- **Stage belongs to each character.** A child cue for the girl no longer tags
+  the adult writer or the grey-haired butler as ``stage: child``. The writer
+  keeps his adult stage, John keeps elder, and 女写信人 stays child; @child/
+  @teen applies only to that name. Review redraws when the adult writer is
+  drawn as a boy.
+- **Review rejects unplanned people and Latin cursive on a Chinese letter.**
+  An extra person outside the named cast/action sets a redraw (structured
+  ``extra_person`` or an extra/unplanned/third note). Western/Latin cursive on a
+  Chinese letter is a redraw even without a readable English word
+  (``latin_handwriting`` or a cursive note), while Chinese-style marks remain
+  acceptable.
 - **Review judges the panel spec and stated facts.** The review prompt includes
   the panel action/setting, the locked gender and the stated present-day age,
   and explicitly does not treat an unstated hair color as a contradiction. A
@@ -87,6 +104,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit non-defect sentences are dropped; remaining hair text cannot make
   the image model hide a character's head. Real contradictions still keep the
   redraw.
+- **Lettering notes lose layout words, not captions.** A note such as
+  “Caption top-left of the diagonal panel.” becomes “Caption top-left of the
+  panel.”; the caption text is unchanged.
+- **A ``function=`` tool prefix is accepted.** A provider call named
+  ``function=read_chapter`` runs ``read_chapter``; an unknown prefixed name is
+  still an unknown-tool error.
 - **One planned panel is one scene.** Split/diagonal/splash style language is
   removed from the style guide and split action wording becomes “single scene”;
   the suffix asks for one continuous scene. Inset-shaped panels get a continuous

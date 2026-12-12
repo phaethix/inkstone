@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image
 
 from core.agent.state import AgentState, ChapterRef, PanelArt
-from core.agent.tools import _letter_pages
+from core.agent.tools import _letter_pages, _sanitize_plan_lettering_notes
 from core.comic.lettering_lang import normalize_lettering_to_source
 from core.schemas import ComicPagePlan, ComicPagePlanSet
 
@@ -93,3 +93,28 @@ def test_the_four_live_caption_cases_use_source_spans():
     for caption, expected in cases.items():
         assert normalize_lettering_to_source(caption, LIVE_SOURCE) == expected
         assert expected in LIVE_SOURCE
+
+
+def test_a_diagonal_lettering_note_loses_the_layout_word_not_the_caption():
+    plan = ComicPagePlanSet(
+        unit_id="u",
+        pages=[
+            ComicPagePlan(
+                page_id="p1",
+                panels=[
+                    {
+                        "panel_id": "p1",
+                        "caption": "这天清晨返回维也纳。",
+                        "lettering_notes": "Caption top-left of the diagonal panel.",
+                    }
+                ],
+            )
+        ],
+    )
+
+    _sanitize_plan_lettering_notes(plan)
+
+    spec = plan.pages[0].panels[0]
+    assert "diagonal" not in spec.lettering_notes.lower()
+    assert spec.lettering_notes.endswith("panel.")
+    assert spec.caption == "这天清晨返回维也纳。"

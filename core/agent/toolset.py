@@ -288,6 +288,11 @@ def normalize_decision(raw: object) -> Decision:
 def normalize_tool_call(name: str, arguments: object) -> Decision:
     """Turn a selected function name plus arguments into a ``Decision``."""
     tool = (name or "").strip()
+    if tool.startswith("function="):
+        # Some OpenAI-compatible providers echo the schema prefix in the name.
+        candidate = tool.split("=", 1)[1].strip()
+        if candidate == "decide" or candidate in TOOL_SPECS:
+            tool = candidate
     if tool == "decide":
         # A provider may still force the legacy decide function even though it
         # reports the name; normalize its nested action with the same rules.

@@ -479,3 +479,104 @@ def test_an_adult_face_note_does_not_certify_the_locked_41(tmp_path):
     assert art.consistent is False
     assert art.redraw_requested is True
     assert any("only calls the face an adult" in issue for issue in art.issues)
+
+
+def test_an_age_consistency_note_without_visible_silver_is_not_enough(tmp_path):
+    from core.agent.tools import _review
+
+    class AgeClaimChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {
+                "consistent": True,
+                "redraw": False,
+                "issues": [],
+                "note": (
+                    "The visible age of the man appears consistent with the "
+                    "present-day age of about 41, and the hair description "
+                    "(dark with first silver strands at temples) is respected."
+                ),
+                "gender_consistent": True,
+                "age_consistent": True,
+            }
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="about 41 years old, a refined man",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, AgeClaimChat(), "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("claims age consistency" in issue for issue in art.issues)
+
+
+def test_absent_silver_temples_force_a_redraw_at_41(tmp_path):
+    from core.agent.tools import _review
+
+    class NoSilverChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {
+                "consistent": True,
+                "redraw": False,
+                "issues": [],
+                "note": "matches",
+                "visible_silver_temples": False,
+            }
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="about 41 years old, a refined man",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(
+        _review(
+            state,
+            NoSilverChat(),
+            "p1",
+        )
+    )
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("silver temples" in issue for issue in art.issues)
+
+
+def test_visible_silver_temples_can_keep_the_present_age_lock(tmp_path):
+    from core.agent.tools import _review
+
+    class SilverChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {
+                "consistent": True,
+                "redraw": False,
+                "issues": [],
+                "note": "The face has first silver strands at the temples and looks about 41.",
+                "age_consistent": True,
+                "visible_silver_temples": True,
+            }
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(
+        panel_id="p1",
+        page_id="page1",
+        path=str(tmp_path / "p1.png"),
+        prompt="about 41 years old, a refined man",
+    )
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, SilverChat(), "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False

@@ -495,3 +495,17 @@ def test_recent_turn_history_stays_bounded(tmp_path):
     assert len(prompt["recent_turns"]) == 8
     assert prompt["recent_turns"][-1]["tool"] == "ask_user"
     assert all(turn["tool"] != "decide" for turn in prompt["recent_turns"])
+
+
+def test_a_function_prefixed_tool_name_is_accepted() -> None:
+    from core.agent.toolset import normalize_tool_call
+
+    decision = normalize_tool_call("function=read_chapter", {})
+    assert decision.action == "read_chapter"
+
+    try:
+        normalize_tool_call("function=not_a_real_tool", {})
+    except Exception as exc:  # noqa: BLE001 — the message is the contract
+        assert "unknown tool" in str(exc)
+    else:  # pragma: no cover
+        raise AssertionError("an unknown prefixed tool must not be accepted")

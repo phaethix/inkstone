@@ -153,6 +153,10 @@ class PanelReview(BaseModel):
     # clearly different present-day age. ``None`` means the model did not say.
     gender_consistent: bool | None = None
     age_consistent: bool | None = None
+    stage_consistent: bool | None = None
+    visible_silver_temples: bool | None = None
+    extra_person: bool | None = None
+    latin_handwriting: bool | None = None
 
 
 DECIDE_TOOL = to_tool_schema(
@@ -186,9 +190,24 @@ Request a redraw when:
   face (roughly late twenties to early thirties) is an age contradiction even
   without grey hair, wrinkles or other old-age markers. Do not keep it merely
   because the face is recognisably an adult; a late-twenties or early-thirties
-  face is younger than about 41. An empty keep note is not an age check. A
-  redraw should ask for a man of about 41; grey hair or a beard is not required
-  unless the source states it.
+  face is younger than about 41. A claim that the age is consistent, or that
+  the hair description is respected, is not evidence when the face is younger
+  and the hair is entirely dark. The locked dark hair with first silver strands
+  at the temples does not require a full grey head or a beard, but entirely
+  dark hair on a younger face is a redraw. Set ``visible_silver_temples`` to
+  false when the visible hair has no silver at the temples. An empty keep note is not an age
+  check. A redraw should ask for a man of about 41; grey hair or a beard is not
+  required unless the source states it.
+- a character's stage is wrong: an adult writer drawn as a boy or child, or an
+  adult butler drawn as a child, is a redraw even if another person in the panel
+  is legitimately a child. Set ``stage_consistent`` to false.
+- an extra person appears who is not in the named cast and is not staged by the
+  action (for example a third child beside the girl and the butler). Set
+  ``extra_person`` to true; do not remove a person the action actually stages.
+- the panel shows a Chinese letter and the visible handwriting is western/
+  Latin cursive, even when no complete English word is readable. Set
+  ``latin_handwriting`` to true; Chinese-style strokes or indecipherable marks
+  are acceptable.
 
 Set ``gender_consistent`` to false for a locked-gender contradiction and
 ``age_consistent`` to false for a locked present-age contradiction; otherwise
@@ -451,7 +470,8 @@ _REAL_DEFECT_RE = re.compile(
     r"outfit|clothing)|"
     r"contradicts?\s+the\s+(?:panel|action|setting)|"
     r"extra\s+(?:person|character|figure)|duplicate|deformed|cropped|obscured|"
-    r"illegible|not in the panel|does not match the panel)\b"
+    r"illegible|not in the panel|does not match the panel|"
+    r"silver\s+temples|present[- ]age|age\s+consistency)\b"
     r"|缺少|没有画出|多余|重复|畸形|裁切|遮挡|看不清"
 )
 _NON_DEFECT_RE = re.compile(
@@ -670,6 +690,74 @@ def _row_stage_lock(
     return mapping.get("default") or mapping.get("adult") or fallback
 
 
+def _character_stage(
+    state: AgentState,
+    name: str,
+    panel_text: str,
+    spec: PagePanelSpec | None = None,
+) -> str:
+    """Stage of one character, not of the whole panel's child cue."""
+    explicit = _stage_from_names([name])
+    if explicit:
+        return explicit
+    base_name = (name or "").split("@", 1)[0]
+    known = {character.name: character for character in state.characters}
+    character = known.get(base_name) or known.get(name)
+    row = bible_row(state, name)
+    own_text = " ".join(
+        part
+        for part in (
+            name,
+            row.role if row is not None else "",
+            row.face_lock if row is not None else "",
+            row.hair_lock if row is not None else "",
+            character.role if character is not None else "",
+            character.l1_prompt if character is not None else "",
+        )
+        if part
+    )
+    own_stage = infer_stage_from_text(
+        own_text,
+        excluded_names=[row.name if row is not None else base_name],
+    )
+    stages = set()
+    if row is not None:
+        stages = set(row.stage_outfits) | set(row.stage_hair)
+    panel_lower = panel_text.casefold()
+    adult_cue = bool(re.search(r"(?i)\b(?:woman|man|adult|grown[- ]?up)\b|成年|成人", panel_lower))
+    child_cue = bool(
+        re.search(
+            r"(?i)\b(?:girl|boy|child|schoolgirl|schoolboy)\b|女孩|男孩|孩子|少女|少年",
+            panel_lower,
+        )
+    )
+    if adult_cue and not child_cue and "adult" in stages:
+        return "adult"
+    if own_stage in {"child", "teen"}:
+        return own_stage
+    gender = _row_gender(name, row, character)
+    panel_stage = (
+        _panel_stage_for_spec(spec, panel_text) if spec is not None else _panel_stage(panel_text)
+    )
+    if panel_stage in {"child", "teen"}:
+        cue = panel_text.casefold()
+        female_cue = bool(re.search(r"\b(?:girl|schoolgirl|daughter)\b|女孩|少女|女儿", cue))
+        male_cue = bool(re.search(r"\b(?:boy|schoolboy|son)\b|男孩|少年|儿子", cue))
+        cue_matches = (gender == "female" and female_cue) or (gender == "male" and male_cue)
+        own_has_adult = bool({"adult", "elder"} & stages)
+        if cue_matches and (panel_stage in stages or not own_has_adult):
+            return panel_stage
+    if "child" in stages and not ({"adult", "elder"} & stages):
+        return "child"
+    if "teen" in stages and not ({"adult", "elder"} & stages):
+        return "teen"
+    if "elder" in stages and not ({"adult", "child", "teen"} & stages):
+        return "elder"
+    if "adult" in stages:
+        return "adult"
+    return own_stage or ""
+
+
 def _character_identity(
     state: AgentState,
     name: str,
@@ -761,6 +849,34 @@ def _scene_place_terms(text: str) -> set[str]:
 _ADULT_ONLY_AGE_NOTE_RE = re.compile(
     r"(?i)\b(?:adult|grown[- ]?up)\b[^.]{0,60}\b(?:face|age)\b"
     r"|\b(?:face|age)\b[^.]{0,60}\b(?:adult|grown[- ]?up)\b"
+)
+_AGE_CLAIM_NOTE_RE = re.compile(
+    r"(?i)\b(?:age|aged)\b[^.]{0,60}\b(?:consistent|correct|matches|satisf|respected)\b"
+    r"|\b(?:consistent|correct|matches|satisf|respected)\b[^.]{0,60}\b(?:age|41)\b"
+    r"|\bhair description\b[^.]{0,30}\b(?:respected|consistent)\b"
+)
+_VISIBLE_AGE_EVIDENCE_RE = re.compile(
+    r"(?i)\b(?:has|have|shows?|visible|present)\b[^.]{0,40}\b(?:silver|grey|gray)\b"
+    r"|\b(?:silver|grey|gray)\b[^.]{0,40}\b(?:visible|present|shown|temples?)\b"
+)
+_ENTIRELY_DARK_NOTE_RE = re.compile(
+    r"(?i)\b(?:entirely|all)\s+dark\b|\bno\s+silver\b|\bwithout\s+silver\b"
+)
+_PASSIVE_SILVER_NOTE_RE = re.compile(
+    r"(?i)\b(?:silver|temples?|hair)\b[^.]{0,50}\b(?:respected|consistent)\b"
+)
+_VISIBLE_SILVER_VERB_RE = re.compile(r"(?i)\b(?:visible|has|have|shows?)\b")
+_ADULT_AS_CHILD_NOTE_RE = re.compile(
+    r"(?i)\bthe boy\b|\b(?:adult|writer|novelist|man)\b[^.]{0,40}\b(?:boy|child)\b"
+    r"|\b(?:boy|child)\b[^.]{0,40}\b(?:adult|writer|novelist|man)\b"
+)
+_EXTRA_PERSON_NOTE_RE = re.compile(
+    r"(?i)\b(?:extra|additional|unplanned|third)\s+"
+    r"(?:person|child|figure|boy|girl|man|woman)\b|多出|额外"
+)
+_LATIN_HANDWRITING_NOTE_RE = re.compile(
+    r"(?i)\b(?:western|latin|roman|english)\s+(?:cursive|script|handwriting|letters)\b"
+    r"|\bcursive\s+(?:latin|english|western)\b|拉丁字母|西文草书"
 )
 _YOUTH_PROMPT_RE = re.compile(
     r"(?i)\b(?:youthful|youth)\b|\b(?:mid-to-late|early|late)[-\s]twenties\b"
@@ -1091,7 +1207,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
             state,
             name,
             panel_text,
-            stage=panel_stage,
+            stage=_character_stage(state, name, panel_text, spec),
             present_frame=present_frame,
         )
         if identity:
@@ -1106,7 +1222,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
             state,
             name,
             panel_text,
-            stage=panel_stage,
+            stage=_character_stage(state, name, panel_text, spec),
             present_frame=present_frame,
         )
         if identity:
@@ -1211,12 +1327,12 @@ def _locked_genders(state: AgentState, spec: PagePanelSpec | None) -> set[str]:
 def _locked_present_age(state: AgentState, spec: PagePanelSpec | None) -> int | None:
     if spec is None or not _panel_is_present(spec):
         return None
-    stage = _panel_stage_for_spec(spec, f"{spec.setting_ref} {spec.action}")
-    if stage in {"child", "teen"}:
-        # A child-stage panel does not carry the adult present-age lock.
-        return None
     known = {character.name: character for character in state.characters}
+    panel_text = f"{spec.setting_ref} {spec.action}"
     for name in spec.characters:
+        if _character_stage(state, name, panel_text, spec) in {"child", "teen"}:
+            # This character is a child; the adult age lock is not hers.
+            continue
         age = _source_age(
             state,
             name,
@@ -1228,6 +1344,21 @@ def _locked_present_age(state: AgentState, spec: PagePanelSpec | None) -> int | 
     return None
 
 
+def _panel_has_adult_man(state: AgentState, spec: PagePanelSpec | None) -> bool:
+    if spec is None:
+        return False
+    panel_text = f"{spec.setting_ref} {spec.action}"
+    known = {character.name: character for character in state.characters}
+    for name in spec.characters:
+        if _character_stage(state, name, panel_text, spec) in {"child", "teen"}:
+            continue
+        row = bible_row(state, name)
+        gender = _row_gender(name, row, known.get(name.split("@", 1)[0]) or known.get(name))
+        if gender == "male":
+            return True
+    return False
+
+
 def _enforce_locked_verdicts(
     review: PanelReview,
     state: AgentState,
@@ -1236,6 +1367,7 @@ def _enforce_locked_verdicts(
 ) -> PanelReview:
     """A visible gender/age contradiction is a redraw even if the name is right."""
     forced: list[str] = []
+    review_text = " ".join([review.note or "", *review.issues])
     if review.gender_consistent is False and _locked_genders(state, spec):
         forced.append("the visible gender contradicts the locked gender")
     age = _locked_present_age(state, spec)
@@ -1262,12 +1394,50 @@ def _enforce_locked_verdicts(
     if (
         age is not None
         and review.age_consistent is not False
-        and _ADULT_ONLY_AGE_NOTE_RE.search(review.note or "")
+        and _ADULT_ONLY_AGE_NOTE_RE.search(review_text)
     ):
         forced.append(
             "the keep note only calls the face an adult; it does not "
             "establish the locked present age"
         )
+    if age is not None and review.visible_silver_temples is False:
+        forced.append(
+            "the present-age lock requires visible silver temples; the hair is entirely dark"
+        )
+    if age is not None and review.age_consistent is not False:
+        note = review_text
+        description_only = bool(re.search(r"(?i)\bhair description\b", note))
+        claims_age = bool(_AGE_CLAIM_NOTE_RE.search(note))
+        evidence = bool(_VISIBLE_AGE_EVIDENCE_RE.search(note)) and not description_only
+        passive_hair = bool(_PASSIVE_SILVER_NOTE_RE.search(note)) and not bool(
+            _VISIBLE_SILVER_VERB_RE.search(note)
+        )
+        if _ENTIRELY_DARK_NOTE_RE.search(note) or passive_hair or (claims_age and not evidence):
+            forced.append(
+                "the keep note claims age consistency without visible silver "
+                "temples on a 41-year-old face"
+            )
+    if review.stage_consistent is False:
+        forced.append("a named adult is drawn at a child/teen stage")
+    if (
+        review.stage_consistent is not False
+        and _ADULT_AS_CHILD_NOTE_RE.search(review_text)
+        and _panel_has_adult_man(state, spec)
+        and not re.search(r"(?i)\bboy\b", f"{spec.setting_ref} {spec.action}" if spec else "")
+    ):
+        forced.append("the keep note calls the adult writer a boy")
+        review.stage_consistent = False
+    if review.extra_person is True or _EXTRA_PERSON_NOTE_RE.search(review_text):
+        forced.append("the image adds a person outside the planned cast")
+        review.extra_person = True
+    if (
+        (review.latin_handwriting is True or _LATIN_HANDWRITING_NOTE_RE.search(review_text))
+        and _cjk_source(state)
+        and spec is not None
+        and _depicts_writing(spec)
+    ):
+        forced.append("the Chinese letter is drawn with Latin cursive handwriting")
+        review.latin_handwriting = True
     if not forced:
         return review
     review.consistent = False
@@ -1390,8 +1560,6 @@ def _stated_appearance(
         if name not in names:
             names.append(name)
     panel_text = f"{spec.setting_ref} {spec.action}" if spec is not None else ""
-    stage = _panel_stage_for_spec(spec, panel_text) if spec is not None else ""
-    young_stage = stage in {"child", "teen"}
     present_frame = _panel_is_present(spec)
     action_clothing = bool(_OUTFIT_WORD_RE.search(panel_text))
     known = {character.name: character for character in state.characters}
@@ -1400,13 +1568,15 @@ def _stated_appearance(
         base_name = (name or "").split("@", 1)[0]
         row = bible_row(state, name)
         character = known.get(base_name) or known.get(name)
+        char_stage = _character_stage(state, name, panel_text, spec) if spec is not None else ""
+        young_stage = char_stage in {"child", "teen"}
         if row is not None:
             facts: list[str] = []
             gender = _row_gender(name, row, character)
             if gender in {"male", "female"}:
                 facts.append(f"gender: {gender} (locked)")
             if young_stage:
-                facts.append(f"stage: {stage}")
+                facts.append(f"stage: {char_stage}")
             face_source = row.face_lock
             age = (
                 None
@@ -1430,12 +1600,12 @@ def _stated_appearance(
                 face = _young_face(face)
             if face:
                 facts.append(f"face: {face}")
-            hair_text = _row_stage_lock(row, row.stage_hair, stage, row.hair_lock)
+            hair_text = _row_stage_lock(row, row.stage_hair, char_stage, row.hair_lock)
             if hair_text and age is not None:
                 hair_text = strip_age_phrases(hair_text)
             facts.append(f"hair: {hair_text or 'not stated (do not infer a color)'}")
             if not action_clothing:
-                outfit_text = _row_stage_lock(row, row.stage_outfits, stage, row.outfit_lock)
+                outfit_text = _row_stage_lock(row, row.stage_outfits, char_stage, row.outfit_lock)
                 outfit = _identity_text(outfit_text, keep_outfit=True)
                 if outfit:
                     facts.append(f"outfit: {outfit}")
@@ -1453,7 +1623,7 @@ def _stated_appearance(
             if gender in {"male", "female"}:
                 facts.append(f"gender: {gender} (stated)")
             if young_stage:
-                facts.append(f"stage: {stage}")
+                facts.append(f"stage: {char_stage}")
             age = (
                 None
                 if young_stage or not present_frame
@@ -1490,6 +1660,7 @@ async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
     review_stage = _panel_stage_for_spec(spec, f"{setting} {action}")
     extra_names, extra_tokens = _action_extra_people(state, names, action, review_stage, setting)
     appearance = _stated_appearance(state, spec, extra_names)
+    script = source_lettering_script(state.read_text() or state.source_text)
     characters_line = ", ".join([*names, *extra_names]) or "(none)"
     if extra_tokens:
         characters_line += "; the action also stages: " + ", ".join(extra_tokens)
@@ -1505,6 +1676,7 @@ async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
                         f"Action: {action or '(none)'}\n"
                         f"Setting: {setting or '(none)'}\n"
                         f"Characters: {characters_line}\n"
+                        f"Source script: {script}\n"
                         f"Stated appearance:\n{appearance}\n"
                         f"Draw prompt: {art.prompt}"
                     ),
@@ -1892,6 +2064,7 @@ async def _plan_pages(state: AgentState, chat) -> str:
     if not pages.pages or not any(page.panels for page in pages.pages):
         return "planner returned no panels"
     _keep_existing_plans(state, pages)
+    _sanitize_plan_lettering_notes(pages)
     AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
     plan = "planned panels: " + ", ".join(ids)
@@ -2005,6 +2178,24 @@ def _resolve_alias(state: AgentState, decision: Decision) -> str:
     return result
 
 
+_LAYOUT_NOTE_RE = re.compile(
+    r"(?i)\b(?:diagonal|split(?:-screen)?|collage|splash|multi[- ]panel|multi[- ]scene)\b"
+)
+
+
+def _sanitize_plan_lettering_notes(pages) -> None:
+    """Remove layout words from lettering notes without changing captions."""
+    for page in getattr(pages, "pages", ()):
+        for spec in page.panels:
+            note = getattr(spec, "lettering_notes", "")
+            if not note:
+                continue
+            cleaned = _LAYOUT_NOTE_RE.sub("", note)
+            cleaned = re.sub(r"\s+", " ", cleaned)
+            cleaned = re.sub(r"\s+([.,;])", r"\1", cleaned)
+            spec.lettering_notes = cleaned.strip(" ,;-")
+
+
 def _normalize_page_lettering(page, source: str) -> bool:
     """Make stored plan text and drawn lettering the same source span."""
     changed = False
@@ -2057,6 +2248,7 @@ def _letter_pages(state: AgentState) -> str:
     source = state.read_text() or state.source_text
     if not source.strip():
         return "read a chapter before lettering"
+    _sanitize_plan_lettering_notes(state.pages)
     page_dir = Path(state.out_dir) / "agent_pages"
     page_dir.mkdir(parents=True, exist_ok=True)
     written = 0

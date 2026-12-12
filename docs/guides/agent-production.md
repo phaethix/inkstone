@@ -103,7 +103,8 @@ A worker is offered only its role's tool schemas, plus the `report_done`
 control tool that ends the bounded delegation (it is not a production action
 and has no side effect on the comic). The allowlist is still enforced in code
 after the response: a disallowed tool returned anyway becomes an observation
-and does not execute.
+and does not execute. A provider name prefixed as `function=read_chapter` is
+normalized to `read_chapter`; an unknown prefixed name remains unknown.
 
 Workers share the same `AgentState` and tool implementations. They cannot ask
 the user, resolve an alias, export, finish, or delegate again. Every handoff is
@@ -181,7 +182,14 @@ is active.
 Review is judged against the panel action and setting plus only the appearance
 facts the cast text states. The review input carries the locked gender and the
 stated present-day age; a clearly wrong gender or present age forces a redraw
-even when the note names the character correctly. An unstated hair color is not
+even when the note names the character correctly. At about 41, a note that only
+claims the age is consistent or the hair description is respected is not
+enough: visible silver temples are required, and entirely dark hair is a
+redraw, though a full grey head or beard is not. Review also redraws an adult
+writer drawn as a boy, an unplanned person beside the named cast, or western/
+Latin cursive on a Chinese letter; each has a structured field
+(`stage_consistent`, `extra_person`, `latin_handwriting`) plus
+`visible_silver_temples`. An unstated hair color is not
 a contradiction, and hair-only or explicitly consistent review sentences cannot
 keep a redraw alive. A redraw leaves the new image unreviewed until
 `review_panel` runs on it; a further redraw of the same panel is refused while
@@ -217,9 +225,11 @@ the draw prompt, forces a redraw when the prompt still carries youthful words,
 and does not treat an “adult face” note as proof of about 41. Possessive role text is not treated as the character's own identity:
 “作家的女邻居” and “作家的仆人” do not inherit the novelist's gender or age.
 
-A stage is decided from the person, not a possessive prop: curly and straight
-apostrophes are normalized, so “Child’s deathbed scene” / “Child's deathbed
-scene” leaves the adult mother at the adult stage. Reconciled per-stage outfits
+A stage is decided for each character, not from one panel cue: in a panel with
+the 13-year-old girl, the adult writer stays adult and the grey-haired butler
+stays elder, while 女写信人 is child; `@child`/`@teen` applies only to that
+name. Curly and straight apostrophes are normalized, so “Child’s deathbed
+scene” / “Child's deathbed scene” leaves the adult mother at the adult stage. Reconciled per-stage outfits
 and hair are copied into the bible row, so the adult panel uses the reconciled
 dress rather than the derived cardigan, and a child panel uses the reconciled
 child outfit. A redraw note cannot remove a person the planned scene shows
@@ -291,7 +301,9 @@ opening uniquely identifies a source sentence is replaced by that sentence, and
 otherwise dropped. The strict source-span check is unchanged, the stored plan
 text is mutated to match the drawn text, and the page-plan artifact is
 rewritten. `letter_pages` is run by `export` when needed, so a completed export
-cannot silently bind art-only pages. A Chinese letter close-up asks for
+cannot silently bind art-only pages. Lettering notes lose layout words such as
+diagonal/split/collage without changing the caption text. A Chinese letter
+close-up asks for
 decorative, non-readable strokes with no English words or salutation, while
 still asking for no speech balloons or captions; a note that calls someone “the
 letter writer” is not a letter in the picture and does not trigger that

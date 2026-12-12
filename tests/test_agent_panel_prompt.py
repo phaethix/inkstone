@@ -443,3 +443,78 @@ def test_an_actual_letter_close_up_still_gets_the_handwriting_instruction() -> N
 
     assert "must not be readable as english" in lowered
     assert "no english words or salutation" in lowered
+
+
+def _stage_cast_state() -> AgentState:
+    state = AgentState(out_dir="/tmp/x", style_guide="ink")
+    state.characters = [
+        CharacterAsset(name="作家", role="novelist", l1_prompt="refined man"),
+        CharacterAsset(name="约翰", role="butler", l1_prompt="grey-haired butler"),
+        CharacterAsset(
+            name="女写信人",
+            role="girl, the writer of the letter",
+            l1_prompt="13-year-old girl with braids",
+        ),
+    ]
+    state.bible = {
+        "作家": BibleCharacter(
+            name="作家",
+            gender="male",
+            face_lock="refined man",
+            hair_lock="dark hair with first silver strands at temples",
+            stage_outfits={"teen": "a jacket", "adult": "a suit", "elder": "a coat"},
+        ),
+        "约翰": BibleCharacter(
+            name="约翰",
+            gender="male",
+            face_lock="grey-haired butler",
+            hair_lock="short grey-white hair",
+            stage_outfits={"elder": "a butler coat"},
+        ),
+        "女写信人": BibleCharacter(
+            name="女写信人",
+            gender="female",
+            face_lock="a girl with braids",
+            hair_lock="braids",
+            stage_outfits={"child": "a patched grey pinafore"},
+        ),
+    }
+    return state
+
+
+def test_a_panel_child_cue_does_not_tag_the_adult_writer_or_butler() -> None:
+    state = _stage_cast_state()
+    p2 = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2_a",
+            characters=["女写信人"],
+            setting_ref="the stairwell",
+            action=(
+                "The 13-year-old girl stands at the doorway while a grey-haired "
+                "butler dusts each cover."
+            ),
+            timeline="past",
+        ),
+    )
+    p3 = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p3_a",
+            characters=["作家", "女写信人"],
+            setting_ref="the street",
+            action=(
+                "A small car stops; the writer leaps out and the girl opens the building door."
+            ),
+            timeline="past",
+        ),
+    )
+
+    assert "identity: 女写信人" in p2 and "stage: child" in p2
+    assert "identity: 约翰" in p2
+    assert p2.count("stage: child") == 1
+    assert "identity: 作家" in p3
+    assert "stage: child" not in p3.split("identity: 女写信人")[0]
+    assert "identity: 女写信人" in p3 and "stage: child" in p3
+    assert "boy" not in p3.lower()
+    assert "about 41" not in p3
