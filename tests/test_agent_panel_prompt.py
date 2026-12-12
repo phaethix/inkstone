@@ -518,3 +518,40 @@ def test_a_panel_child_cue_does_not_tag_the_adult_writer_or_butler() -> None:
     assert "identity: 女写信人" in p3 and "stage: child" in p3
     assert "boy" not in p3.lower()
     assert "about 41" not in p3
+
+
+def test_the_girl_does_not_add_the_classmate_when_the_letter_writer_is_named() -> None:
+    state = AgentState(out_dir="/tmp/x", style_guide="ink")
+    state.characters = [
+        CharacterAsset(name="陌生女人（写信者）", role="teenage letter writer", l1_prompt="a girl"),
+        CharacterAsset(name="女同学", role="schoolgirl classmate", l1_prompt="a girl"),
+    ]
+    state.bible = {
+        "陌生女人（写信者）": BibleCharacter(
+            name="陌生女人（写信者）",
+            gender="female",
+            face_lock="a teen girl",
+            stage_outfits={"teen": "a school uniform"},
+        ),
+        "女同学": BibleCharacter(
+            name="女同学",
+            gender="female",
+            face_lock="a girl",
+            stage_outfits={"child": "a school uniform"},
+        ),
+    }
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p4c",
+            characters=["陌生女人（写信者）"],
+            setting_ref="classroom",
+            action=(
+                "Close on the girl's flushed face, eyes wide; r's warm gaze reflected in her eyes."
+            ),
+        ),
+    )
+
+    assert "女同学" not in prompt
+    assert "also in the scene" not in prompt
+    assert "identity: 陌生女人（写信者）" in prompt

@@ -74,6 +74,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chinese letter is a redraw even without a readable English word
   (``latin_handwriting`` or a cursive note), while Chinese-style marks remain
   acceptable.
+- **A pending redraw is not dropped by lettering, export or finish.** A panel
+  already marked ``redraw_requested`` blocks ``letter_pages``, ``export`` and
+  ``finish`` while it has a redraw left and an image call remains. Once the other
+  panels are reviewed, the postponed second redraw is allowed. If images or the
+  per-panel redraw limit are exhausted, finish may complete only with an explicit
+  ``pending redraw`` note in the summary.
+- **Present-day identity drops boyish style and restores silver temples.** The
+  style-guide sentence is stripped from the face lock, and present-age cleanup
+  removes ``playful boyish charm``, ``boyish`` and ``shiny hair``. An age-locked
+  literary row with no hair lock restores ``dark hair with first silver strands
+  at temples``; a younger flashback does not get the present-day hair lock.
+- **“the girl” does not add the classmate.** A child/ girl token that can refer
+  to a listed female/child character no longer adds a known classmate; the
+  action must name or explicitly stage another girl. p4c keeps the letter
+  writer only.
+- **Review forces a missing named character or a young-looking mother.** A note
+  saying a named character is missing/not visible/replaced forces a redraw, as
+  does a note saying the action's mother is drawn as a young girl; a note that
+  calls the figure the mother does not make it valid. Structured
+  ``missing_named``/``mother_young`` flags do the same.
+- **A caption starting mid-phrase is expanded to its source clause.** A
+  fragment such as “光温暖、柔和、深情，” becomes “那眼光温暖、柔和、深情，”;
+  a shortened complete opening such as “这天清晨返回维也纳” may stay.
 - **Review judges the panel spec and stated facts.** The review prompt includes
   the panel action/setting, the locked gender and the stated present-day age,
   and explicitly does not treat an unstated hair color as a contradiction. A

@@ -118,3 +118,12 @@ def test_a_diagonal_lettering_note_loses_the_layout_word_not_the_caption():
     assert "diagonal" not in spec.lettering_notes.lower()
     assert spec.lettering_notes.endswith("panel.")
     assert spec.caption == "这天清晨返回维也纳。"
+
+
+def test_a_caption_starting_mid_phrase_is_expanded_to_the_source_clause():
+    source = "那眼光温暖、柔和、深情，她看着他。这天清晨返回维也纳，在火车站买了一份报纸。"
+
+    assert normalize_lettering_to_source("光温暖、柔和、深情，", source) == (
+        "那眼光温暖、柔和、深情，"
+    )
+    assert normalize_lettering_to_source("这天清晨返回维也纳", source) == "这天清晨返回维也纳"

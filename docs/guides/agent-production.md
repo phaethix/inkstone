@@ -171,6 +171,11 @@ Export is refused — as an observation, not a crash — while:
 recomputed from the checkpoint on every turn, so a stale flag cannot outvote the
 truth.
 
+A panel marked `redraw_requested` blocks lettering, export and finish while it
+has a redraw left and an image call remains; the second redraw is allowed once
+the other planned panels are reviewed. If images or the per-panel redraw limit
+are exhausted, finish may complete only with an explicit pending-redraw note.
+
 `export` runs `letter_pages` first when any planned panel has caption,
 dialogue or sfx text and the pages are not yet lettered (lettering needs no chat
 call). If lettering cannot run, export is refused with an observation that says
@@ -186,10 +191,11 @@ even when the note names the character correctly. At about 41, a note that only
 claims the age is consistent or the hair description is respected is not
 enough: visible silver temples are required, and entirely dark hair is a
 redraw, though a full grey head or beard is not. Review also redraws an adult
-writer drawn as a boy, an unplanned person beside the named cast, or western/
-Latin cursive on a Chinese letter; each has a structured field
-(`stage_consistent`, `extra_person`, `latin_handwriting`) plus
-`visible_silver_temples`. An unstated hair color is not
+writer drawn as a boy, a named character reported missing/replaced, a mother
+drawn as a young girl, an unplanned person beside the named cast, or western/
+Latin cursive on a Chinese letter; these have structured fields
+(`stage_consistent`, `missing_named`, `mother_young`, `extra_person`,
+`latin_handwriting`) plus `visible_silver_temples`. An unstated hair color is not
 a contradiction, and hair-only or explicitly consistent review sentences cannot
 keep a redraw alive. A redraw leaves the new image unreviewed until
 `review_panel` runs on it; a further redraw of the same panel is refused while
@@ -218,9 +224,12 @@ resolves plan aliases first, so a present-day panel that names ``r·`` carries
 ``about 41``. A panel whose ``timeline`` is ``past``/``liminal``, or whose stage
 is child/teen, does not receive the adult age; "young" in a present-day action
 is removed in favour of the lock while an elderly servant elsewhere in the
-action is preserved. A whole `mid-to-late twenties` range, `youthful hair` and
-`playful youth` are removed from a present-day identity; a flashback keeps its
-younger wording. Review refuses to certify an age lock that was missing from
+action is preserved. A whole `mid-to-late twenties` range, `youthful hair`, `playful
+youth`, `playful boyish charm`, `boyish` and `shiny hair` are removed from a
+present-day identity, and the style-guide sentence is stripped from its face
+lock. An age-locked literary row with no hair lock restores dark hair with first
+silver strands at temples; a younger flashback does not get that present-day
+hair lock. A flashback keeps its younger wording. Review refuses to certify an age lock that was missing from
 the draw prompt, forces a redraw when the prompt still carries youthful words,
 and does not treat an “adult face” note as proof of about 41. Possessive role text is not treated as the character's own identity:
 “作家的女邻居” and “作家的仆人” do not inherit the novelist's gender or age.
@@ -300,8 +309,11 @@ stop are repaired when the source has a comma or no stop; a paraphrase whose
 opening uniquely identifies a source sentence is replaced by that sentence, and
 otherwise dropped. The strict source-span check is unchanged, the stored plan
 text is mutated to match the drawn text, and the page-plan artifact is
-rewritten. `letter_pages` is run by `export` when needed, so a completed export
-cannot silently bind art-only pages. Lettering notes lose layout words such as
+rewritten. A caption that starts mid-phrase is expanded to the containing
+source clause (for example “光温暖、柔和、深情，” → “那眼光温暖、柔和、深情，”),
+while a shortened complete opening such as “这天清晨返回维也纳” may stay.
+`letter_pages` is run by `export` when needed, so a completed export cannot
+silently bind art-only pages. Lettering notes lose layout words such as
 diagonal/split/collage without changing the caption text. A Chinese letter
 close-up asks for
 decorative, non-readable strokes with no English words or salutation, while

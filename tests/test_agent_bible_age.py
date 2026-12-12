@@ -361,3 +361,60 @@ def test_a_present_prompt_drops_a_mid_to_late_range_and_youthful_hair() -> None:
     assert "mid-to-late" not in lowered
     assert "youthful" not in lowered
     assert "playful youth" not in lowered
+
+
+def test_present_face_drops_style_boyish_and_shiny_hair_and_restores_silver_temples() -> None:
+    state = AgentState(
+        out_dir="/tmp/x",
+        source_text="今天是他生日。四十一岁了。",
+        style_guide="manhua ink",
+    )
+    state.characters = [
+        CharacterAsset(
+            name="r",
+            role="novelist",
+            l1_prompt=(
+                "about 41 years old, manhua/comic style: clean black ink line art, "
+                "soft cel shading, flat colors, cinematic panel composition, "
+                "elegant writer, tall, shiny hair, playful boyish charm"
+            ),
+        )
+    ]
+    state.bible = {
+        "r": BibleCharacter(
+            name="r",
+            role="novelist",
+            face_lock=state.characters[0].l1_prompt,
+            hair_lock="",
+            outfit_lock="a suit",
+        )
+    }
+
+    _derive_bible_rows(state)
+    present = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p1",
+            characters=["r"],
+            timeline="present",
+            setting_ref="station",
+            action="r at the station",
+        ),
+    )
+    flashback = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p2",
+            characters=["r"],
+            timeline="past",
+            setting_ref="memory",
+            action="young r",
+        ),
+    )
+
+    assert "about 41 years old" in present
+    assert "dark hair with first silver strands at temples" in present
+    for word in ("playful boyish charm", "boyish", "shiny hair", "cinematic panel composition"):
+        assert word not in present.lower()
+    assert "dark hair with first silver strands" not in flashback
+    assert "about 41" not in flashback

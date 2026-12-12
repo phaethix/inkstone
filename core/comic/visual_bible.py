@@ -176,7 +176,10 @@ _AGE_PHRASE_PATTERNS = (
         r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
     ),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
-    re.compile(r"(?i)\bplayful\s+youth\b"),
+    re.compile(r"(?i)\bplayful\s+(?:youth|boyish\s+charm)\b"),
+    re.compile(r"(?i)\bshiny\s+hair\b"),
+    re.compile(r"(?i)\bdual-natured\s+aura\s+of\b"),
+    re.compile(r"(?i)\bboyish\b"),
     re.compile(r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly)\b"),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),

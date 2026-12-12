@@ -84,7 +84,9 @@ def _is_source_span(text: str, source: str) -> bool:
     return bool(compact) and compact in _compact_lettering(source)
 
 
-def normalize_lettering_to_source(text: str | None, source: str) -> str | None:
+def normalize_lettering_to_source(
+    text: str | None, source: str, *, kind: str = "caption"
+) -> str | None:
     """Return a source-faithful spelling of one lettering line, or None.
 
     Only mechanical differences are repaired: surrounding quotation marks and
@@ -113,6 +115,8 @@ def normalize_lettering_to_source(text: str | None, source: str) -> str | None:
             add(trimmed)
     for variant in variants:
         if _is_source_span(variant, source):
+            if kind == "caption":
+                variant = _complete_caption_start(variant, source)
             return variant
     # Recover a source sentence when the paraphrase's opening, or a long
     # shared phrase, uniquely identifies it; otherwise drop the invented
@@ -136,6 +140,20 @@ def normalize_lettering_to_source(text: str | None, source: str) -> str | None:
             if recovered:
                 return recovered
     return None
+
+
+def _complete_caption_start(text: str, source: str) -> str:
+    """Expand a span that starts inside a phrase back to the clause opening."""
+    index = source.find(text)
+    if index <= 0:
+        return text
+    if source[index - 1] in "。！？!?；;\n，,":
+        return text
+    start = index
+    while start > 0 and source[start - 1] not in "。！？!?；;\n":
+        start -= 1
+    candidate = source[start : index + len(text)].strip()
+    return candidate if _is_source_span(candidate, source) else text
 
 
 def _source_sentence(source: str, index: int) -> str | None:

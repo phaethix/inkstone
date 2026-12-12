@@ -194,3 +194,42 @@ def test_a_western_cursive_note_forces_a_redraw(tmp_path):
     assert art.consistent is False
     assert art.redraw_requested is True
     assert any("Latin cursive" in issue for issue in art.issues)
+
+
+def test_a_named_character_reported_missing_forces_a_redraw(tmp_path):
+    state = _state(
+        tmp_path,
+        "Close on the girl's flushed face.",
+        ["女写信人"],
+    )
+    art = _art(tmp_path)
+    state.panels = [art]
+    chat = ReviewChat(note="The 女写信人 is not visible; the image shows 女同学 instead.")
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("missing or replaced" in issue for issue in art.issues)
+
+
+def test_a_mother_drawn_as_a_young_girl_forces_a_redraw(tmp_path):
+    state = _state(
+        tmp_path,
+        "The mother stands in the doorway beside the bed.",
+        ["她的儿子"],
+    )
+    art = _art(tmp_path)
+    state.panels = [art]
+    chat = ReviewChat(
+        note=(
+            "The mother is visible in the doorway, but she is drawn as a young "
+            "girl in a grey pleated skirt."
+        )
+    )
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is False
+    assert art.redraw_requested is True
+    assert any("mother is drawn as a young girl" in issue for issue in art.issues)
