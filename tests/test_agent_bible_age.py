@@ -6,6 +6,7 @@ from core.agent.gates import apply_merge, bible_row, resolve_alias
 from core.agent.state import AgentState, AliasCandidate, BibleCharacter, ChapterRef
 from core.agent.tools import _derive_bible_rows, panel_prompt
 from core.comic.visual_bible import (
+    _is_literary_identity,
     infer_gender,
     infer_narrative_function,
     stated_present_age,
@@ -418,3 +419,119 @@ def test_present_face_drops_style_boyish_and_shiny_hair_and_restores_silver_temp
         assert word not in present.lower()
     assert "dark hair with first silver strands" not in flashback
     assert "about 41" not in flashback
+
+
+def test_english_role_mentions_do_not_receive_the_novelists_age() -> None:
+    roles = {
+        "陌生女人": (
+            "Narrator of the letter; a widow who lost her only son to the flu and "
+            "spent her life in unrequited love for the novelist."
+        ),
+        "约翰": "The novelist's loyal butler; a serious, gray-haired, short man",
+        "陌生女人的女同学": (
+            "The woman's female classmate; she witnesses the pivotal moment when "
+            "the novelist thanks her for opening the door."
+        ),
+        "斐迪南": (
+            "A widowed merchant from Innsbruck, a distant relative of the mother, "
+            "who proposes to her and takes them away from the novelist's city."
+        ),
+    }
+    for name, role in roles.items():
+        assert stated_present_age(SOURCE, name=name, role=role) is None, (name, role)
+        assert _is_literary_identity(name, role) is False, name
+    assert stated_present_age(SOURCE, name="著名小说家r", role="novelist") == 41
+
+
+def test_the_son_is_male_and_the_mother_is_female() -> None:
+    assert infer_gender(name="陌生女人的儿子", role="son") == "male"
+    assert infer_gender(name="陌生女人的母亲", role="mother") == "female"
+    assert infer_narrative_function(name="陌生女人的儿子", role="son") == "child"
+    assert infer_narrative_function(name="陌生女人的母亲", role="mother") == "parent"
+
+
+def test_present_hair_is_silver_not_youthful_chinese_hair() -> None:
+    state = AgentState(
+        out_dir="/tmp/x",
+        source_text="今天是他生日。四十一岁了。",
+        style_guide="manhua ink",
+    )
+    state.characters = [CharacterAsset(name="著名小说家r", role="novelist", l1_prompt="a man")]
+    state.bible = {
+        "著名小说家r": BibleCharacter(
+            name="著名小说家r",
+            role="novelist",
+            face_lock="about 41 years old",
+            hair_lock="光泽年轻的头发, glossy hair",
+            stage_hair={"default": "光泽年轻的头发, glossy hair"},
+            outfit_lock="a suit",
+        )
+    }
+
+    _derive_bible_rows(state)
+    prompt = panel_prompt(
+        state,
+        PagePanelSpec(
+            panel_id="p1",
+            characters=["著名小说家r"],
+            timeline="present",
+            action="r at the station",
+            setting_ref="station",
+        ),
+    )
+
+    assert "光泽年轻的头发" not in prompt
+    assert "glossy hair" not in prompt.lower()
+    assert "dark hair with first silver strands at temples" in prompt
+    assert "about 41" in prompt
+
+
+def test_an_inherited_age_is_cleared_from_english_role_mentions() -> None:
+    state = AgentState(out_dir="/tmp/x", source_text=SOURCE)
+    state.characters = [
+        CharacterAsset(name="著名小说家r", role="novelist", l1_prompt="a man"),
+        CharacterAsset(
+            name="陌生女人",
+            role=(
+                "Narrator of the letter; a widow who lost her only son to the flu "
+                "and spent her life in unrequited love for the novelist."
+            ),
+            l1_prompt="a woman",
+        ),
+        CharacterAsset(
+            name="约翰",
+            role="The novelist's loyal butler; a serious, gray-haired, short man",
+            l1_prompt="a butler",
+        ),
+        CharacterAsset(
+            name="陌生女人的女同学",
+            role=(
+                "The woman's female classmate; she witnesses the pivotal moment "
+                "when the novelist thanks her for opening the door."
+            ),
+            l1_prompt="a girl",
+        ),
+        CharacterAsset(
+            name="斐迪南",
+            role=(
+                "A widowed merchant from Innsbruck, a distant relative of the "
+                "mother, who proposes to her and takes them away from the "
+                "novelist's city."
+            ),
+            l1_prompt="a merchant",
+        ),
+    ]
+    state.bible = {
+        character.name: BibleCharacter(
+            name=character.name,
+            role=character.role,
+            face_lock="about 41 years old",
+        )
+        for character in state.characters
+    }
+
+    _derive_bible_rows(state)
+
+    assert "41" in state.bible["著名小说家r"].face_lock
+    for name in ("陌生女人", "约翰", "陌生女人的女同学", "斐迪南"):
+        assert "41" not in state.bible[name].face_lock, name

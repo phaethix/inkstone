@@ -176,6 +176,8 @@ _AGE_PHRASE_PATTERNS = (
         r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
     ),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
+    re.compile(r"光泽年轻的头发|年轻的头发"),
+    re.compile(r"(?i)\bglossy\s+(?:youthful\s+)?hair\b"),
     re.compile(r"(?i)\bplayful\s+(?:youth|boyish\s+charm)\b"),
     re.compile(r"(?i)\bshiny\s+hair\b"),
     re.compile(r"(?i)\bdual-natured\s+aura\s+of\b"),
@@ -303,13 +305,15 @@ _LITERARY_IDENTITY_MARKERS = ("小说家", "作家", "novelist", "author")
 
 
 def _is_literary_identity(name: str, role: str) -> bool:
+    own_name = strip_possessive_mentions(name)
     own_role = strip_possessive_mentions(role)
-    return _blob_has_marker(f"{name or ''} {own_role}", _LITERARY_IDENTITY_MARKERS)
+    return _blob_has_marker(f"{own_name} {own_role}", _LITERARY_IDENTITY_MARKERS)
 
 
 def _age_identity_terms(name: str, role: str) -> set[str]:
+    own_name = strip_possessive_mentions(name)
     own_role = strip_possessive_mentions(role)
-    terms = {name.strip(), own_role.strip()}
+    terms = {own_name.strip(), own_role.strip()}
     for token in re.split(r"[,，;；/、|（）()\s]+", own_role):
         token = token.strip()
         if len(token) >= 2:
@@ -584,6 +588,8 @@ _MALE_MARKERS = (
     "he",
     "him",
     "约翰",
+    "儿子",
+    "son",
     "stepfather",
     "继父",
     "novelist",
@@ -733,7 +739,13 @@ def wardrobe_banline_for_bible(bible: VisualBible) -> str:
 
 def _blob_has_marker(blob: str, markers: tuple[str, ...]) -> bool:
     lower = blob.casefold()
-    return any(marker in blob or marker.casefold() in lower for marker in markers)
+    for marker in markers:
+        if marker.isascii() and marker.isalpha():
+            if re.search(rf"\b{re.escape(marker)}\b", lower):
+                return True
+        elif marker in blob or marker.casefold() in lower:
+            return True
+    return False
 
 
 _POSSESSIVE_MENTION_RE = re.compile(r"[^，,;；。！？\s]+的(?=[^，,;；。！？\s])")
@@ -747,6 +759,24 @@ def strip_possessive_mentions(text: str) -> str:
     matching must not read the possessive as the character's own identity.
     """
     text = re.sub(r"(写信|读信|收信|看信)的", r"\1", text or "")
+    text = re.sub(r"(?i)\b(?:the\s+)?(?:novelist|writer)(?:'s|’s)\b", " ", text)
+    text = re.sub(
+        r"(?i)\b(?:for|of|to|about|when|from|by|with)\s+(?:the\s+)?"
+        r"(?:novelist|writer)\b",
+        " ",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(?:of|to|for|with|about|from)\s+the\s+"
+        r"(?:mother|father|son|daughter|woman|man|girl|boy)\b",
+        " ",
+        text,
+    )
+    text = re.sub(
+        r"(?i)\b(?:to|for|with|of|at|from)\s+(?:him|her|them|his|their)\b",
+        " ",
+        text,
+    )
     return _POSSESSIVE_MENTION_RE.sub("", text)
 
 
@@ -776,7 +806,11 @@ def infer_gender(
     """
     if explicit in {"male", "female", "nonbinary"}:
         return explicit  # type: ignore[return-value]
-    for blob in (name or "", strip_possessive_mentions(role), face_lock or ""):
+    for blob in (
+        strip_possessive_mentions(name),
+        strip_possessive_mentions(role),
+        face_lock or "",
+    ):
         gender = _gender_from_blob(blob)
         if gender is not None:
             return gender
@@ -910,7 +944,7 @@ def infer_narrative_function(
     }
     if text in allowed:
         return text
-    name_blob = name or ""
+    name_blob = strip_possessive_mentions(name)
     # "作家的女邻居" and "陌生女人的母亲" describe the relation, not this
     # character's own role. Remove the possessive modifier before matching.
     role_blob = strip_possessive_mentions(role)

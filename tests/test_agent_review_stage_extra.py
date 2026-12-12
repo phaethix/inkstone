@@ -233,3 +233,42 @@ def test_a_mother_drawn_as_a_young_girl_forces_a_redraw(tmp_path):
     assert art.consistent is False
     assert art.redraw_requested is True
     assert any("mother is drawn as a young girl" in issue for issue in art.issues)
+
+
+def test_negated_extra_and_missing_notes_do_not_force_a_redraw(tmp_path):
+    state = _state(
+        tmp_path,
+        "The 13-year-old girl stands at the doorway while a grey-haired butler dusts.",
+        ["女写信人"],
+    )
+    art = _art(tmp_path)
+    state.panels = [art]
+    chat = ReviewChat(
+        note=(
+            "No extra person, no missing cast, no Latin-handwriting issue. "
+            "No extra or missing persons."
+        )
+    )
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False
+
+
+def test_negated_latin_note_does_not_force_a_redraw(tmp_path):
+    state = _state(
+        tmp_path,
+        "Close-up of the letter, Chinese handwriting.",
+        ["女写信人"],
+    )
+    art = _art(tmp_path)
+    state.panels = [art]
+    chat = ReviewChat(
+        note="The visible handwriting shows Chinese-style strokes, not Latin cursive."
+    )
+
+    asyncio.run(_review(state, chat, "p1"))
+
+    assert art.consistent is True
+    assert art.redraw_requested is False

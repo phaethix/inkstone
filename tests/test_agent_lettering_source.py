@@ -7,7 +7,11 @@ from pathlib import Path
 from PIL import Image
 
 from core.agent.state import AgentState, ChapterRef, PanelArt
-from core.agent.tools import _letter_pages, _sanitize_plan_lettering_notes
+from core.agent.tools import (
+    _letter_pages,
+    _normalize_plan_captions,
+    _sanitize_plan_lettering_notes,
+)
 from core.comic.lettering_lang import normalize_lettering_to_source
 from core.schemas import ComicPagePlan, ComicPagePlanSet
 
@@ -127,3 +131,38 @@ def test_a_caption_starting_mid_phrase_is_expanded_to_the_source_clause():
         "那眼光温暖、柔和、深情，"
     )
     assert normalize_lettering_to_source("这天清晨返回维也纳", source) == "这天清晨返回维也纳"
+
+
+def test_plan_time_paraphrase_captions_are_replaced_or_dropped():
+    source = (
+        "这天清晨返回维也纳，在火车站买了一份报纸。"
+        "这封信大约有二三十页，毋宁说是一份手稿。"
+        "他停下来，问自己这话是写给谁的。"
+    )
+    plan = ComicPagePlanSet(
+        unit_id="u",
+        pages=[
+            ComicPagePlan(
+                page_id="p1",
+                panels=[
+                    {
+                        "panel_id": "p1",
+                        "caption": "这天清晨，他返回维也纳，在寓所里拆开托盘上的邮件。",
+                    },
+                    {
+                        "panel_id": "p2",
+                        "caption": "二三十页，是份手稿，不是信。",
+                    },
+                    {
+                        "panel_id": "p3",
+                        "caption": "他停下来：这话是写给他，还是写给某个想象里的人？",
+                    },
+                ],
+            )
+        ],
+    )
+
+    _normalize_plan_captions(plan, source)
+
+    for spec in plan.pages[0].panels:
+        assert spec.caption is None or spec.caption in source, spec.caption

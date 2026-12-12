@@ -155,6 +155,7 @@ class PanelReview(BaseModel):
     age_consistent: bool | None = None
     stage_consistent: bool | None = None
     visible_silver_temples: bool | None = None
+    face_reads_41: bool | None = None
     missing_named: bool | None = None
     mother_young: bool | None = None
     extra_person: bool | None = None
@@ -198,8 +199,11 @@ Request a redraw when:
   the hair description is respected, is not evidence when the face is younger
   and the hair is entirely dark. The locked dark hair with first silver strands
   at the temples does not require a full grey head or a beard, but entirely
-  dark hair on a younger face is a redraw. Set ``visible_silver_temples`` to
-  false when the visible hair has no silver at the temples. An empty keep note is not an age
+  dark hair on a younger face is a redraw. Silver at the temples alone does not
+  make a smooth late-twenties face 41; the face itself must read as about 41.
+  Set ``visible_silver_temples`` to false when the visible hair has no silver at
+  the temples, and ``face_reads_41`` to false when the face still reads late
+  twenties/early thirties even with silver. An empty keep note is not an age
   check. A redraw should ask for a man of about 41; grey hair or a beard is not
   required unless the source states it.
 - a character's stage is wrong: an adult writer drawn as a boy or child, or an
@@ -367,6 +371,18 @@ def _pending_redraws(state: AgentState) -> list[str]:
         and art.redraws < state.max_redraws
         and state.remaining_images() > 0
     ]
+
+
+def _redraw_hint(state: AgentState, pending: list[str]) -> str:
+    first = pending[0]
+    unreviewed = [
+        panel_id
+        for panel_id in _pending_other_panel_ids(state, first)
+        if (art := state.panel(panel_id)) is not None and art.path and art.consistent is None
+    ]
+    if unreviewed:
+        return "review " + ", ".join(unreviewed) + f" then redraw {first}"
+    return f"redraw {first}"
 
 
 def _pending_other_panel_ids(state: AgentState, panel_id: str) -> list[str]:
@@ -932,6 +948,10 @@ _VISIBLE_AGE_EVIDENCE_RE = re.compile(
 _ENTIRELY_DARK_NOTE_RE = re.compile(
     r"(?i)\b(?:entirely|all)\s+dark\b|\bno\s+silver\b|\bwithout\s+silver\b"
 )
+_YOUNGER_FACE_NOTE_RE = re.compile(
+    r"(?i)\b(?:looks?|reads?|appears?|face)\b[^.]{0,50}"
+    r"\b(?:late twenties|early thirties|twenties|thirties|younger)\b"
+)
 _PASSIVE_SILVER_NOTE_RE = re.compile(
     r"(?i)\b(?:silver|temples?|hair)\b[^.]{0,50}\b(?:respected|consistent)\b"
 )
@@ -956,6 +976,20 @@ _LATIN_HANDWRITING_NOTE_RE = re.compile(
     r"(?i)\b(?:western|latin|roman|english)\s+(?:cursive|script|handwriting|letters)\b"
     r"|\bcursive\s+(?:latin|english|western)\b|拉丁字母|西文草书"
 )
+_NEGATION_RE = re.compile(r"(?i)\b(?:no|not|without|zero|none|never)\b|没有|无|并非")
+
+
+def _has_unnegated_match(pattern: re.Pattern[str], text: str) -> bool:
+    """A match inside "no extra person" / "not Latin cursive" is not a defect."""
+    haystack = text or ""
+    for match in pattern.finditer(haystack):
+        start = max(0, match.start() - 40)
+        if _NEGATION_RE.search(haystack[start : match.start()]):
+            continue
+        return True
+    return False
+
+
 _YOUTH_PROMPT_RE = re.compile(
     r"(?i)\b(?:youthful|youth)\b|\b(?:mid-to-late|early|late)[-\s]twenties\b"
     r"|\byoung\s+man\b"
@@ -1508,6 +1542,8 @@ def _enforce_locked_verdicts(
             "the keep note only calls the face an adult; it does not "
             "establish the locked present age"
         )
+    if age is not None and review.face_reads_41 is False:
+        forced.append("the visible face still reads younger than the locked present age")
     if age is not None and review.visible_silver_temples is False:
         forced.append(
             "the present-age lock requires visible silver temples; the hair is entirely dark"
@@ -1515,12 +1551,16 @@ def _enforce_locked_verdicts(
     if age is not None and review.age_consistent is not False:
         note = review_text
         description_only = bool(re.search(r"(?i)\bhair description\b", note))
-        claims_age = bool(_AGE_CLAIM_NOTE_RE.search(note))
+        claims_age = bool(_has_unnegated_match(_AGE_CLAIM_NOTE_RE, note))
         evidence = bool(_VISIBLE_AGE_EVIDENCE_RE.search(note)) and not description_only
         passive_hair = bool(_PASSIVE_SILVER_NOTE_RE.search(note)) and not bool(
             _VISIBLE_SILVER_VERB_RE.search(note)
         )
-        if _ENTIRELY_DARK_NOTE_RE.search(note) or passive_hair or (claims_age and not evidence):
+        if _has_unnegated_match(_YOUNGER_FACE_NOTE_RE, note):
+            forced.append(
+                "the keep note still describes a younger face than the locked present age"
+            )
+        elif _ENTIRELY_DARK_NOTE_RE.search(note) or passive_hair or (claims_age and not evidence):
             forced.append(
                 "the keep note claims age consistency without visible silver "
                 "temples on a 41-year-old face"
@@ -1529,7 +1569,7 @@ def _enforce_locked_verdicts(
         forced.append("a named adult is drawn at a child/teen stage")
     if (
         review.stage_consistent is not False
-        and _ADULT_AS_CHILD_NOTE_RE.search(review_text)
+        and _has_unnegated_match(_ADULT_AS_CHILD_NOTE_RE, review_text)
         and _panel_has_adult_man(state, spec)
         and not re.search(r"(?i)\bboy\b", f"{spec.setting_ref} {spec.action}" if spec else "")
     ):
@@ -1549,20 +1589,23 @@ def _enforce_locked_verdicts(
             if at < 0:
                 continue
             window = note_lower[max(0, at - 120) : at + len(base_name) + 160]
-            if _MISSING_NAMED_NOTE_RE.search(window):
+            if _has_unnegated_match(_MISSING_NAMED_NOTE_RE, window):
                 missing_named.append(name)
         if missing_named:
             forced.append("a named character is missing or replaced: " + ", ".join(missing_named))
         panel_text = f"{spec.setting_ref} {spec.action}"
-        if re.search(r"(?i)\bmother\b|母亲", panel_text) and _MOTHER_YOUNG_NOTE_RE.search(
-            review_text
+        if re.search(r"(?i)\bmother\b|母亲", panel_text) and _has_unnegated_match(
+            _MOTHER_YOUNG_NOTE_RE, review_text
         ):
             forced.append("the mother is drawn as a young girl instead of an adult")
-    if review.extra_person is True or _EXTRA_PERSON_NOTE_RE.search(review_text):
+    if review.extra_person is True or _has_unnegated_match(_EXTRA_PERSON_NOTE_RE, review_text):
         forced.append("the image adds a person outside the planned cast")
         review.extra_person = True
     if (
-        (review.latin_handwriting is True or _LATIN_HANDWRITING_NOTE_RE.search(review_text))
+        (
+            review.latin_handwriting is True
+            or _has_unnegated_match(_LATIN_HANDWRITING_NOTE_RE, review_text)
+        )
         and _cjk_source(state)
         and spec is not None
         and _depicts_writing(spec)
@@ -2014,6 +2057,8 @@ def _derive_bible_rows(
                         _strip_style_from_face(previous.face_lock, state.style_guide)
                         or row.face_lock
                     )
+                else:
+                    row.face_lock = _NUMERIC_AGE_RE.sub("", row.face_lock)
             elif previous_age == present_age:
                 # Keep richer existing face text but clean younger age wording.
                 row.face_lock = apply_stated_age_to_face_lock(
@@ -2033,6 +2078,15 @@ def _derive_bible_rows(
                 row.narrative_function = previous.narrative_function
             row.stage_outfits = {**previous.stage_outfits, **row.stage_outfits}
             row.stage_hair = {**previous.stage_hair, **row.stage_hair}
+            if present_age is not None:
+                for stage_key in ("default", "adult", "elder"):
+                    if stage_key not in row.stage_hair:
+                        continue
+                    cleaned_hair = strip_age_phrases(row.stage_hair[stage_key])
+                    if cleaned_hair.strip():
+                        row.stage_hair[stage_key] = cleaned_hair
+                    else:
+                        row.stage_hair.pop(stage_key, None)
             row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases]))
         if (
             present_age is not None
@@ -2122,6 +2176,10 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             )
             if chosen_hair:
                 row.hair_lock = chosen_hair
+        if _age_from_text(row.face_lock) is not None:
+            row.hair_lock = strip_age_phrases(row.hair_lock)
+            if not row.hair_lock.strip() and _is_literary_character(row.name, row.role):
+                row.hair_lock = _DEFAULT_PRESENT_HAIR
 
 
 async def _build_bible(state: AgentState, chat) -> str:
@@ -2224,6 +2282,7 @@ async def _plan_pages(state: AgentState, chat) -> str:
     if not pages.pages or not any(page.panels for page in pages.pages):
         return "planner returned no panels"
     _keep_existing_plans(state, pages)
+    _normalize_plan_captions(pages, text)
     _sanitize_plan_lettering_notes(pages)
     AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
@@ -2271,7 +2330,8 @@ async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw:
             shown = ", ".join(pending[:3])
             return (
                 f"{panel_id} already has a redraw; finish or review the other planned "
-                f"panel(s) before another redraw ({shown}). Do not spend the image "
+                f"panel(s) before another redraw ({shown}). Next: "
+                f"{_redraw_hint(state, [panel_id])}. Do not spend the image "
                 "budget on one panel while other panels are unreviewed"
             )
     elif art.path:
@@ -2356,6 +2416,22 @@ def _sanitize_plan_lettering_notes(pages) -> None:
             spec.lettering_notes = cleaned.strip(" ,;-")
 
 
+def _normalize_plan_captions(pages, source: str) -> None:
+    """A plan caption must be a source span, not an invented paraphrase."""
+    for page in getattr(pages, "pages", ()):
+        for spec in page.panels:
+            caption = getattr(spec, "caption", None)
+            if not isinstance(caption, str) or not caption.strip():
+                continue
+            spec.caption = normalize_lettering_to_source(caption, source, kind="caption")
+        by_id = {spec.panel_id: spec for spec in page.panels}
+        page.lettering_boxes = [
+            box
+            for box in page.lettering_boxes
+            if (spec := by_id.get(box.panel_id)) is not None and getattr(spec, box.kind, None)
+        ]
+
+
 def _normalize_page_lettering(page, source: str) -> bool:
     """Make stored plan text and drawn lettering the same source span."""
     changed = False
@@ -2410,7 +2486,8 @@ def _letter_pages(state: AgentState) -> str:
         return (
             "cannot letter: "
             + ", ".join(pending_redraw)
-            + " still marked for redraw; redraw them first"
+            + " still marked for redraw; "
+            + _redraw_hint(state, pending_redraw)
         )
     source = state.read_text() or state.source_text
     if not source.strip():
@@ -2810,7 +2887,8 @@ def _export(state: AgentState, decision: Decision) -> str:
         return (
             "export refused: "
             + ", ".join(pending_redraw)
-            + " still marked for redraw; redraw them first"
+            + " still marked for redraw; "
+            + _redraw_hint(state, pending_redraw)
         )
     reason = refresh_gates(state)
     if reason:
@@ -2899,7 +2977,8 @@ def _finish(state: AgentState, decision: Decision) -> str:
         return (
             "cannot finish: "
             + ", ".join(pending_redraw)
-            + " still marked for redraw; redraw them first"
+            + " still marked for redraw; "
+            + _redraw_hint(state, pending_redraw)
         )
     if _plan_has_lettering_text(state) and not _all_pages_lettered(state):
         return "cannot finish: planned panels have lettering; run letter_pages and export again"
@@ -2915,6 +2994,11 @@ def _finish(state: AgentState, decision: Decision) -> str:
         summary = "completed; " + summarize(state)
     unresolved = _unresolved_redraws(state)
     if unresolved and not _pending_redraws(state):
+        if re.search(
+            r"(?i)\b(?:accepted|fully reviewed|no pending)\b|\b\d+/\d+\b[^.]*\breviewed\b",
+            summary,
+        ):
+            summary = "completed; " + summarize(state)
         note = (
             "pending redraw: "
             + ", ".join(unresolved)
@@ -3081,6 +3165,28 @@ def structure_checkpoint(state: AgentState) -> str:
     return _check_structure(state)
 
 
+async def _redraw_with_prerequisite_reviews(
+    state: AgentState,
+    chat,
+    image,
+    panel_id: str,
+    note: str,
+) -> str:
+    """Review the panels that postpone a second redraw, then draw it."""
+    art = state.panel(panel_id) if panel_id else None
+    reviewed: list[str] = []
+    if art is not None and art.redraws >= 1:
+        for pending_id in _pending_other_panel_ids(state, panel_id):
+            pending = state.panel(pending_id)
+            if pending is None or not pending.path or pending.consistent is not None:
+                continue
+            reviewed.append(f"{pending_id}: {await _review(state, chat, pending_id)}")
+    result = await _render(state, image, panel_id, note, redraw=True)
+    if reviewed:
+        return "reviewed postponed panels first: " + "; ".join(reviewed) + "; " + result
+    return result
+
+
 async def execute(state: AgentState, decision: Decision, chat, image) -> str:
     """Run ``decision`` against ``state``. Refusals stay in the observation."""
     action = decision.action
@@ -3097,7 +3203,9 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
     if action == "review_panel":
         return await _review(state, chat, decision.panel_id)
     if action == "redraw_panel":
-        return await _render(state, image, decision.panel_id, decision.note, redraw=True)
+        return await _redraw_with_prerequisite_reviews(
+            state, chat, image, decision.panel_id, decision.note
+        )
     if action == "resolve_alias":
         return _resolve_alias(state, decision)
     if action == "letter_pages":

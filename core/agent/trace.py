@@ -288,6 +288,9 @@ def summarize(state: AgentState) -> str:
         parts.append(f"{len(state.handoffs)} handoff(s)")
     if state.export_path:
         parts.append(f"exported {state.export_format or 'file'}")
+    pending_redraw = [art.panel_id for art in state.panels if art.path and art.redraw_requested]
+    if pending_redraw:
+        parts.append("pending redraw: " + ", ".join(pending_redraw))
     if state.stop_reason:
         parts.append(f"stopped: {state.stop_reason}")
     return ", ".join(parts)

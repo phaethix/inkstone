@@ -173,7 +173,10 @@ truth.
 
 A panel marked `redraw_requested` blocks lettering, export and finish while it
 has a redraw left and an image call remains; the second redraw is allowed once
-the other planned panels are reviewed. If images or the per-panel redraw limit
+the other planned panels are reviewed. `redraw_panel` itself reviews those
+postponing panels first and then draws, so a turn limit cannot strand the
+postponed redraw; the deterministic stop summary names any redraw that truly
+remains pending. If images or the per-panel redraw limit
 are exhausted, finish may complete only with an explicit pending-redraw note.
 
 `export` runs `letter_pages` first when any planned panel has caption,
@@ -193,9 +196,12 @@ enough: visible silver temples are required, and entirely dark hair is a
 redraw, though a full grey head or beard is not. Review also redraws an adult
 writer drawn as a boy, a named character reported missing/replaced, a mother
 drawn as a young girl, an unplanned person beside the named cast, or western/
-Latin cursive on a Chinese letter; these have structured fields
+Latin cursive on a Chinese letter; negated notes such as “No extra person”,
+“not Latin cursive” and “no missing” are ignored, while entirely dark hair at
+about 41 still forces an age redraw; these have structured fields
 (`stage_consistent`, `missing_named`, `mother_young`, `extra_person`,
-`latin_handwriting`) plus `visible_silver_temples`. An unstated hair color is not
+`latin_handwriting`) plus `visible_silver_temples` and `face_reads_41`; silver
+streaks alone do not make a smooth late-twenties face 41. An unstated hair color is not
 a contradiction, and hair-only or explicitly consistent review sentences cannot
 keep a redraw alive. A redraw leaves the new image unreviewed until
 `review_panel` runs on it; a further redraw of the same panel is refused while
@@ -228,8 +234,13 @@ action is preserved. A whole `mid-to-late twenties` range, `youthful hair`, `pla
 youth`, `playful boyish charm`, `boyish` and `shiny hair` are removed from a
 present-day identity, and the style-guide sentence is stripped from its face
 lock. An age-locked literary row with no hair lock restores dark hair with first
-silver strands at temples; a younger flashback does not get that present-day
-hair lock. A flashback keeps its younger wording. Review refuses to certify an age lock that was missing from
+silver strands at temples. Chinese `光泽年轻的头发`/`年轻的头发` and
+`glossy (youthful) hair` are removed from the present identity; a younger
+flashback keeps its younger description and does not get the present-day hair
+lock, and the girl never gets it. English role mentions of the novelist/writer
+(`novelist's`, `for the novelist`, `when the novelist thanks her`) are stripped
+before age/literary lookup, so other characters do not inherit 41. Possessive
+names choose gender from the head noun: the son is male, the mother female. Review refuses to certify an age lock that was missing from
 the draw prompt, forces a redraw when the prompt still carries youthful words,
 and does not treat an “adult face” note as proof of about 41. Possessive role text is not treated as the character's own identity:
 “作家的女邻居” and “作家的仆人” do not inherit the novelist's gender or age.
@@ -309,8 +320,9 @@ stop are repaired when the source has a comma or no stop; a paraphrase whose
 opening uniquely identifies a source sentence is replaced by that sentence, and
 otherwise dropped. The strict source-span check is unchanged, the stored plan
 text is mutated to match the drawn text, and the page-plan artifact is
-rewritten. A caption that starts mid-phrase is expanded to the containing
-source clause (for example “光温暖、柔和、深情，” → “那眼光温暖、柔和、深情，”),
+rewritten. Plan-time captions are normalized as well: a caption that is not a
+source span is replaced or dropped rather than stored as a paraphrase. A
+caption that starts mid-phrase is expanded to the containing source clause (for example “光温暖、柔和、深情，” → “那眼光温暖、柔和、深情，”),
 while a shortened complete opening such as “这天清晨返回维也纳” may stay.
 `letter_pages` is run by `export` when needed, so a completed export cannot
 silently bind art-only pages. Lettering notes lose layout words such as

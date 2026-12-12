@@ -128,7 +128,7 @@ def normalize_lettering_to_source(
     if source.count(prefix) == 1:
         recovered = _source_sentence(source, source.find(prefix))
         if recovered:
-            return recovered
+            return _complete_caption_start(recovered, source) if kind == "caption" else recovered
     caption = _compact_lettering(cleaned.rstrip(_TRAILING_STOPS))
     minimum = max(6, len(caption) // 3)
     for size in range(len(caption), minimum - 1, -1):
@@ -138,7 +138,9 @@ def normalize_lettering_to_source(
                 continue
             recovered = _source_sentence(source, source.find(phrase))
             if recovered:
-                return recovered
+                return (
+                    _complete_caption_start(recovered, source) if kind == "caption" else recovered
+                )
     return None
 
 

@@ -74,12 +74,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chinese letter is a redraw even without a readable English word
   (``latin_handwriting`` or a cursive note), while Chinese-style marks remain
   acceptable.
+- **A postponed redraw is reviewed and completed before the turn limit.** When
+  ``redraw_panel`` is refused because other planned panels are unreviewed, the
+  tool reviews those panels first and then performs the redraw in the same
+  turn. If the turn limit or budgets truly prevent it, the deterministic summary
+  names the pending redraw instead of calling the panel accepted.
 - **A pending redraw is not dropped by lettering, export or finish.** A panel
   already marked ``redraw_requested`` blocks ``letter_pages``, ``export`` and
   ``finish`` while it has a redraw left and an image call remains. Once the other
   panels are reviewed, the postponed second redraw is allowed. If images or the
   per-panel redraw limit are exhausted, finish may complete only with an explicit
   ``pending redraw`` note in the summary.
+- **A remembered young hair lock is not the present-day novelist.** Chinese
+  ``光泽年轻的头发``/``年轻的头发`` and ``glossy (youthful) hair`` are removed
+  from a present-age identity and replaced with dark hair that has first silver
+  strands at temples; a flashback keeps the younger description and the girl
+  never gets the present lock.
+- **English role mentions do not inherit the novelist's age.** ``novelist's``,
+  ``for the novelist``, ``when the novelist thanks her`` and similar mentions
+  are stripped before age/literary lookup, so 陌生女人, 约翰, 女同学 and 斐迪南
+  keep their own ages. Possessive names also choose gender from the head noun:
+  陌生女人的儿子 is male; 陌生女人的母亲 is female.
+- **Negated review notes are not defects.** “No extra person”, “not Latin
+  cursive” and “no missing” are ignored by the extra-person, Latin-cursive and
+  missing-name checks; real extra people, Latin cursive and missing names still
+  force a redraw. Entirely dark hair at about 41 still forces an age redraw.
+- **Plan-time captions must be source spans.** A caption that is not copied from
+  the source is replaced with a containing span or dropped; paraphrases are not
+  stored in the plan.
 - **Present-day identity drops boyish style and restores silver temples.** The
   style-guide sentence is stripped from the face lock, and present-age cleanup
   removes ``playful boyish charm``, ``boyish`` and ``shiny hair``. An age-locked
