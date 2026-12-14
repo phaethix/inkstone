@@ -1,6 +1,6 @@
 {
   "stage": "bible",
-  "digest": "sha256:e4a5778d4cc33883623bd65073c0eb4c7fe118a329b3f8d13551d3ecfcc4b23a",
+  "digest": "sha256:cd6a2eb6f9ffcc272e37a9dce41311260b39ad2014febdd671e79a363538cb39",
   "tool": "reconcile_visual_bible",
   "model": "fixture-model",
   "messages": [

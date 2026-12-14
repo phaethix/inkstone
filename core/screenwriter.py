@@ -1062,7 +1062,12 @@ async def reconcile_visual_bible(
         "上一次回答漏掉了这些人物，请为上述每一个角色都提供 canon。"
     )
     args = await _audited_chat(chat, retry.messages, retry.tools, retry.tool_choice)
-    return VisualBibleReconcileResult.model_validate(args)
+    retried = VisualBibleReconcileResult.model_validate(args)
+    retried.era = retried.era.strip() or result.era
+    retried.era_forbidden_wardrobe = list(
+        dict.fromkeys([*result.era_forbidden_wardrobe, *retried.era_forbidden_wardrobe])
+    )
+    return retried
 
 
 def _characters_without_canon(

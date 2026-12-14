@@ -175,16 +175,25 @@ def _xml_call(block: str, allowed: set[str]) -> ToolCall | None:
     return None
 
 
-def _json_call(value: object, allowed: set[str]) -> ToolCall | None:
+def _json_call(value: object, allowed: set[str], *, top_level: bool = True) -> ToolCall | None:
     if isinstance(value, list):
-        calls = [call for item in value if (call := _json_call(item, allowed)) is not None]
+        calls = [call for item in value if (call := _json_call(item, allowed, top_level=False))]
         return calls[0] if len(calls) == 1 else None
     if not isinstance(value, dict):
         return None
+    if top_level and "tool" in value:
+        from core.agent.toolset import PRODUCTION_ACTIONS
+
+        name, arguments = value["tool"], value.get("arguments")
+        if name not in PRODUCTION_ACTIONS or not isinstance(arguments, dict):
+            return None
+        if any(key in value for key in ("name", "function", "tool_calls", "function_call", "call")):
+            return None
+        return ToolCall(name=name, arguments=arguments)
     for key in ("tool_calls", "function_call", "call"):
         nested = value.get(key)
         if nested is not None:
-            call = _json_call(nested, allowed)
+            call = _json_call(nested, allowed, top_level=False)
             if call is not None:
                 return call
     function = value.get("function")

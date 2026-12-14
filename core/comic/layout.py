@@ -45,6 +45,7 @@ class PanelImage:
     dialogue: str | None = None
     caption: str | None = None
     sfx: str | None = None
+    caption_anchor: tuple[float, float] | None = None
 
     @property
     def art(self) -> Image.Image:
@@ -351,15 +352,20 @@ class LayoutEngine:
         if panel.caption:
             # Caption bars follow their text, like dialogue bubbles, instead of
             # always spanning 90% of the panel.
+            inset = round(min(fitted.width, fitted.height) * 0.06)
             bw, bh = self._fit_dialogue_box(
                 panel.caption,
-                max(24, cw - 16),
-                max(24, ch - 16),
+                max(1, fitted.width - 2 * inset),
+                max(1, fitted.height - 2 * inset),
             )
-            bx = x0 + (cw - bw) // 2
-            by = y0 + 4
-            bx = min(max(bx, x0 + 4), max(x0 + 4, x1 - 4 - bw))
-            by = min(max(by, y0 + 4), max(y0 + 4, y1 - 4 - bh))
+            bx = px + (fitted.width - bw) // 2
+            by = py + inset
+            if panel.caption_anchor is not None:
+                center_x, center_y = panel.caption_anchor
+                bx = round(center_x * canvas.width - bw / 2)
+                by = round(center_y * canvas.height - bh / 2)
+                bx = min(max(bx, px + inset), px + fitted.width - inset - bw)
+                by = min(max(by, py + inset), py + fitted.height - inset - bh)
             self._draw_caption(draw, (bx, by, bw, bh), panel.caption)
             sfx_top = by + bh + 8
         if panel.dialogue:

@@ -181,6 +181,7 @@ _AGE_EXPRESSION_PATTERNS = (
     re.compile(r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)?[-\s]?\d{1,3}s\b"),
     re.compile(r"(?i)\b(?:early|mid|late)[-\s]?\d{1,3}s\b"),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
+    re.compile(r"(?i)\b(?:about|around|roughly)\s+\d{1,3}\b(?=\s*[,;.]|$)"),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
 )
@@ -188,9 +189,11 @@ _AGE_EXPRESSION_PATTERNS = (
 # Age-look words, not numeric age expressions. They belong to a stage; a
 # present-day age lock replaces them, while a flashback may keep them.
 _AGE_LOOK_PATTERNS = (
-    re.compile(r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly)\b"),
-    re.compile(r"(?i)\bboyish\b"),
-    re.compile(r"年轻|少年|少女|青年|老年"),
+    re.compile(
+        r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly|boyish)"
+        r"(?:[-‐‑– ]looking)?\b"
+    ),
+    re.compile(r"(?:年轻|少年|少女|青年|老年)的?"),
 )
 
 _AGE_PHRASE_PATTERNS = _AGE_EXPRESSION_PATTERNS + _AGE_LOOK_PATTERNS

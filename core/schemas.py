@@ -848,6 +848,20 @@ class Panel(BaseModel):
         return coerce_size(value)
 
 
+class PanelPerson(BaseModel):
+    """Resolved visual facts for one person at one panel's time."""
+
+    timeline: Literal["present", "past", "liminal"]
+    stage: Literal["child", "teen", "adult", "elder", ""] = ""
+    age: int | None = None
+    identity: str = ""
+    gender: str = "unknown"
+    face: str = ""
+    hair: str = ""
+    outfit: str = ""
+    action_only: bool = False
+
+
 class PagePanelSpec(BaseModel):
     """A single panel slot within a finished-page plan."""
 
@@ -866,6 +880,12 @@ class PagePanelSpec(BaseModel):
     lettering_notes: str = ""
     speaker: str = ""
     timeline: Literal["present", "past", "liminal", ""] = ""
+    resolved_cast: SkipJsonSchema[dict[str, PanelPerson] | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    staged_roles: SkipJsonSchema[list[str]] = Field(
+        default_factory=list, exclude_if=lambda roles: not roles
+    )
     beat_ids: list[str] = Field(
         default_factory=list,
         description="Ids of the key beats this panel stages. Use only ids that were provided.",
@@ -922,6 +942,8 @@ class PagePanelSpec(BaseModel):
     @classmethod
     def _coerce_timeline(cls, value: Any) -> Any:
         text = coerce_str(value).strip().casefold()
+        if text == "flashback":
+            return "past"
         if text in {"present", "past", "liminal"}:
             return text
         return ""
@@ -1009,6 +1031,8 @@ class ComicPagePlan(BaseModel):
     @classmethod
     def _coerce_timeline(cls, value: Any) -> Any:
         text = coerce_str(value).strip().casefold()
+        if text == "flashback":
+            return "past"
         if text in {"present", "past", "liminal"}:
             return text
         return ""
@@ -1415,6 +1439,14 @@ class CharacterStage(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     stage: CharacterStageLiteral = "default"
+    timeline: Literal["present", "past", "liminal", ""] = Field(
+        default="",
+        description=(
+            "Time of the source evidence. Separate the same life stage at different times; "
+            "leave clothing and hair empty unless stated for that time."
+        ),
+        exclude_if=lambda value: not value,
+    )
     appearance: Appearance = Field(default_factory=Appearance)
     outfit_lock: str = ""
     hair_lock: str = ""

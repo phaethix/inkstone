@@ -35,11 +35,22 @@ def compose_page_panels(
             f"panel image count {len(panel_images)} != plan panel count {len(plan.panels)}"
         )
     engine = LayoutEngine()
+    anchors = {
+        box.panel_id: (box.x + box.w / 2, box.y + box.h / 2)
+        for box in plan.lettering_boxes
+        if box.kind == "caption"
+    }
     blank = engine.compose_single_page([PanelImage(img) for img in panel_images])
     lettered = (
         engine.compose_single_page(
             [
-                PanelImage(img, dialogue=spec.dialogue, caption=spec.caption, sfx=spec.sfx)
+                PanelImage(
+                    img,
+                    dialogue=spec.dialogue,
+                    caption=spec.caption,
+                    sfx=spec.sfx,
+                    caption_anchor=anchors.get(spec.panel_id),
+                )
                 for img, spec in zip(panel_images, plan.panels, strict=True)
             ]
         )

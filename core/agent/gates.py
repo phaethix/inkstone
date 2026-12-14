@@ -309,6 +309,7 @@ def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
                 row.gender = alias_row.gender
             row.stage_outfits = {**alias_row.stage_outfits, **row.stage_outfits}
             row.stage_hair = {**alias_row.stage_hair, **row.stage_hair}
+            row.stage_faces = {**alias_row.stage_faces, **row.stage_faces}
             _add_aliases(row, alias_row.name)
         if row is None and canonical_index is not None:
             row = _row_from_character(state.characters[canonical_index], canonical, alias)
@@ -352,9 +353,11 @@ def _rewrite_plan_names(state: AgentState, alias: str, canonical: str) -> None:
         return
     for page in state.pages.pages:
         for spec in page.panels:
-            spec.characters = [
-                canonical if normalize_name(name) == alias_key else name for name in spec.characters
-            ]
+            for index, ref in enumerate(spec.characters):
+                name, separator, stage = ref.partition("@")
+                if normalize_name(name) == alias_key:
+                    spec.characters[index] = canonical + separator + stage
+                    spec.resolved_cast = None
 
 
 _ROLE_LOOKUP_MARKERS: dict[str, tuple[str, ...]] = {
