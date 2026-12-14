@@ -66,7 +66,7 @@ def _stage_payload(name: str) -> dict:
             ],
         }
     if name == "review_panel":
-        return {"consistent": True, "redraw": False, "issues": [], "note": "matches"}
+        return {"consistent": True, "note": "叶文洁 appears as an adult."}
     if name == "reconcile_visual_bible":
         return {"merges": [], "stages": [], "keeps": [], "style_guide": "", "era": ""}
     raise AssertionError(f"unexpected stage tool {name}")

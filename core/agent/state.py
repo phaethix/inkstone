@@ -113,6 +113,7 @@ class BibleCharacter(BaseModel):
     # reconciled source describes that stage; the shared face_lock remains the
     # single default for a person whose stages reuse one face.
     stage_faces: dict[str, str] = Field(default_factory=dict)
+    stage_evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
     role: str = ""
     gender: str = "unknown"
     narrative_function: str = ""

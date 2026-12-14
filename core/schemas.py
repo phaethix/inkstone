@@ -860,6 +860,8 @@ class PanelPerson(BaseModel):
     hair: str = ""
     outfit: str = ""
     action_only: bool = False
+    depicted_role: str = ""
+    focus: str = ""
 
 
 class PagePanelSpec(BaseModel):
@@ -872,6 +874,11 @@ class PagePanelSpec(BaseModel):
     shape_hint: str = "rect"
     shot: str = ""
     action: str = ""
+    source_beat: str = Field(
+        default="",
+        description="Verbatim passage showing the subject, action and time of this shot.",
+        exclude_if=lambda value: not value,
+    )
     characters: list[str] = Field(default_factory=list)
     setting_ref: str = ""
     dialogue: str | None = None
@@ -929,6 +936,7 @@ class PagePanelSpec(BaseModel):
         "shape_hint",
         "shot",
         "action",
+        "source_beat",
         "setting_ref",
         "lettering_notes",
         "speaker",

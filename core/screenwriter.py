@@ -429,7 +429,10 @@ def build_bible_request(
         )
         bible_note = (
             "No visual bible yet. Fill style_guide, color (4–6 palette swatches), "
-            f"and full canons for every canonical character.{style_hint}"
+            "and full canons for every canonical character. Separate stages by timeline. "
+            "For each stage put verbatim source-language quotes in appearance.appearance_evidence "
+            "with the field (face, hair or outfit), quote and offset for each stated detail. "
+            f"Do not reuse a detail from a different scene.{style_hint}"
         )
         bible_blob = ""
     else:

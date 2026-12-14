@@ -288,6 +288,14 @@ def normalize_decision(raw: object) -> Decision:
 def normalize_tool_call(name: str, arguments: object) -> Decision:
     """Turn a selected function name plus arguments into a ``Decision``."""
     tool = (name or "").strip()
+    if tool == "function_name" and isinstance(arguments, dict):
+        selectors = {"action", "parameter_name", "function_name", "tool", "name"}
+        choices = [value for key, value in arguments.items() if key in selectors]
+        if all(isinstance(value, str) for value in choices):
+            choices = set(choices) - {"function_name", "parameter_name"}
+            if len(choices) == 1 and choices <= TOOL_SPECS.keys():
+                tool = choices.pop()
+                arguments = {key: value for key, value in arguments.items() if key not in selectors}
     if tool.startswith("function="):
         # Some OpenAI-compatible providers echo the schema prefix in the name.
         candidate = tool.split("=", 1)[1].strip()

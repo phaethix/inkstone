@@ -163,6 +163,7 @@ class HairRedrawChat(ChatProvider):
             "redraw": True,
             "issues": ["the hair is light blond"],
             "note": "hair color mismatch",
+            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
         }
 
 
@@ -208,6 +209,7 @@ class GenderAgeReviewChat(ChatProvider):
             "redraw": False,
             "issues": [],
             "note": "The named character matches.",
+            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
             "gender_consistent": self.gender_consistent,
             "age_consistent": self.age_consistent,
         }
@@ -254,6 +256,7 @@ class HairPlusNonDefectChat(ChatProvider):
             "redraw": True,
             "issues": self.issues,
             "note": "otherwise the pose is consistent",
+            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
         }
 
 
@@ -472,6 +475,7 @@ def test_a_keep_note_about_a_stated_age_is_not_second_guessed_by_book_words(tmp_
                 "redraw": False,
                 "issues": [],
                 "note": "The visible adult face matches the stated age.",
+                "visible_people": [{"name": "R", "apparent_stage": "adult"}],
                 "gender_consistent": True,
                 "age_consistent": True,
             }
@@ -503,6 +507,7 @@ def test_absent_silver_temples_are_not_required_unless_the_source_states_them(tm
                 "issues": [],
                 "note": "matches",
                 "visible_silver_temples": False,
+                "visible_people": [{"name": "R", "apparent_stage": "adult"}],
             }
 
     state = _state(tmp_path, "p1")

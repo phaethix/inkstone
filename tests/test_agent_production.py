@@ -116,7 +116,7 @@ class ScriptedChat(ChatProvider):
             return self.page
         if name == "review_panel":
             if not self.reviews:
-                return {"consistent": True, "redraw": False, "issues": [], "note": "matches"}
+                return {"consistent": True, "note": "祥子 appears as an adult."}
             return self.reviews.pop(0)
         raise AssertionError(f"unexpected tool {name}")
 

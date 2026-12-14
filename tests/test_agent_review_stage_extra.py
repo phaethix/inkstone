@@ -244,10 +244,14 @@ def test_negated_extra_and_missing_notes_do_not_force_a_redraw(tmp_path):
     art = _art(tmp_path)
     state.panels = [art]
     chat = ReviewChat(
+        visible_people=[
+            {"name": "女写信人", "apparent_stage": "child"},
+            {"name": "约翰", "apparent_stage": "elder"},
+        ],
         note=(
             "No extra person, no missing cast, no Latin-handwriting issue. "
             "No extra or missing persons."
-        )
+        ),
     )
 
     asyncio.run(_review(state, chat, "p1"))
@@ -265,7 +269,8 @@ def test_negated_latin_note_does_not_force_a_redraw(tmp_path):
     art = _art(tmp_path)
     state.panels = [art]
     chat = ReviewChat(
-        note="The visible handwriting shows Chinese-style strokes, not Latin cursive."
+        visible_people=[{"name": "女写信人", "apparent_stage": "child"}],
+        note="The visible handwriting shows Chinese-style strokes, not Latin cursive.",
     )
 
     asyncio.run(_review(state, chat, "p1"))

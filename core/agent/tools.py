@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Literal
 
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import charge_image
@@ -48,8 +48,19 @@ from core.agent.panel_review import (
     has_unplanned_text,
     observed_people,
     prompt_conflicts,
+    subject_issues,
 )
-from core.agent.staging import YOUNG, Subject, bind_stages, named_ages, time_hint
+from core.agent.scene_evidence import scene_look, scene_passages, source_beat
+from core.agent.staging import (
+    YOUNG,
+    Subject,
+    bind_stages,
+    depicted_subjects,
+    mentions,
+    named_ages,
+    time_hint,
+    young_role,
+)
 from core.agent.state import (
     AgentState,
     AliasCandidate,
@@ -171,6 +182,9 @@ class PanelReview(BaseModel):
     extra_person: bool | None = None
     latin_handwriting: bool | None = None
     visible_people: list[VisiblePerson] = Field(default_factory=list)
+    visible_action: str = ""
+    action_consistent: bool | None = None
+    _needs_inventory: bool = PrivateAttr(default=False)
     readable_text: list[str] = Field(default_factory=list)
 
     @field_validator("readable_text", mode="before")
@@ -201,7 +215,10 @@ source actually states. Call review_panel.
 Independently of the verdict, inventory every distinct visible person once in
 visible_people. Use the cast name (or unknown), apparent_stage (child, teen,
 adult, elder or unknown), and apparent_age (estimate or age range, null if
-unclear). Report what is visible, not the intended age from the prompt.
+unclear). Include partial views, identifying whose body part is shown.
+Describe the actual subject, framing and action in visible_action. Set
+action_consistent=false for the wrong subject, pose, action or shot.
+Report what is visible, not the intended age from the prompt.
 Transcribe every readable string in readable_text. Return [] for decorative
 unreadable marks. Overlay lettering is added later, not part of the art.
 
@@ -817,7 +834,12 @@ def _subject(state: AgentState, name: str, refs: list[str]) -> Subject:
     elif "adult" in stages or (not default and _ADULT_NOUN_RE.search(f"{role} {face}")):
         default = "adult"
     return Subject(
-        names=[name, *(row.aliases if row else []), *(ref.split("@")[0] for ref in refs)],
+        names=[
+            name,
+            *(row.aliases if row else []),
+            *(card.aliases if card else []),
+            *(ref.split("@")[0] for ref in refs),
+        ],
         gender=_row_gender(name, row, card),
         role=role,
         stages=stages,
@@ -845,22 +867,6 @@ def _timed_lock(
     return value
 
 
-def _outfit_at_time(source: str, subject: Subject, person: PanelPerson, outfit: str) -> bool:
-    """An adult lock alone cannot distinguish two adult scenes years apart."""
-    if not source or time_hint(outfit) == person.timeline:
-        return True
-    garment = re.sub(r"^(?:an?|the)\s+", "", outfit.casefold()).strip(" .")
-    for sentence in re.split(r"[.!?。！？;；\n]", source.casefold()):
-        if garment not in sentence or not any(key.casefold() in sentence for key in subject.names):
-            continue
-        when = time_hint(sentence)
-        if when == person.timeline or (
-            not when and person.age is not None and person.age == _age_from_text(sentence)
-        ):
-            return True
-    return False
-
-
 def _resolve_person(
     state: AgentState,
     spec: PagePanelSpec,
@@ -869,6 +875,7 @@ def _resolve_person(
     stage: str | None,
     age: int | None,
     ages: dict[str, int],
+    passages: list[tuple[str | None, str, bool]],
 ) -> PanelPerson:
     row = bible_row(state, name)
     card = next((item for item in state.characters if item.name == name), None)
@@ -887,15 +894,32 @@ def _resolve_person(
     )
     if stage is None or (not stage and subject.stages):
         return person
-    young = stage in YOUNG
-    shared = not young and (not subject.stages or stage in subject.stages)
     if row is None:
         row = BibleCharacter(name=name, face_lock=card.l1_prompt if card else "")
-    face = _timed_lock(row.stage_faces, row.face_lock, person, shared=shared)
-    hair = _timed_lock(row.stage_hair, row.hair_lock, person, shared=shared)
-    outfit = _timed_lock(row.stage_outfits, row.outfit_lock, person, shared=shared)
+    source = state.read_text() or state.source_text
+    look = scene_look(
+        passages,
+        name,
+        subject,
+        stage,
+        row.stage_evidence,
+        {"face": row.stage_faces, "hair": row.stage_hair, "outfit": row.stage_outfits},
+    )
+    if person.age is None and look.age is not None:
+        person.age = look.age
+        person.stage = stage = stage or _stage_for_age(look.age)
+    young = stage in YOUNG
+    shared = not young and (not subject.stages or stage in subject.stages)
+    face, hair = look.face, look.hair
+    if not face and not row.stage_evidence.get("face"):
+        face = _timed_lock(row.stage_faces, row.face_lock, person, shared=shared)
+    if not hair and not row.stage_evidence.get("hair"):
+        hair = _timed_lock(row.stage_hair, row.hair_lock, person, shared=shared)
+    outfit = look.outfit
+    if not source:
+        outfit = outfit or _timed_lock(row.stage_outfits, row.outfit_lock, person, shared=shared)
     face = _strip_style_from_face(face, state.style_guide)
-    if age is not None or young or (person.timeline == "present" and state.source_text):
+    if young or (person.timeline == "present" and (person.age is not None or source)):
         face, hair = strip_age_phrases(face), strip_age_phrases(hair)
     else:
         face, hair = strip_age_expressions(face), strip_age_expressions(hair)
@@ -905,55 +929,111 @@ def _resolve_person(
     person.face = _young_face(face) if young else face
     person.hair = hair
     scene = f"{spec.setting_ref} {spec.action}"
-    if outfit and not _OUTFIT_WORD_RE.search(scene):
-        timed = any(
-            _stage_value(row.stage_outfits, f"{key}@{person.timeline}") == outfit
-            for key in (stage, "default")
-        )
-        if (
-            timed
-            or young
-            or _outfit_at_time(state.read_text() or state.source_text, subject, person, outfit)
-        ):
+    if (
+        outfit
+        and outfit.casefold() not in scene.casefold()
+        and (look.outfit or not _OUTFIT_WORD_RE.search(scene))
+    ):
+        if not look.outfit:
             outfit = _filter_forbidden_outfit(state, outfit, scene)
-            person.outfit = _identity_text(outfit, keep_outfit=True)
+        person.outfit = _identity_text(outfit, keep_outfit=True)
     return person
 
 
-def _resolve_cast(state: AgentState, spec: PagePanelSpec) -> dict[str, PanelPerson]:
-    """Freeze a new plan once, or upgrade a checkpoint without resolved people."""
-    if spec.resolved_cast is not None:
-        return spec.resolved_cast
+def _panel_subjects(state: AgentState, spec: PagePanelSpec):
+    action = _art_only(spec.action)
     if not spec.timeline:
         found = _find_spec(state, spec.panel_id)
         page_time = found[0].timeline if found and found[1] is spec else ""
-        spec.timeline = time_hint(f"{spec.setting_ref} {spec.action}") or page_time or "present"
+        spec.timeline = time_hint(f"{spec.setting_ref} {action}") or page_time or "present"
+    spec.source_beat = source_beat(state.read_text() or state.source_text, spec)
     refs: dict[str, list[str]] = {}
     for ref in spec.characters:
         row = bible_row(state, ref)
         name = row.name if row else ref.split("@", 1)[0]
         refs.setdefault(name, []).append(ref)
-    subjects = {name: _subject(state, name, names) for name, names in refs.items()}
-    action = _art_only(spec.action)
-    stages = bind_stages(action, subjects)
-    extra_names, spec.staged_roles = _action_extra_people(
-        state, list(refs), action, stages, _art_only(spec.setting_ref)
+    known = {name: _subject(state, name, names) for name, names in refs.items()}
+    for name, _role in _person_texts(state):
+        if name not in known:
+            known[name] = _subject(state, name, [name])
+    depicted = depicted_subjects(action, spec.lettering_notes, spec.source_beat, set(refs), known)
+    focused = any(focus for _, focus in depicted.values())
+    if any(name not in known and young_role(name) for name in depicted):
+        other_roles = any(not young_role(match[0]) for match in _EXTRA_PERSON_RE.finditer(action))
+        focused = focused or not (_ADULT_NOUN_RE.search(action) or other_roles)
+    subjects = {
+        name: known[name]
+        for name in refs
+        if not focused
+        or name in depicted
+        or known[name].mentioned(action)
+        or (known[name].role and mentions(action, known[name].role))
+    }
+    for name in depicted:
+        subjects[name] = known.get(name) or _subject(state, name, [name])
+    extra_names, roles = _action_extra_people(
+        state, list(subjects), action, _art_only(spec.setting_ref)
     )
     for name in extra_names:
-        subjects[name] = _subject(state, name, [name])
-        stages[name] = (subjects[name].default, None)
-    cast = {}
+        subjects[name] = known[name]
+    groups = []
+    for role in roles:
+        if role in {"crowd", "couple", "人群", "夫妇"}:
+            groups.append(role)
+        else:
+            subjects[role] = _subject(state, role, [role])
+            depicted[role] = (role, "")
+    return subjects, depicted, groups, refs, known
+
+
+def _resolve_cast(
+    state: AgentState, spec: PagePanelSpec, *, verify: bool = False
+) -> dict[str, PanelPerson]:
+    """Freeze panel identities; check the owners independently before accepting existing art."""
+    if spec.resolved_cast is not None and not verify:
+        return spec.resolved_cast
+    subjects, depicted, roles, listed, known = _panel_subjects(state, spec)
+    if (
+        spec.resolved_cast is not None
+        and set(subjects) == set(spec.resolved_cast)
+        and roles == spec.staged_roles
+    ):
+        if all(
+            (name not in depicted or (person.depicted_role, person.focus) == depicted[name])
+            and person.timeline == spec.timeline
+            and (
+                not young_role(person.depicted_role)
+                or person.stage in YOUNG
+                or subjects[name].explicit == person.stage
+            )
+            for name, person in spec.resolved_cast.items()
+        ):
+            return spec.resolved_cast
+    stages = bind_stages(_art_only(spec.action), subjects, depicted)
+    passages = scene_passages(state.read_text() or state.source_text, spec, known)
     ages = _named_ages(state) if spec.timeline == "present" else {}
+    cast = {}
     for name, subject in subjects.items():
-        person = _resolve_person(state, spec, name, subject, *stages[name], ages)
-        person.action_only = name not in refs
+        role, focus = depicted.get(name, ("", ""))
+        stage, age = stages[name]
+        if young_role(role) and not subject.explicit and stage not in YOUNG:
+            stage = "teen" if role == "teen" or subject.default == "teen" else "child"
+            age = None
+        person = _resolve_person(state, spec, name, subject, stage, age, ages, passages)
+        person.action_only = name not in listed and not focus
+        person.depicted_role, person.focus = role, focus
         cast[name] = person
+    spec.staged_roles = roles
     spec.resolved_cast = cast
     return cast
 
 
 def _appearance(person: PanelPerson, *, reviewing: bool = False) -> str:
     parts = [f"timeline: {person.timeline}"]
+    if person.depicted_role:
+        parts.append(f"depicted as: {person.depicted_role}")
+    if person.focus:
+        parts.append(f"shot focuses on this person's {person.focus}")
     if person.stage:
         parts.append(f"stage: {person.stage}")
     if person.age is not None:
@@ -1046,7 +1126,15 @@ def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> st
     panel_text = f"{spec.setting_ref} {spec.action}".replace("’", "'").replace("‘", "'")
     scene_people = {match.group(0).casefold() for match in _PERSON_NOUN_RE.finditer(panel_text)}
     kept: list[str] = []
+    cast = _resolve_cast(state, spec)
     for clause in _split_clauses(text):
+        if any(person.focus or person.depicted_role for person in cast.values()):
+            if re.search(
+                r"(?i)\b(?:her|his|him|he|she|crop|hide|exclude|obscure)\b|他|她|遮挡|裁掉", clause
+            ):
+                continue
+            if any(mentions(clause, name) for name in spec.characters if name not in cast):
+                continue
         if re.search(r"(?i)\b(?:identity|stage|timeline|face|hair|outfit)\s*:", clause):
             continue
         terms = _scene_place_terms(clause)
@@ -1218,7 +1306,6 @@ def _action_extra_people(
     state: AgentState,
     listed: list[str],
     action: str,
-    stages: dict[str, tuple[str | None, int | None]],
     setting: str = "",
 ) -> tuple[list[str], list[str]]:
     """People the action/setting stages outside the plan's character list.
@@ -1248,46 +1335,13 @@ def _action_extra_people(
     for name, _role in people:
         if _already_listed(name) or len(name.strip()) < 2:
             continue
-        if name.casefold() in lowered:
+        if mentions(text, name):
             extra_names.append(name)
     known_characters = {character.name: character for character in state.characters}
     for match in _EXTRA_PERSON_RE.finditer(scene_text):
         token = match.group(0).casefold()
-        token = {"女孩": "girl", "男孩": "boy", "孩子": "child"}.get(token, token)
-        if token in extra_tokens:
+        if young_role(token) or token in extra_tokens:
             continue
-        if token in {"girl", "boy", "child", "son", "daughter"}:
-            another = bool(
-                re.search(
-                    rf"(?i)\b(?:another|other|second|third)\s+{token}\b",
-                    scene_text,
-                )
-            )
-            if not another:
-                listed_match = False
-                for listed_name in listed:
-                    gender = _row_gender(
-                        listed_name,
-                        bible_row(state, listed_name),
-                        known_characters.get(listed_name.split("@", 1)[0]),
-                    )
-                    stage, _age = stages[listed_name]
-                    if stage is None:
-                        listed_match = True
-                    elif token == "girl" and gender != "male" and stage in YOUNG:
-                        listed_match = True
-                    elif token == "boy" and gender != "female" and stage in YOUNG:
-                        listed_match = True
-                    elif token in {"child", "son", "daughter"} and stage in {
-                        "child",
-                        "teen",
-                    }:
-                        listed_match = True
-                    if listed_match:
-                        break
-                if listed_match:
-                    # "the girl" is the named letter writer, not another child.
-                    continue
         # The token may describe the listed character herself (mother, widow).
         if any(_family(role, token) for name, role in people if name.casefold() in listed_keys):
             continue
@@ -1501,8 +1555,29 @@ def _enforce_locked_verdicts(
 ) -> PanelReview:
     """A visible contradiction with this panel's own facts is a redraw."""
     forced: list[str] = []
-    review_text = "; ".join([review.note or "", *review.issues])
-    cast = _resolve_cast(state, spec) if spec else {}
+    review_text = "; ".join([review.note, review.visible_action, *review.issues])
+    previous = spec.resolved_cast if spec else None
+    cast = _resolve_cast(state, spec, verify=True) if spec else {}
+    if previous is not None and previous is not cast:
+        forced.append("stored cast disagrees with the depicted subject; rebuilt the panel record")
+    if review.action_consistent is False:
+        forced.append("the visible action contradicts the planned action")
+    aliases = {}
+    for name in cast:
+        row = bible_row(state, name)
+        for alias in row.aliases if row else []:
+            aliases[alias.casefold()] = name
+        aliases[name.casefold()] = name
+    missing = []
+    if spec:
+        observations = "; ".join(
+            [review.note, review.visible_action, *(item.action for item in review.visible_people)]
+        )
+        others = [name for name, _role in _person_texts(state) if name.casefold() not in aliases]
+        contradictions, missing = subject_issues(
+            observations, review.visible_people, cast, aliases, spec.action, others
+        )
+        forced.extend(contradictions)
     if review.gender_consistent is False and any(
         person.gender in {"male", "female"} for person in cast.values()
     ):
@@ -1513,7 +1588,7 @@ def _enforce_locked_verdicts(
             "(present-day age when the panel is present)"
         )
     forced.extend(prompt_conflicts(prompt, cast))
-    for visible in [*review.visible_people, *observed_people(review_text, cast)]:
+    for visible in observed_people(review_text, cast):
         row = bible_row(state, visible.name) if visible.name else None
         key = normalize_name(row.name if row else visible.name.split("@")[0])
         name = next((item for item in cast if normalize_name(item) == key), None)
@@ -1556,7 +1631,7 @@ def _enforce_locked_verdicts(
     if spec is not None:
         note_lower = review_text.casefold()
         missing_named = []
-        for name in spec.characters:
+        for name in cast:
             base_name = re.sub(r"[（(].*?[)）]", "", name)
             base_name = base_name.split("@", 1)[0].casefold()
             at = note_lower.find(base_name)
@@ -1589,6 +1664,11 @@ def _enforce_locked_verdicts(
     ):
         forced.append("the Chinese letter is drawn with Latin cursive handwriting")
         review.latin_handwriting = True
+    review._needs_inventory = bool(
+        missing and not forced and review.consistent and not review.redraw
+    )
+    if missing:
+        forced.append("unconfirmed visible identity or stage: " + ", ".join(missing))
     if not forced:
         return review
     review.consistent = False
@@ -1699,7 +1779,9 @@ def _source_age(
     return None if age in ages.values() else age
 
 
-async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
+async def _review_image(
+    chat, state: AgentState, art: PanelArt, *, require_inventory: bool = False
+) -> PanelReview:
     found = _find_spec(state, art.panel_id)
     spec = found[1] if found else None
     action = spec.action if spec is not None else ""
@@ -1727,6 +1809,7 @@ async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
                         f"Timeline: "
                         f"{(spec.timeline or 'present') if spec is not None else 'present'}\n"
                         f"Action: {_art_only(action) or '(none)'}\n"
+                        f"Source beat: {spec.source_beat if spec else ''}\n"
                         f"Setting: {_art_only(setting) or '(none)'}\n"
                         f"Characters: {characters_line}\n"
                         f"Source script: {script}\n"
@@ -1738,6 +1821,12 @@ async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
             ],
         },
     ]
+    if require_inventory:
+        messages[0]["content"] += (
+            "\nThe previous review did not confirm every visible subject. Inventory each person "
+            "in visible_people with their name, apparent_stage and apparent_age. If a person "
+            "cannot be confirmed, report that explicitly and request a redraw."
+        )
     raw = await chat.chat_function_call(messages, [REVIEW_TOOL], REVIEW_CHOICE)
     return PanelReview.model_validate(raw)
 
@@ -1745,6 +1834,7 @@ async def _review_image(chat, state: AgentState, art: PanelArt) -> PanelReview:
 async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str) -> str:
     if state.remaining_images() <= 0:
         return "image budget is spent; export the panels already drawn, or finish"
+    _resolve_cast(state, spec, verify=True)
     prompt = panel_prompt(state, spec, note)
     size = panel_size()
     try:
@@ -1937,6 +2027,7 @@ def _derive_bible_rows(
                 **previous.stage_faces,
                 **row.stage_faces,
             }
+            row.stage_evidence = previous.stage_evidence
             if present_age is not None:
                 for stage_key in ("default", "adult", "elder"):
                     if stage_key not in row.stage_hair:
@@ -2052,6 +2143,20 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                 row.hair_lock = chosen_hair
         if stage_faces:
             row.stage_faces.update(stage_faces)
+        card = next((item for item in state.characters if item.name == row.name), None)
+        shared_evidence = [*canon.appearance_evidence]
+        if card:
+            shared_evidence.extend(card.appearance.appearance_evidence)
+        for stage in canon.stages:
+            quotes = stage.appearance.appearance_evidence
+            if len(canon.stages) == 1:
+                quotes = [*shared_evidence, *quotes]
+            for item in quotes:
+                field = item.field.split("_")[0]
+                if field in {"outfit", "hair", "face", "distinguishing"}:
+                    if field == "distinguishing":
+                        field = "face"
+                    row.stage_evidence.setdefault(field, {})[_stage_key(stage)] = item.quote
         if _age_from_text(row.face_lock) is not None:
             row.hair_lock = strip_age_phrases(row.hair_lock)
 
@@ -2175,6 +2280,7 @@ async def _plan_pages(state: AgentState, chat) -> str:
         enforce_budget=True,
         extra_user_note=(
             "Set each panel timeline. Use Name@stage for explicit life stages. "
+            "Copy source_beat verbatim for each shot, including who owns any visible body part. "
             "Describe only this scene's source-stated clothing in action; put all "
             "lettering in caption/dialogue/sfx, never in action or setting.\n"
             + state.knowledge_notes
@@ -2265,6 +2371,13 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
     spec = found[1] if found else None
     review = _without_unstated_hair_redraw(review, state, spec)
     review = _enforce_locked_verdicts(review, state, spec, art.prompt)
+    if review._needs_inventory:
+        try:
+            second = await _review_image(chat, state, art, require_inventory=True)
+        except Exception as exc:
+            review.issues.append(f"inventory retry failed: {type(exc).__name__}")
+        else:
+            review = _enforce_locked_verdicts(second, state, spec, art.prompt)
     art.consistent = review.consistent
     art.redraw_requested = review.redraw
     art.issues = list(review.issues)

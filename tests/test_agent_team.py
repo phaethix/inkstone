@@ -94,7 +94,7 @@ class TeamChat(ChatProvider):
                 ],
             }
         if name == "review_panel":
-            return {"consistent": True, "redraw": False, "issues": [], "note": "matches"}
+            return {"consistent": True, "note": "叶文洁 appears as an adult."}
         raise AssertionError(f"unexpected tool {name}")
 
 

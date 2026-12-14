@@ -46,6 +46,8 @@ class PanelImage:
     caption: str | None = None
     sfx: str | None = None
     caption_anchor: tuple[float, float] | None = None
+    dialogue_anchor: tuple[float, float] | None = None
+    sfx_anchor: tuple[float, float] | None = None
 
     @property
     def art(self) -> Image.Image:
@@ -348,44 +350,29 @@ class LayoutEngine:
         py = y0 + (ch - fitted.height) // 2
         canvas.paste(fitted, (px, py))
         draw = ImageDraw.Draw(canvas)
-        sfx_top = y0 + 12
-        if panel.caption:
-            # Caption bars follow their text, like dialogue bubbles, instead of
-            # always spanning 90% of the panel.
-            inset = round(min(fitted.width, fitted.height) * 0.06)
-            bw, bh = self._fit_dialogue_box(
-                panel.caption,
-                max(1, fitted.width - 2 * inset),
-                max(1, fitted.height - 2 * inset),
-            )
-            bx = px + (fitted.width - bw) // 2
-            by = py + inset
-            if panel.caption_anchor is not None:
-                center_x, center_y = panel.caption_anchor
+        inset = round(min(fitted.width, fitted.height) * 0.06)
+        left, top = px + inset, py + inset
+        right, bottom = px + fitted.width - inset, py + fitted.height - inset
+        sfx_top = top
+        for kind, text, anchor, render in (
+            ("caption", panel.caption, panel.caption_anchor, self._draw_caption),
+            ("dialogue", panel.dialogue, panel.dialogue_anchor, self._draw_bubble),
+            ("sfx", panel.sfx, panel.sfx_anchor, self._draw_sfx),
+        ):
+            if not text:
+                continue
+            bw, bh = self._fit_dialogue_box(text, right - left, bottom - top)
+            bx = right - bw if kind == "sfx" else left + (right - left - bw) // 2
+            by = bottom - bh if kind == "dialogue" else sfx_top
+            if anchor is not None:
+                center_x, center_y = anchor
                 bx = round(center_x * canvas.width - bw / 2)
                 by = round(center_y * canvas.height - bh / 2)
-                bx = min(max(bx, px + inset), px + fitted.width - inset - bw)
-                by = min(max(by, py + inset), py + fitted.height - inset - bh)
-            self._draw_caption(draw, (bx, by, bw, bh), panel.caption)
-            sfx_top = by + bh + 8
-        if panel.dialogue:
-            # The bubble width follows the text, not 80% of the cell: a short
-            # line must not leave a near-full-width empty bar across the art.
-            bw, bh = self._fit_dialogue_box(
-                panel.dialogue,
-                max(24, cw - 16),
-                max(24, ch - 16),
-            )
-            bx = x0 + (cw - bw) // 2
-            by = y1 - bh - 12
-            bx = min(max(bx, x0 + 4), max(x0 + 4, x1 - 4 - bw))
-            by = min(max(by, y0 + 4), max(y0 + 4, y1 - 4 - bh))
-            self._draw_bubble(draw, (bx, by, bw, bh), panel.dialogue)
-        if panel.sfx:
-            bw = int(cw * 0.45)
-            bh = self._bubble_height(panel.sfx, bw)
-            bx = x1 - bw - 12
-            self._draw_sfx(draw, (bx, sfx_top, bw, bh), panel.sfx)
+            bx = min(max(bx, left), right - bw)
+            by = min(max(by, top), bottom - bh)
+            render(draw, (bx, by, bw, bh), text)
+            if kind == "caption":
+                sfx_top = by + bh + 8
 
     # ------------------------------------------------------------------ #
     # Webtoon mode

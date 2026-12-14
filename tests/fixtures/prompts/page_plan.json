@@ -1,6 +1,6 @@
 {
   "stage": "page_plan",
-  "digest": "sha256:6bbf7bfbaa36c0be427d32ec7c402ac121924bc6169f5e14b5aced3ef8da5713",
+  "digest": "sha256:2637ffb6c88ae3ce0928367718a251ef900f3c9bfa9a4595367bdc0101ca9298",
   "tool": "plan_comic_pages",
   "model": "fixture-model",
   "messages": [

@@ -83,7 +83,14 @@ def test_stages_are_bound_per_subject(tmp_path, action, stage):
     for detail in ("heavy lids", "copper curls", "silk shawl", "52", "N/A"):
         assert detail not in prompt
     assert prompt.count("identity:") == 2
-    assert _enforce_locked_verdicts(PanelReview(consistent=True), state, spec, prompt).consistent
+    review = PanelReview(
+        consistent=True,
+        visible_people=[
+            {"name": "Lina", "apparent_stage": stage},
+            {"name": "Jory", "apparent_stage": "adult"},
+        ],
+    )
+    assert _enforce_locked_verdicts(review, state, spec, prompt).consistent
 
 
 def test_ambiguous_cue_does_not_restore_later_locks_and_suffix_wins(tmp_path):
@@ -142,8 +149,12 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
 )
 def test_keep_cannot_override_prompt_contradiction(tmp_path, correct, wrong):
     state, spec = _book(tmp_path), _panel()
+    state.chapters[0].text += " Years ago Lina wore a smock."
+    assert correct in panel_prompt(state, spec)
     prompt = panel_prompt(state, spec).replace(correct, wrong)
-    keep = PanelReview(consistent=True, stage_consistent=True, note="all correct")
+    keep = PanelReview(
+        consistent=True, stage_consistent=True, note="Lina is a child and Jory is a man."
+    )
     review = _enforce_locked_verdicts(keep, state, spec, prompt)
     assert review.redraw and not review.consistent
 
@@ -185,6 +196,7 @@ def test_independent_age_stage_and_inventory_checks(tmp_path):
 
 def test_distinct_times_of_one_adult_do_not_share_wardrobe(tmp_path):
     state = _book(tmp_path)
+    state.chapters[0].text = "Years ago Jory wore a striped tunic. Today Jory wears a wool vest."
     canon = CharacterCanon(
         canonical_name="Jory",
         stages=[
@@ -241,7 +253,14 @@ def test_only_deferred_lettering_can_supply_text(tmp_path):
     for why in ({"readable_text": ["Quiet hills"]}, {"note": "A readable sentence is visible."}):
         keep = PanelReview(consistent=True, **why)
         assert _enforce_locked_verdicts(keep, state, spec, prompt).redraw
-    marks = PanelReview(consistent=True, note="Decorative marks only, no readable words.")
+    marks = PanelReview(
+        consistent=True,
+        note="Lina and Jory are adults. Decorative marks only, no readable words.",
+        visible_people=[
+            {"name": "Lina", "apparent_stage": "adult"},
+            {"name": "Jory", "apparent_stage": "adult"},
+        ],
+    )
     assert not _enforce_locked_verdicts(marks, state, spec, prompt).redraw
 
 

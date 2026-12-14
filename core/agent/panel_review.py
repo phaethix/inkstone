@@ -6,7 +6,7 @@ import re
 
 from pydantic import BaseModel
 
-from core.agent.staging import YOUNG
+from core.agent.staging import YOUNG, mentions
 from core.comic.visual_bible import _age_from_text, _stage_for_age
 from core.schemas import PanelPerson
 
@@ -15,6 +15,7 @@ class VisiblePerson(BaseModel):
     name: str = ""
     apparent_stage: str | None = None
     apparent_age: int | str | None = None
+    action: str = ""
 
 
 _NEGATED = re.compile(r"(?i)\b(?:no|not|without|never|neither)\b|没有|并非|无|不是")
@@ -60,7 +61,7 @@ def has_excess_people(text: str, planned: int, cast: dict[str, PanelPerson]) -> 
         for item in items:
             if _NEGATED.search(item):
                 continue
-            named = [name for name in cast if _mentions(item, name)]
+            named = [name for name in cast if mentions(item, name)]
             if named:
                 people.update(named)
             elif re.search(
@@ -110,15 +111,111 @@ def appearance_conflict(person: PanelPerson, visible: VisiblePerson) -> str:
     return ""
 
 
-def _mentions(text: str, name: str) -> bool:
-    if name.isascii():
-        return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I))
-    return name.casefold() in text.casefold()
+_APPARENT_STAGE = re.compile(
+    r"(?i)\b(child|girl|boy|kid|teen(?:ager)?|adult|man|woman|elder(?:ly)?)\b"
+    r"|女孩|男孩|孩子|儿童|少女|少年|成年人?|男人|女人|老人"
+)
+_FULL_SHOT = re.compile(r"(?i)\b(?:full[- ](?:length|body)|standing|head to toe)\b|全身|站立")
+
+
+def _stage_word(text: str) -> str:
+    match = _APPARENT_STAGE.search(text)
+    if not match:
+        return ""
+    word = match[0].lower()
+    if word in {"child", "girl", "boy", "kid", "孩子", "女孩", "男孩", "儿童"}:
+        return "child"
+    if word.startswith("teen") or word in {"少女", "少年"}:
+        return "teen"
+    if word.startswith("elder") or word == "老人":
+        return "elder"
+    return "adult"
+
+
+def subject_issues(
+    text: str,
+    people: list[VisiblePerson],
+    cast: dict[str, PanelPerson],
+    aliases: dict[str, str],
+    action: str,
+    others: list[str],
+) -> tuple[list[str], list[str]]:
+    """Require positive identity and stage evidence, independent of the verdict."""
+    confirmed = set()
+    issues = []
+    for visible in people:
+        label = visible.name.partition("@")[0].strip().casefold()
+        name = aliases.get(label)
+        if name is None:
+            matches = [
+                key for key, person in cast.items() if label and person.depicted_role == label
+            ]
+            if len(matches) == 1:
+                name = matches[0]
+        if name is None:
+            issues.append(
+                f"visible subject {visible.name or 'unknown'} is not in the depicted cast"
+            )
+            continue
+        stage = _stage_word(visible.apparent_stage or "")
+        if not stage and not _age_range(str(visible.apparent_age)):
+            continue
+        normalized = visible.model_copy(update={"apparent_stage": stage})
+        conflict = appearance_conflict(cast[name], normalized)
+        if conflict:
+            issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
+        else:
+            confirmed.add(name)
+    for clause in _positive_clauses(text):
+        if any(mentions(clause, name) for name in others):
+            if _stage_word(clause) or re.search(
+                r"(?i)\b(?:visible|shows?|appears?|depicts?)\b|画面|可见", clause
+            ):
+                issues.append("review describes a different person from the depicted subject")
+        if (
+            any(person.focus for person in cast.values())
+            and _FULL_SHOT.search(clause)
+            and not _FULL_SHOT.search(action)
+        ):
+            issues.append("visible framing contradicts the planned body detail")
+        for part in re.split(r"\band\b|和", clause, flags=re.I):
+            stage = _stage_word(part)
+            if not stage:
+                continue
+            named = {key for alias, key in aliases.items() if mentions(part, alias)}
+            if not named:
+                named = {
+                    key
+                    for key, person in cast.items()
+                    if person.stage == stage
+                    and (
+                        mentions(part, person.depicted_role)
+                        or (
+                            person.gender == "male"
+                            and re.search(r"(?i)\b(?:man|boy)\b|男人|男孩", part)
+                        )
+                        or (
+                            person.gender == "female"
+                            and re.search(r"(?i)\b(?:woman|girl)\b|女人|女孩", part)
+                        )
+                    )
+                }
+            if len(named) == 1:
+                name = next(iter(named))
+                expected = cast[name].stage
+                if expected and stage != expected:
+                    issues.append(f"{name}: visible stage contradicts the depicted subject")
+                else:
+                    confirmed.add(name)
+            elif len(cast) == 1 and next(iter(cast.values())).stage not in {stage, ""}:
+                issues.append("visible subject contradicts the depicted stage")
+    missing = [name for name in cast if name not in confirmed]
+    return issues, missing
 
 
 def observed_people(text: str, cast: dict[str, PanelPerson]):
     for part in _positive_clauses(text):
-        names = [name for name in cast if _mentions(part, name)]
+        names = [name for name in cast if mentions(part, name)]
         if not names and len(cast) == 1:
             names = list(cast)
         if not names and re.search(r"(?i)\b(?:girl|boy|child|teen)\b", part):
@@ -150,10 +247,18 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
     """Only inspect a person's own identity block, never a neighbour's age or face."""
     identities = re.split(r"(?i)\bidentity:\s*", prompt)[1:]
     issues = []
+    if identities and len(identities) != len(cast):
+        issues.append("prompt identity count contradicts the depicted cast")
+    if not identities and len(cast) == 1:
+        person = next(iter(cast.values()))
+        if person.focus and person.stage in YOUNG and _stage_word(prompt) in {"adult", "elder"}:
+            issues.append("prompt assigns the depicted body detail to a different stage")
     for name, person in cast.items():
         blocks = [
             block for block in identities if re.match(rf"{re.escape(name)}(?=\s|;|$)", block, re.I)
         ]
+        if identities and not blocks:
+            issues.append(f"{name}: prompt omits the depicted subject")
         if not identities:
             if len(cast) == 1:
                 blocks = [prompt]

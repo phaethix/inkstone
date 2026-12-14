@@ -310,6 +310,8 @@ def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
             row.stage_outfits = {**alias_row.stage_outfits, **row.stage_outfits}
             row.stage_hair = {**alias_row.stage_hair, **row.stage_hair}
             row.stage_faces = {**alias_row.stage_faces, **row.stage_faces}
+            for field, quotes in alias_row.stage_evidence.items():
+                row.stage_evidence[field] = {**quotes, **row.stage_evidence.get(field, {})}
             _add_aliases(row, alias_row.name)
         if row is None and canonical_index is not None:
             row = _row_from_character(state.characters[canonical_index], canonical, alias)

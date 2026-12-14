@@ -111,7 +111,8 @@ def test_placeholder_stage_does_not_turn_a_mother_into_a_child():
         state,
         _panel("the girl opens the door while the mother waits", ["母亲"]),
     ).lower()
-    assert "stage: child" not in prompt
+    assert "stage: adult" in prompt.split("identity: girl")[0]
+    assert "stage: child" in prompt.split("identity: girl")[1]
     assert "n/a" not in prompt
     assert "hair: dark hair" in prompt
 
@@ -135,7 +136,8 @@ def test_a_real_child_stage_on_an_adult_parent_does_not_own_a_girl_cue():
         state,
         _panel("the girl opens the door while the mother waits", ["母亲"]),
     ).lower()
-    assert "stage: child" not in prompt
+    assert "stage: adult" in prompt.split("identity: girl")[0]
+    assert "stage: child" in prompt.split("identity: girl")[1]
     assert "a girl's school dress" not in prompt
     assert "braids" not in prompt
     assert "stage: adult" in prompt
@@ -143,6 +145,7 @@ def test_a_real_child_stage_on_an_adult_parent_does_not_own_a_girl_cue():
 
 def test_a_child_stage_does_not_use_the_later_life_face_or_hair():
     state = _state()
+    state.source_text = "Years ago W wore a school dress."
     state.characters = [CharacterAsset(name="W", role="writer", l1_prompt="a woman")]
     state.bible = {
         "W": BibleCharacter(
@@ -306,6 +309,7 @@ class _PastAgeReview(ChatProvider):
             "issues": [],
             "note": "matches",
             "age_consistent": False,
+            "visible_people": [{"name": "M", "apparent_stage": "adult"}],
         }
 
 

@@ -36,9 +36,9 @@ def compose_page_panels(
         )
     engine = LayoutEngine()
     anchors = {
-        box.panel_id: (box.x + box.w / 2, box.y + box.h / 2)
+        (box.panel_id, box.kind): (box.x + box.w / 2, box.y + box.h / 2)
         for box in plan.lettering_boxes
-        if box.kind == "caption"
+        if box.w > 0 and box.h > 0
     }
     blank = engine.compose_single_page([PanelImage(img) for img in panel_images])
     lettered = (
@@ -49,7 +49,9 @@ def compose_page_panels(
                     dialogue=spec.dialogue,
                     caption=spec.caption,
                     sfx=spec.sfx,
-                    caption_anchor=anchors.get(spec.panel_id),
+                    caption_anchor=anchors.get((spec.panel_id, "caption")),
+                    dialogue_anchor=anchors.get((spec.panel_id, "dialogue")),
+                    sfx_anchor=anchors.get((spec.panel_id, "sfx")),
                 )
                 for img, spec in zip(panel_images, plan.panels, strict=True)
             ]
