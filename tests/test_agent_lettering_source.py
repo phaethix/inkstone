@@ -91,7 +91,9 @@ def test_the_four_live_caption_cases_use_source_spans():
     cases = {
         "这天清晨，他返回维也纳。": "这天清晨返回维也纳。",
         "这封信大约有二三十页，是个陌生女人的笔迹。": "这封信大约有二三十页，是个陌生女人的笔迹",
-        "我轻手轻脚地围着那堆越码越高的书堆。": "轻手轻脚地围着那堆越码越高的书堆，",
+        "我轻手轻脚地围着那堆越码越高的书堆。": (
+            "轻手轻脚地围着那堆越码越高的书堆，当时象着了魔似的被你吸引住了。"
+        ),
         "我当时象着了魔似的被你吸引住了。": "当时象着了魔似的被你吸引住了。",
     }
     for caption, expected in cases.items():
@@ -128,9 +130,26 @@ def test_a_caption_starting_mid_phrase_is_expanded_to_the_source_clause():
     source = "那眼光温暖、柔和、深情，她看着他。这天清晨返回维也纳，在火车站买了一份报纸。"
 
     assert normalize_lettering_to_source("光温暖、柔和、深情，", source) == (
-        "那眼光温暖、柔和、深情，"
+        "那眼光温暖、柔和、深情，她看着他。"
     )
     assert normalize_lettering_to_source("这天清晨返回维也纳", source) == "这天清晨返回维也纳"
+
+
+def test_a_caption_does_not_stop_at_a_comma_before_the_clause_ends():
+    source = (
+        "可是从我接触到你那充满柔情蜜意的眼光之时起，我就完全属于你了。"
+        "我穿着单薄的衣裳躺在冰冷的使人浑身作疼的硬地板上，我没拿毯子。"
+    )
+
+    first = normalize_lettering_to_source("可是从我接触到你那充满柔情蜜意的眼光之时起，", source)
+    second = normalize_lettering_to_source(
+        "我穿着单薄的衣裳躺在冰冷的使人浑身作疼的硬地板上，", source
+    )
+
+    assert first == "可是从我接触到你那充满柔情蜜意的眼光之时起，我就完全属于你了。"
+    assert second == "我穿着单薄的衣裳躺在冰冷的使人浑身作疼的硬地板上，我没拿毯子。"
+    assert not first.endswith("，")
+    assert not second.endswith("，")
 
 
 def test_plan_time_paraphrase_captions_are_replaced_or_dropped():

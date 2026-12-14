@@ -80,6 +80,16 @@ row, persists the checkpoint, and lets the next turn choose a legal tool. A
 provider transport failure, chat-budget stop, operator stop file, or deadline
 still stops the run as before.
 
+**Missing tool calls pause, they do not poison the run.** A provider may return
+content with an empty `tool_calls` list. If that content contains exactly one
+complete call to a known production tool (an XML function block or a JSON call
+object), the loop accepts it. A parameter fragment with no function name, or
+plain prose, is not guessed: the director decision is retried once inside the
+existing chat budget. If the retry is still unusable, the checkpoint pauses with
+`stop_reason: tool_call_missing`; a plain rerun of the same `--out` continues
+without `--fresh`. This is a provider-format condition, not a successful finish
+and not a book-specific panel rule.
+
 ## Optional multi-agent mode
 
 ```bash
@@ -141,8 +151,10 @@ the trace before the next turn.
 
 A provider that exhausts its transport retries on HTTP 429 pauses the run as
 `status: paused`, `stop_reason: rate_limit` instead of setting `status: error`.
-Drawn panels, plans and observations stay in the checkpoint, and a plain rerun
-of the same `--out` continues without `--fresh` (there is no extra retry loop
+A reply with no usable tool call pauses the same way with
+`stop_reason: tool_call_missing` after one retry inside the chat budget. Drawn
+panels, plans and observations stay in the checkpoint, and a plain rerun of the
+same `--out` continues without `--fresh` (there is no extra transport retry loop
 inside the turn). Other exceptions — programming errors and non-retryable
 provider failures — still stop as `error`.
 
@@ -187,26 +199,31 @@ to run `letter_pages`; a plan with no lettering text still exports art-only.
 or rate-limit stop while chats, turns and images remain and no current 429 stop
 is active.
 
-Review is judged against the panel action and setting plus only the appearance
-facts the cast text states. The review input carries the locked gender and the
-stated present-day age; a clearly wrong gender or present age forces a redraw
-even when the note names the character correctly. At about 41, a note that only
-claims the age is consistent or the hair description is respected is not
-enough: visible silver temples are required, and entirely dark hair is a
-redraw, though a full grey head or beard is not. Review also redraws an adult
-writer drawn as a boy, a named character reported missing/replaced, a mother
-drawn as a young girl, an unplanned person beside the named cast, or western/
-Latin cursive on a Chinese letter; negated notes such as “No extra person”,
-“not Latin cursive” and “no missing” are ignored, while entirely dark hair at
-about 41 still forces an age redraw; these have structured fields
-(`stage_consistent`, `missing_named`, `mother_young`, `extra_person`,
-`latin_handwriting`) plus `visible_silver_temples` and `face_reads_41`; silver
-streaks alone do not make a smooth late-twenties face 41. An unstated hair color is not
-a contradiction, and hair-only or explicitly consistent review sentences cannot
-keep a redraw alive. A redraw leaves the new image unreviewed until
-`review_panel` runs on it; a further redraw of the same panel is refused while
-other planned panels are still undrawn or unreviewed, so the image budget cannot
-disappear into one panel.
+Review is judged against the panel action and setting, the panel's own time,
+and each person's own stage plus only the appearance facts the source states for
+that person at that time. The review input carries each person's stage, the
+timeline, the locked gender, and a stated age only when the source gives one for
+that panel. A present-day age or face is not imposed on a flashback, a child/teen
+stage does not receive a later-life face, and a real stage or age contradiction
+forces a redraw even when the note names the character correctly. Review also
+redraws a named character reported missing/replaced, an unplanned person beside
+the named cast, or western/Latin cursive on a Chinese letter; negated notes such
+as “No extra person”, “not Latin cursive” and “no missing” are ignored. The
+structured fields are general (`gender_consistent`, `age_consistent`,
+`stage_consistent`, `appearance_consistent`, `missing_named`, `extra_person`,
+`latin_handwriting`); they do not require a specific number, hair colour,
+garment, family role, or silver hair unless the source states it for that person
+at that time. An unstated hair colour is not a contradiction, and hair-only or
+explicitly consistent review sentences cannot keep a redraw alive. A redraw
+leaves the new image unreviewed until `review_panel` runs on it; a further
+redraw of the same panel is refused while other planned panels are still
+undrawn or unreviewed, so the image budget cannot disappear into one panel.
+
+Panel prompts use the per-stage face/hair/outfit facts from the reconciled
+bible. The panel action is the authority for clothing it states. When the bible
+gives an era and its own `era_forbidden_wardrobe` list, the prompt carries that
+era and forbids items the scene does not state; the list is never replaced with
+a fixed modern-wardrobe blacklist.
 
 A high-confidence reconcile merge whose canonical name is absent from the cast
 does not delete the alias. ``F. 著名的小说家 -> F.`` renames the surviving

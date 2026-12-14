@@ -61,14 +61,25 @@ def _page_set(*panel_ids: str) -> ComicPagePlanSet:
 
 
 def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
-    state = AgentState(out_dir=str(tmp_path), style_guide="manhua ink")
+    # The source states the present age for this person; the panel/review code
+    # must not borrow a number from a stored card or from another scene.
+    state = AgentState(
+        out_dir=str(tmp_path),
+        style_guide="manhua ink",
+        source_text="小说家R今天四十一岁。",
+    )
     state.characters = [
-        CharacterAsset(name="R", l1_prompt="R, a woman of about 41 years old with glossy hair"),
+        CharacterAsset(
+            name="R",
+            role="小说家",
+            l1_prompt="R, a woman of about 41 years old with glossy hair",
+        ),
     ]
     state.bible = {
         "R": BibleCharacter(
             name="R",
             identity_line="identity: R (female, letter_reader)",
+            role="小说家",
             gender="female",
             face_lock=(
                 "a woman of about 41 years old with glossy hair, "
@@ -82,7 +93,7 @@ def _state(tmp_path: Path, *panel_ids: str) -> AgentState:
     return state
 
 
-def test_review_prompt_requires_an_adult_age_check(tmp_path):
+def test_review_prompt_uses_the_panels_own_time_and_each_persons_stage(tmp_path):
     state = _state(tmp_path, "p1")
     art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
     Path(art.path).write_bytes(_png_bytes())
@@ -92,9 +103,11 @@ def test_review_prompt_requires_an_adult_age_check(tmp_path):
     asyncio.run(_review_image(chat, state, art))
 
     system = re.sub(r"\s+", " ", chat.messages[0]["content"]).lower()
-    assert "clearly younger adult" in system
-    assert "empty keep note is not an age check" in system
-    assert "child-stage panel" in system
+    assert "panel's own time" in system
+    assert "each person's own stage" in system
+    assert "do not apply this check to a child/teen or to a past scene" in system
+    for book_word in ("41", "silver", "mother", "writer", "butler", "dead son"):
+        assert book_word not in system
 
 
 def test_a_child_stage_review_does_not_apply_the_adult_age(tmp_path):
@@ -338,7 +351,7 @@ def test_redraw_marks_the_panel_unreviewed(tmp_path):
     assert "unreviewed until review_panel" in message
 
 
-def test_a_keep_note_cannot_certify_an_age_lock_missing_from_the_prompt(tmp_path):
+def test_a_prompt_without_the_stated_age_is_not_itself_a_redraw(tmp_path):
     from core.agent.tools import _review
 
     state = _state(tmp_path, "p1")
@@ -346,16 +359,15 @@ def test_a_keep_note_cannot_certify_an_age_lock_missing_from_the_prompt(tmp_path
         panel_id="p1",
         page_id="page1",
         path=str(tmp_path / "p1.png"),
-        prompt="a man at a desk, single comic panel",
+        prompt="a woman at a desk, single comic panel",
     )
     Path(art.path).write_bytes(_png_bytes())
     state.panels = [art]
 
     asyncio.run(_review(state, GenderAgeReviewChat(), "p1"))
 
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("did not carry the locked present-day age" in issue for issue in art.issues)
+    assert art.consistent is True
+    assert art.redraw_requested is False
 
 
 def test_a_prompt_that_carries_41_is_not_forced_for_that_reason(tmp_path):
@@ -415,7 +427,7 @@ def test_youthful_prompt_words_force_a_present_age_redraw(tmp_path):
     assert any("younger face" in issue for issue in art.issues)
 
 
-def test_the_review_prompt_rejects_a_late_twenties_adult_for_41(tmp_path):
+def test_the_review_prompt_does_not_require_a_specific_age_look(tmp_path):
     state = _state(tmp_path, "p1")
     art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
     Path(art.path).write_bytes(_png_bytes())
@@ -424,8 +436,10 @@ def test_the_review_prompt_rejects_a_late_twenties_adult_for_41(tmp_path):
     asyncio.run(_review_image(chat, state, art))
 
     system = re.sub(r"\s+", " ", chat.messages[0]["content"]).lower()
-    assert "late-twenties or early-thirties" in system
-    assert "do not keep it merely because the face is recognisably an adult" in system
+    assert "specific number" in system
+    assert "unless the stated appearance gives it" in system
+    assert "late-twenties" not in system
+    assert "silver" not in system
 
 
 def test_a_flashback_panel_does_not_get_the_adult_age_check(tmp_path):
@@ -448,18 +462,16 @@ def test_a_flashback_panel_does_not_get_the_adult_age_check(tmp_path):
     assert art.redraw_requested is False
 
 
-def test_an_adult_face_note_does_not_certify_the_locked_41(tmp_path):
+def test_a_keep_note_about_a_stated_age_is_not_second_guessed_by_book_words(tmp_path):
     from core.agent.tools import _review
 
-    class AdultFaceNoteChat(ChatProvider):
+    class AgeKeepChat(ChatProvider):
         async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
             return {
                 "consistent": True,
                 "redraw": False,
                 "issues": [],
-                "note": (
-                    "The present-day age of about 41 is consistent with the visible adult face."
-                ),
+                "note": "The visible adult face matches the stated age.",
                 "gender_consistent": True,
                 "age_consistent": True,
             }
@@ -469,54 +481,18 @@ def test_an_adult_face_note_does_not_certify_the_locked_41(tmp_path):
         panel_id="p1",
         page_id="page1",
         path=str(tmp_path / "p1.png"),
-        prompt="about 41 years old, a man",
+        prompt="about 41 years old, a woman",
     )
     Path(art.path).write_bytes(_png_bytes())
     state.panels = [art]
 
-    asyncio.run(_review(state, AdultFaceNoteChat(), "p1"))
+    asyncio.run(_review(state, AgeKeepChat(), "p1"))
 
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("only calls the face an adult" in issue for issue in art.issues)
-
-
-def test_an_age_consistency_note_without_visible_silver_is_not_enough(tmp_path):
-    from core.agent.tools import _review
-
-    class AgeClaimChat(ChatProvider):
-        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
-            return {
-                "consistent": True,
-                "redraw": False,
-                "issues": [],
-                "note": (
-                    "The visible age of the man appears consistent with the "
-                    "present-day age of about 41, and the hair description "
-                    "(dark with first silver strands at temples) is respected."
-                ),
-                "gender_consistent": True,
-                "age_consistent": True,
-            }
-
-    state = _state(tmp_path, "p1")
-    art = PanelArt(
-        panel_id="p1",
-        page_id="page1",
-        path=str(tmp_path / "p1.png"),
-        prompt="about 41 years old, a refined man",
-    )
-    Path(art.path).write_bytes(_png_bytes())
-    state.panels = [art]
-
-    asyncio.run(_review(state, AgeClaimChat(), "p1"))
-
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("claims age consistency" in issue for issue in art.issues)
+    assert art.consistent is True
+    assert art.redraw_requested is False
 
 
-def test_absent_silver_temples_force_a_redraw_at_41(tmp_path):
+def test_absent_silver_temples_are_not_required_unless_the_source_states_them(tmp_path):
     from core.agent.tools import _review
 
     class NoSilverChat(ChatProvider):
@@ -534,49 +510,13 @@ def test_absent_silver_temples_force_a_redraw_at_41(tmp_path):
         panel_id="p1",
         page_id="page1",
         path=str(tmp_path / "p1.png"),
-        prompt="about 41 years old, a refined man",
+        prompt="about 41 years old, a woman",
     )
     Path(art.path).write_bytes(_png_bytes())
     state.panels = [art]
 
-    asyncio.run(
-        _review(
-            state,
-            NoSilverChat(),
-            "p1",
-        )
-    )
-
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("silver temples" in issue for issue in art.issues)
-
-
-def test_visible_silver_temples_can_keep_the_present_age_lock(tmp_path):
-    from core.agent.tools import _review
-
-    class SilverChat(ChatProvider):
-        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
-            return {
-                "consistent": True,
-                "redraw": False,
-                "issues": [],
-                "note": "The face has first silver strands at the temples and looks about 41.",
-                "age_consistent": True,
-                "visible_silver_temples": True,
-            }
-
-    state = _state(tmp_path, "p1")
-    art = PanelArt(
-        panel_id="p1",
-        page_id="page1",
-        path=str(tmp_path / "p1.png"),
-        prompt="about 41 years old, a refined man",
-    )
-    Path(art.path).write_bytes(_png_bytes())
-    state.panels = [art]
-
-    asyncio.run(_review(state, SilverChat(), "p1"))
+    asyncio.run(_review(state, NoSilverChat(), "p1"))
 
     assert art.consistent is True
     assert art.redraw_requested is False
+    assert not any("silver" in issue for issue in art.issues)

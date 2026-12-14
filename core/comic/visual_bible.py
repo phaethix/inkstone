@@ -147,8 +147,10 @@ def _age_from_text(blob: str) -> int | None:
     return None
 
 
-# Age phrases that must not survive next to a source-stated present age.
-_AGE_PHRASE_PATTERNS = (
+# Age expressions that must not survive next to a source-stated present age.
+# Kept separate from age-look words ("young", "elderly") so a flashback can
+# drop only the present-frame number and keep the source's younger look.
+_AGE_EXPRESSION_PATTERNS = (
     re.compile(
         r"(?i)\b(?:of\s+)?(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
         r"[-\s]\s*years?[-\s]old\b"
@@ -175,28 +177,45 @@ _AGE_PHRASE_PATTERNS = (
         r"(?i)\b(?:early|mid|late)[-\s]?"
         r"(?:teens|twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
     ),
+    # "early 41s" and similar digit forms, not only the conventional "40s".
+    re.compile(r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)?[-\s]?\d{1,3}s\b"),
+    re.compile(r"(?i)\b(?:early|mid|late)[-\s]?\d{1,3}s\b"),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
-    re.compile(r"光泽年轻的头发|年轻的头发"),
-    re.compile(r"(?i)\bglossy\s+(?:youthful\s+)?hair\b"),
-    re.compile(r"(?i)\bplayful\s+(?:youth|boyish\s+charm)\b"),
-    re.compile(r"(?i)\bshiny\s+hair\b"),
-    re.compile(r"(?i)\bdual-natured\s+aura\s+of\b"),
-    re.compile(r"(?i)\bboyish\b"),
-    re.compile(r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly)\b"),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
 )
 
+# Age-look words, not numeric age expressions. They belong to a stage; a
+# present-day age lock replaces them, while a flashback may keep them.
+_AGE_LOOK_PATTERNS = (
+    re.compile(r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly)\b"),
+    re.compile(r"(?i)\bboyish\b"),
+    re.compile(r"年轻|少年|少女|青年|老年"),
+)
+
+_AGE_PHRASE_PATTERNS = _AGE_EXPRESSION_PATTERNS + _AGE_LOOK_PATTERNS
+
+
+def strip_age_expressions(text: str) -> str:
+    """Remove a stated age (number or age band) but keep stage-look wording."""
+    cleaned = text or ""
+    for pattern in _AGE_EXPRESSION_PATTERNS:
+        cleaned = pattern.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,;，；])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*[,，]\s*(?=[,，]|$)", "", cleaned)
+    return cleaned.strip(" ,;，；")
+
 
 def strip_age_phrases(text: str) -> str:
     """Remove age/age-look phrases so one source age can replace them."""
-    cleaned = text or ""
-    for pattern in _AGE_PHRASE_PATTERNS:
+    cleaned = strip_age_expressions(text)
+    for pattern in _AGE_LOOK_PATTERNS:
         cleaned = pattern.sub("", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
-    cleaned = re.sub(r"\s+([,;])", r"\1", cleaned)
-    cleaned = re.sub(r"\s*,\s*(?=,|$)", "", cleaned)
-    return cleaned.strip(" ,;")
+    cleaned = re.sub(r"\s+([,;，；])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*[,，]\s*(?=[,，]|$)", "", cleaned)
+    return cleaned.strip(" ,;，；")
 
 
 def apply_stated_age_to_face_lock(face_lock: str, age: int) -> str:

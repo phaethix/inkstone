@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Missing tool calls pause instead of aborting the checkpoint.** An empty
+  `tool_calls` list is now inspected: exactly one complete call to a known
+  production tool (XML function block or JSON call object) is accepted, while a
+  nameless parameter fragment or prose is not guessed. The director retries the
+  decision once inside the chat budget, then pauses with
+  `stop_reason: tool_call_missing`; a plain rerun continues without `--fresh`.
+  `function=name` is accepted only when the remainder is a known tool.
+- **Appearance follows the person, stage and timeline.** Per-stage face/hair/
+  outfit data is used when the source provides it; a child/teen stage no longer
+  receives a later-life face, a past/flashback identity drops present-frame age
+  wording (`early 41s`, `in his early forties`, `about 41 years old`) without
+  losing a genuine younger look, and a missing hair lock is left unstated rather
+  than filled with an invented silver-temple default. Placeholder stage values
+  such as `N/A` are ignored, and a child cue changes only the person it refers
+  to, not another adult who shares a gender.
+- **Review judges the panel's own time and each person's stage.** The review
+  prompt and structured checks are general: no built-in 41, silver temples,
+  mother/doorway figure, or dead son. A present-age check does not run on a
+  past/flashback panel or a child/teen stage, and a child does not pass because
+  a later-life face is visible.
+- **Captions do not stop at a comma before the source clause ends.** A caption
+  ending at a comma is extended to the rest of its source sentence, still as a
+  contiguous source span with no invented words.
+- **Panel prompts carry the bible's own era wardrobe ban.** An
+  `era_forbidden_wardrobe` list from the current book is read from the
+  checkpoint and included in the panel prompt; clothing the panel's own action
+  states may stay, and no fixed sneaker/modern-wardrobe list is substituted.
 - **Generated images prefer inline bytes.** The Agnes/OpenAI-compatible image
   providers request `response_format: b64_json` and use `b64_json` whenever the
   response includes it, even when a URL is also present. The URL downloader is

@@ -48,6 +48,7 @@ from core.agent.toolset import (
 from core.agent.trace import append_answer, append_stop, append_turn, summarize
 from core.api.chat_provider import (
     ToolArgumentsError,
+    ToolCallMissing,
     ToolNameUnavailable,
     supports_tool_selection,
 )
@@ -55,6 +56,10 @@ from core.comic.runs import append_run
 from core.comic.segmentation import source_units
 
 Observer = Callable[[str, str], None]
+
+# One retry after an unusable reply: enough for a provider that emitted prose
+# or an incomplete fragment, without hiding a model that cannot call a tool.
+_TOOL_CALL_ATTEMPTS = 2
 
 
 def fresh_state(
@@ -154,9 +159,21 @@ async def run_comic_agent(
             break
         started = time.monotonic()
         try:
-            turn = await _decide(counted, state)
+            turn = await _decide_with_recovery(counted, state)
         except ChatBudgetExceeded as exc:
             _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
+            break
+        except ToolCallMissing as exc:
+            # Not a successful finish and not a poisoned checkpoint: pause so
+            # a plain rerun (without --fresh) can ask the director again.
+            _finish_stop(
+                state,
+                StopDecision(
+                    "tool_call_missing",
+                    f"director reply had no usable tool call: {exc}",
+                ),
+                state_path,
+            )
             break
         except Exception as exc:  # noqa: BLE001 — surface provider failures on the state
             if _is_rate_limit_error(exc):
@@ -293,6 +310,21 @@ def _director_messages(state: AgentState, tool_contract: str) -> list[dict]:
         },
         {"role": "user", "content": state.prompt_view()},
     ]
+
+
+async def _decide_with_recovery(chat, state: AgentState) -> ToolTurn:
+    """Retry a missing/fragmentary tool call within the existing chat budget."""
+    last: ToolCallMissing | None = None
+    for attempt in range(_TOOL_CALL_ATTEMPTS):
+        try:
+            return await _decide(chat, state)
+        except ToolCallMissing as exc:
+            last = exc
+            state.observations.append(f"tool_call_missing: {str(exc)[:400]}")
+            if attempt + 1 < _TOOL_CALL_ATTEMPTS:
+                continue
+    assert last is not None
+    raise last
 
 
 async def _decide(chat, state: AgentState) -> ToolTurn:

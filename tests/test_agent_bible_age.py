@@ -364,7 +364,7 @@ def test_a_present_prompt_drops_a_mid_to_late_range_and_youthful_hair() -> None:
     assert "playful youth" not in lowered
 
 
-def test_present_face_drops_style_boyish_and_shiny_hair_and_restores_silver_temples() -> None:
+def test_present_face_drops_style_and_youth_words_without_inventing_hair() -> None:
     state = AgentState(
         out_dir="/tmp/x",
         source_text="今天是他生日。四十一岁了。",
@@ -414,9 +414,12 @@ def test_present_face_drops_style_boyish_and_shiny_hair_and_restores_silver_temp
     )
 
     assert "about 41 years old" in present
-    assert "dark hair with first silver strands at temples" in present
-    for word in ("playful boyish charm", "boyish", "shiny hair", "cinematic panel composition"):
+    for word in ("playful boyish charm", "boyish", "cinematic panel composition"):
         assert word not in present.lower()
+    # A missing hair lock is left unstated; it is not replaced with an invented
+    # silver-temple or grey-hair default.
+    assert "silver" not in present.lower()
+    assert "grey hair" not in present.lower()
     assert "dark hair with first silver strands" not in flashback
     assert "about 41" not in flashback
 
@@ -450,7 +453,7 @@ def test_the_son_is_male_and_the_mother_is_female() -> None:
     assert infer_narrative_function(name="陌生女人的母亲", role="mother") == "parent"
 
 
-def test_present_hair_is_silver_not_youthful_chinese_hair() -> None:
+def test_present_hair_is_not_replaced_with_an_invented_silver_default() -> None:
     state = AgentState(
         out_dir="/tmp/x",
         source_text="今天是他生日。四十一岁了。",
@@ -480,9 +483,11 @@ def test_present_hair_is_silver_not_youthful_chinese_hair() -> None:
         ),
     )
 
+    # The source's hair is not inventing a later-life silver look, and the
+    # age-look word is removed without replacing the whole lock.
+    assert "silver" not in prompt.lower()
+    assert "dark hair with first silver strands at temples" not in prompt
     assert "光泽年轻的头发" not in prompt
-    assert "glossy hair" not in prompt.lower()
-    assert "dark hair with first silver strands at temples" in prompt
     assert "about 41" in prompt
 
 

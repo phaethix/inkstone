@@ -36,6 +36,7 @@ from core.agent.toolset import (
 from core.agent.trace import append_handoff, append_worker_turn
 from core.api.chat_provider import (
     ToolArgumentsError,
+    ToolCallMissing,
     ToolNameUnavailable,
     supports_tool_selection,
 )
@@ -106,6 +107,23 @@ def _decision_messages(
         {"role": "system", "content": prompt},
         {"role": "user", "content": f"Complete the delegated {spec.name} task."},
     ]
+
+
+async def _worker_decide_with_recovery(
+    chat, state: AgentState, spec, task: str, remaining: int
+) -> ToolTurn:
+    """Retry a missing/fragmentary worker call within the shared chat budget."""
+    last: ToolCallMissing | None = None
+    for attempt in range(2):
+        try:
+            return await _worker_decide(chat, state, spec, task, remaining)
+        except ToolCallMissing as exc:
+            last = exc
+            state.observations.append(f"{spec.name}/tool_call_missing: {str(exc)[:400]}")
+            if attempt == 0:
+                continue
+    assert last is not None
+    raise last
 
 
 async def _worker_decide(chat, state: AgentState, spec, task: str, remaining: int) -> ToolTurn:
@@ -279,12 +297,18 @@ async def run_worker(
         remaining = max(1, state.max_worker_turns - worker_turn + 1)
         started = time.monotonic()
         try:
-            turn = await _worker_decide(chat, state, spec, task, remaining)
+            turn = await _worker_decide_with_recovery(chat, state, spec, task, remaining)
         except ChatBudgetExceeded as exc:
             stop = StopDecision("chat_budget", str(exc))
             handoff.status = "stopped"
             handoff.reason = str(exc)
             handoff.stop_reason = "chat_budget"
+            break
+        except ToolCallMissing as exc:
+            stop = StopDecision("tool_call_missing", str(exc))
+            handoff.status = "stopped"
+            handoff.reason = str(exc)
+            handoff.stop_reason = "tool_call_missing"
             break
         except Exception as exc:  # noqa: BLE001 — a worker failure is an observation
             handoff.status = "error"

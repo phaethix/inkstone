@@ -112,7 +112,7 @@ def test_an_adult_writer_drawn_as_a_boy_is_redrawn(tmp_path):
 
     assert art.consistent is False
     assert art.redraw_requested is True
-    assert any("boy" in issue for issue in art.issues)
+    assert any("child/teen stage" in issue for issue in art.issues)
 
 
 def test_a_wrong_stage_flag_forces_a_redraw(tmp_path):
@@ -213,7 +213,7 @@ def test_a_named_character_reported_missing_forces_a_redraw(tmp_path):
     assert any("missing or replaced" in issue for issue in art.issues)
 
 
-def test_a_mother_drawn_as_a_young_girl_forces_a_redraw(tmp_path):
+def test_an_adult_staged_as_a_child_forces_a_redraw_from_a_note(tmp_path):
     state = _state(
         tmp_path,
         "The mother stands in the doorway beside the bed.",
@@ -232,7 +232,7 @@ def test_a_mother_drawn_as_a_young_girl_forces_a_redraw(tmp_path):
 
     assert art.consistent is False
     assert art.redraw_requested is True
-    assert any("mother is drawn as a young girl" in issue for issue in art.issues)
+    assert any("child/teen stage" in issue for issue in art.issues)
 
 
 def test_negated_extra_and_missing_notes_do_not_force_a_redraw(tmp_path):

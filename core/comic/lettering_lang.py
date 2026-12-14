@@ -116,7 +116,7 @@ def normalize_lettering_to_source(
     for variant in variants:
         if _is_source_span(variant, source):
             if kind == "caption":
-                variant = _complete_caption_start(variant, source)
+                variant = _complete_caption_span(variant, source)
             return variant
     # Recover a source sentence when the paraphrase's opening, or a long
     # shared phrase, uniquely identifies it; otherwise drop the invented
@@ -128,7 +128,7 @@ def normalize_lettering_to_source(
     if source.count(prefix) == 1:
         recovered = _source_sentence(source, source.find(prefix))
         if recovered:
-            return _complete_caption_start(recovered, source) if kind == "caption" else recovered
+            return _complete_caption_span(recovered, source) if kind == "caption" else recovered
     caption = _compact_lettering(cleaned.rstrip(_TRAILING_STOPS))
     minimum = max(6, len(caption) // 3)
     for size in range(len(caption), minimum - 1, -1):
@@ -138,10 +138,14 @@ def normalize_lettering_to_source(
                 continue
             recovered = _source_sentence(source, source.find(phrase))
             if recovered:
-                return (
-                    _complete_caption_start(recovered, source) if kind == "caption" else recovered
-                )
+                return _complete_caption_span(recovered, source) if kind == "caption" else recovered
     return None
+
+
+def _complete_caption_span(text: str, source: str) -> str:
+    """Expand both ends of a caption that stops inside a source clause."""
+    text = _complete_caption_start(text, source)
+    return _complete_caption_end(text, source)
 
 
 def _complete_caption_start(text: str, source: str) -> str:
@@ -156,6 +160,28 @@ def _complete_caption_start(text: str, source: str) -> str:
         start -= 1
     candidate = source[start : index + len(text)].strip()
     return candidate if _is_source_span(candidate, source) else text
+
+
+def _complete_caption_end(text: str, source: str) -> str:
+    """Extend a caption that ends at a comma into the rest of its sentence.
+
+    A caption is not a complete clause when the source sentence continues
+    after a comma. The extension is still a contiguous source span and does
+    not invent words; if the source has no sentence stop, the span runs to the
+    end of the source.
+    """
+    if not text or text[-1] not in "，,、;；":
+        return text
+    index = source.find(text)
+    if index < 0:
+        return text
+    end = index + len(text)
+    while end < len(source) and source[end] not in "。！？!?\n":
+        end += 1
+    if end < len(source) and source[end] in "。！？!?":
+        end += 1
+    candidate = source[index:end].strip()
+    return candidate if candidate and _is_source_span(candidate, source) else text
 
 
 def _source_sentence(source: str, index: int) -> str | None:

@@ -109,6 +109,10 @@ class BibleCharacter(BaseModel):
     # checkpoints load with an empty map and use outfit_lock/hair_lock.
     stage_outfits: dict[str, str] = Field(default_factory=dict)
     stage_hair: dict[str, str] = Field(default_factory=dict)
+    # Stage-specific face details are optional and only filled when the
+    # reconciled source describes that stage; the shared face_lock remains the
+    # single default for a person whose stages reuse one face.
+    stage_faces: dict[str, str] = Field(default_factory=dict)
     role: str = ""
     gender: str = "unknown"
     narrative_function: str = ""
@@ -318,6 +322,9 @@ class AgentState(BaseModel):
     # Production state.
     style_guide: str = ""
     era: str = ""
+    # Wardrobe the reconciled bible forbids for this book's era. Empty means
+    # the source/bible did not state a list; never substitute a fixed one.
+    era_forbidden_wardrobe: list[str] = Field(default_factory=list)
     chapters: list[ChapterRef] = Field(default_factory=list)
     characters: list[CharacterAsset] = Field(default_factory=list)
     settings: list[Setting] = Field(default_factory=list)
@@ -575,6 +582,8 @@ class AgentState(BaseModel):
             ],
             "settings": [setting.name for setting in self.settings],
             "style_guide": self.style_guide,
+            "era": self.era,
+            "era_forbidden_wardrobe": list(self.era_forbidden_wardrobe or []),
             "scene_knowledge": [
                 {
                     "doc_id": ref.doc_id,
