@@ -17,6 +17,11 @@ _AGE = (
     r"\b(?:is|was|turns|turned|at age)\s+\d{1,3}\b(?=\s*[,.;:!?)]|$)|"
     r"(?:\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁"
 )
+_AGE_LABEL = re.compile(
+    r"(?i)\b(?:about\s+)?\d{1,3}[-\s]?(?:year|yr)s?[-\s]?old\b"
+    r"|\b\d{1,3}\s*(?:y/o|yo)\b"
+    r"|\d{1,3}\s*岁|[一二三四五六七八九十]{1,3}\s*岁"
+)
 _CUE = re.compile(rf"(?P<age>{_AGE})(?:\s*的?\s*(?P<who>{_NOUN}))?|{_NOUN}", re.I)
 _FEMALE = re.compile(r"girl|daughter|woman|mother|女|母", re.I)
 _MALE = re.compile(r"boy|son|man|father|男|少年|儿子|父", re.I)
@@ -59,6 +64,18 @@ def young_role(text: str) -> str:
         return ""
     token = match[0].lower().lstrip("小")
     return _ROLES.get(token, token)
+
+
+def visual_name(name: str) -> str:
+    """A stable display label without a scene-specific age written into it.
+
+    Source-unnamed people are often labelled by an age in the first scene
+    ("13-year-old girl"). That label must not keep describing them as 13 in a
+    later panel. The explicit stage/timeline fields carry the current age.
+    """
+    cleaned = _AGE_LABEL.sub(" ", name or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_·,，。;；")
+    return cleaned or (name or "").strip()
 
 
 def mentions(text: str, name: str) -> bool:

@@ -34,6 +34,31 @@ _STRIP = re.compile(r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（
 # they are the only difference. ``老福贵`` still contains ``福贵`` and stays a
 # candidate; this only removes the prefix before comparison.
 _HONORIFIC = re.compile(r"^(老|小|阿|大|二|三|四|五|六|七|八|九|十)")
+_PRONOUN_NAMES = {
+    "我",
+    "你",
+    "他",
+    "她",
+    "它",
+    "我们",
+    "你们",
+    "他们",
+    "她们",
+    "它们",
+    "咱们",
+    "i",
+    "me",
+    "you",
+    "he",
+    "him",
+    "she",
+    "her",
+    "it",
+    "we",
+    "us",
+    "they",
+    "them",
+}
 
 
 def normalize_name(name: str) -> str:
@@ -43,6 +68,11 @@ def normalize_name(name: str) -> str:
 
 def _comparable(name: str) -> str:
     return _HONORIFIC.sub("", normalize_name(name))
+
+
+def is_pronoun_alias(name: str) -> bool:
+    """A pronoun identifies whoever the current clause points at, not a person."""
+    return normalize_name(name) in _PRONOUN_NAMES
 
 
 def find_alias_candidates(names: list[str]) -> list[AliasCandidate]:
@@ -58,6 +88,8 @@ def find_alias_candidates(names: list[str]) -> list[AliasCandidate]:
     seen: set[tuple[str, str]] = set()
     for index, left in enumerate(cleaned):
         for right in cleaned[index + 1 :]:
+            if is_pronoun_alias(left) or is_pronoun_alias(right):
+                continue
             key = tuple(sorted((normalize_name(left), normalize_name(right))))
             if not all(key) or key in seen:
                 continue

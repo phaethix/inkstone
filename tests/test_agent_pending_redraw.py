@@ -99,6 +99,22 @@ def test_lettering_export_and_finish_wait_for_a_pending_redraw(tmp_path):
     assert finish.startswith("cannot finish:")
 
 
+def test_a_redrawn_panel_must_be_reviewed_before_the_next_image_or_export(tmp_path):
+    state = _state(tmp_path, redraws=1)
+    state.panels[0].consistent = None
+    state.panels[0].redraw_requested = False
+    state.pages.pages[0].panels.append(PagePanelSpec(panel_id="p2", action="other"))
+    state.export_path = str(tmp_path / "comic.pdf")
+
+    draw = asyncio.run(_render(state, FakeImage(), "p2", "", redraw=False))
+    letter = _letter_pages(state)
+    export = _export(state, Decision(action="export"))
+
+    assert "review p1 after its redraw" in draw
+    assert letter.startswith("cannot letter:")
+    assert export.startswith("export refused:")
+
+
 def test_finish_allows_a_pending_redraw_only_when_images_are_exhausted(tmp_path):
     state = _state(tmp_path, image_calls=8)
     state.export_path = str(tmp_path / "comic.pdf")

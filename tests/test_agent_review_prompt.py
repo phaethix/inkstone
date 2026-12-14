@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from core.agent.state import AgentState, BibleCharacter, PanelArt
-from core.agent.tools import _render, _review_image
+from core.agent.tools import _render, _review, _review_image
 from core.api import ChatProvider, ImageOutput
 from core.schemas import CharacterAsset, ComicPagePlan, ComicPagePlanSet
 
@@ -302,6 +302,82 @@ def test_a_real_defect_keeps_the_redraw_alive_next_to_a_hair_complaint(tmp_path)
     assert art.consistent is False
     assert art.redraw_requested is True
     assert any("missing" in issue for issue in art.issues)
+
+
+def test_a_failed_review_is_not_a_reviewed_verdict(tmp_path):
+    class FailingReviewChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            raise RuntimeError("review endpoint returned no usable verdict")
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    message = asyncio.run(_review(state, FailingReviewChat(), "p1"))
+
+    assert art.consistent is None
+    assert art.redraw_requested is False
+    assert art.review_failed is True
+    assert state.reviewed_panel_ids() == []
+    assert "review failed" in message
+
+
+def test_the_review_inventory_is_stored_with_the_panel(tmp_path):
+    class InventoryChat(ChatProvider):
+        async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+            return {
+                "consistent": True,
+                "redraw": False,
+                "issues": [],
+                "note": "the named adult waits at the desk",
+                "visible_people": [
+                    {
+                        "name": "R",
+                        "apparent_stage": "adult",
+                        "apparent_age": "late thirties",
+                        "action": "sitting at the desk",
+                    }
+                ],
+                "visible_action": "sitting at the desk",
+                "action_consistent": True,
+            }
+
+    state = _state(tmp_path, "p1")
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+
+    asyncio.run(_review(state, InventoryChat(), "p1"))
+
+    assert art.review_visible_people == [
+        {
+            "name": "R",
+            "apparent_stage": "adult",
+            "apparent_age": "late thirties",
+            "action": "sitting at the desk",
+        }
+    ]
+    assert art.review_visible_action == "sitting at the desk"
+    assert art.review_checks["action_consistent"] is True
+
+
+def test_the_review_action_resolves_a_style_prohibition_before_looking(tmp_path):
+    state = _state(tmp_path, "p1")
+    state.style_guide = "manhua ink; no smoking depiction"
+    state.pages.pages[0].panels[
+        0
+    ].action = "R sits at the desk, a thin cigarette smoke rising, holding a letter."
+    art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
+    Path(art.path).write_bytes(_png_bytes())
+    state.panels = [art]
+    chat = ReviewChat()
+
+    asyncio.run(_review_image(chat, state, art))
+
+    user = re.sub(r"\s+", " ", chat.messages[1]["content"][0]["text"]).lower()
+    assert "cigarette" not in user
+    assert "holding a letter" in user
 
 
 def test_redraw_refuses_while_other_drawn_panels_are_unreviewed(tmp_path):

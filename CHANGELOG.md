@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Panel identity follows the panel, not a stale label.** A nearby first-person
+  age in the source beat sets that panel's stage, a display label strips an age
+  baked into a character's name, and a redraw note cannot re-inject an age or
+  stage from another scene. Source-quote time still vetoes a Visual Bible lock,
+  but a missing quote no longer discards the whole appearance; valid stage/time
+  locks are used as the fallback. Pronoun aliases such as "他"/"她" are no
+  longer merged into one person.
+- **Review evidence is reviewable and partial shots are not over-constrained.**
+  The reviewer's visible-people inventory and structured checks are stored on
+  the panel; a failed review stays unreviewed instead of becoming a verdict, and
+  a body-only shot can confirm identity without claiming an unseeable age. A
+  style prohibition removes its contradictory action clause before drawing and
+  review. Structure evidence now fails on rejected, redrawn-unreviewed or
+  review-failed panels, and a redrawn panel must be reviewed before another
+  image or export.
 - **Missing tool calls pause instead of aborting the checkpoint.** An empty
   `tool_calls` list is now inspected: exactly one complete call to a known
   production tool (XML function block or JSON call object) is accepted, while a

@@ -854,6 +854,9 @@ class PanelPerson(BaseModel):
     timeline: Literal["present", "past", "liminal"]
     stage: Literal["child", "teen", "adult", "elder", ""] = ""
     age: int | None = None
+    # Display label for this panel. It strips an age baked into a character's
+    # source label; the stage/age fields above are the current truth.
+    label: str = ""
     identity: str = ""
     gender: str = "unknown"
     face: str = ""

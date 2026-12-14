@@ -93,6 +93,13 @@ class PanelArt(BaseModel):
     redraws: int = 0
     issues: list[str] = Field(default_factory=list)
     review_note: str = ""
+    # The reviewer's own inventory, not just its verdict.  Keeping this beside
+    # the panel makes a kept image inspectable: who was visible, at what stage,
+    # and which structured checks the reviewer actually asserted.
+    review_visible_people: list[dict] = Field(default_factory=list)
+    review_visible_action: str = ""
+    review_checks: dict[str, bool | None] = Field(default_factory=dict)
+    review_failed: bool = False
 
 
 class BibleCharacter(BaseModel):

@@ -16,8 +16,10 @@ import pytest
 from PIL import Image
 
 from core.agent.loop import fresh_state, run_comic_agent
-from core.agent.state import AgentState
+from core.agent.state import AgentState, PanelArt
+from core.agent.tools import _check_structure
 from core.api import ChatProvider, ImageOutput, ToolCall
+from core.schemas import ComicPagePlan, ComicPagePlanSet
 
 SOURCE = "第一章\n祥子望着骆驼。\n骆驼祥子笑了。"
 
@@ -334,6 +336,39 @@ def test_operator_stop_file_stops_without_a_model_call(tmp_path):
     assert result.status == "paused"
     assert result.stop_reason == "operator_stop"
     assert result.chat_calls == 0
+
+
+def test_structure_is_not_ok_when_a_drawn_panel_was_rejected(tmp_path):
+    state = AgentState(out_dir=str(tmp_path), source_text="A letter arrives.")
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[{"panel_id": "p1", "action": "a letter arrives"}],
+            )
+        ],
+    )
+    art = tmp_path / "p1.png"
+    Image.new("RGB", (20, 30), (20, 20, 20)).save(art)
+    state.panels = [
+        PanelArt(
+            panel_id="p1",
+            page_id="page",
+            path=str(art),
+            consistent=False,
+            redraw_requested=True,
+        )
+    ]
+
+    message = _check_structure(state)
+
+    assert state.structure is not None and state.structure.ok is False
+    assert "not ok" in message
+    assert any(
+        check.name == "panels_consistent" and check.status == "fail"
+        for check in state.structure.checks
+    )
 
 
 def test_ask_user_answer_resumes_and_is_traced(tmp_path):

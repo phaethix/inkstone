@@ -138,3 +138,49 @@ def scene_look(
             ranked[field] = priority
             setattr(look, field, detail.strip())
     return look
+
+
+def local_scene_look(
+    source: str,
+    spec: PagePanelSpec,
+    stage: str,
+    evidence: dict[str, dict[str, str]],
+    locks: dict[str, dict[str, str]],
+) -> SceneLook:
+    """Evidence stated near the panel's beat, even outside that one sentence.
+
+    A panel beat is often only the action sentence ("she waits at the door"),
+    while the character's face, hair or clothing was stated a paragraph earlier
+    in the same continuous scene. A 2,000-character local window is still that
+    scene; an explicit time word in the quote's sentence still vetoes it.
+    """
+    look = SceneLook()
+    beat = (spec.source_beat or "").strip()
+    if not source or not beat:
+        return look
+    position = source.find(beat)
+    if position < 0:
+        return look
+    window = source[max(0, position - 2000) : position + len(beat)]
+    for field, entries in evidence.items():
+        for key, quote in entries.items():
+            if key.split("@")[0] not in {stage, "default"}:
+                continue
+            needle = (quote or "").strip(".。;；,，")
+            if not needle:
+                continue
+            at = window.casefold().find(needle.casefold())
+            if at < 0:
+                continue
+            sentence = ""
+            for match in _SENTENCES.finditer(window):
+                if match.start() <= at <= match.end():
+                    sentence = match.group(0)
+                    break
+            hint = time_hint(sentence)
+            if hint and hint != spec.timeline:
+                continue
+            value = (locks.get(field) or {}).get(key, "")
+            if value:
+                setattr(look, field, value)
+    return look

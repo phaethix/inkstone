@@ -34,6 +34,7 @@ from core.agent.gates import (
     apply_merge,
     bible_row,
     find_alias_candidates,
+    is_pronoun_alias,
     merge_alias_candidates,
     normalize_name,
     prune_blocked_aliases,
@@ -50,7 +51,7 @@ from core.agent.panel_review import (
     prompt_conflicts,
     subject_issues,
 )
-from core.agent.scene_evidence import scene_look, scene_passages, source_beat
+from core.agent.scene_evidence import local_scene_look, scene_look, scene_passages, source_beat
 from core.agent.staging import (
     YOUNG,
     Subject,
@@ -59,6 +60,7 @@ from core.agent.staging import (
     mentions,
     named_ages,
     time_hint,
+    visual_name,
     young_role,
 )
 from core.agent.state import (
@@ -223,6 +225,9 @@ Transcribe every readable string in readable_text. Return [] for decorative
 unreadable marks. Overlay lettering is added later, not part of the art.
 
 The panel's own time and each person's own stage are the authority:
+- A character's name or role label is an identifier, not this panel's age. A
+  name that contains an age or a word such as child/teen does not override the
+  explicit timeline/stage/age fields for this shot.
 - The panel may be present or a past/flashback scene. Judge appearance by that
   time, not by a later frame. A past scene may show a younger person; a present
   scene must not import a remembered younger look.
@@ -399,6 +404,16 @@ def _unresolved_redraws(state: AgentState) -> list[str]:
         art.panel_id
         for art in state.panels
         if art.panel_id in planned and art.path and art.redraw_requested
+    ]
+
+
+def _unreviewed_redraws(state: AgentState) -> list[str]:
+    """Panels whose current bytes came from a redraw and have no verdict yet."""
+    planned = set(state.planned_panel_ids())
+    return [
+        art.panel_id
+        for art in state.panels
+        if art.panel_id in planned and art.path and art.redraws > 0 and art.consistent is None
     ]
 
 
@@ -867,6 +882,139 @@ def _timed_lock(
     return value
 
 
+_SOURCE_SENTENCE = re.compile(r"[^.!?。！？;；\n]+[.!?。！？;；\n]?")
+
+
+def _lock_conflicts_with_source(
+    source: str,
+    values: list[str],
+    timeline: str,
+) -> bool:
+    """True when every source occurrence of a lock belongs to another time.
+
+    A bible key is a claim about a person, not proof that the clothing or
+    hair in the quote belongs to this panel's time.  Keep the lock when the
+    source does not place it at a conflicting time (or says nothing at all),
+    but do not import a lock the source explicitly places in the past into a
+    present display, or vice versa.
+    """
+    if not source or not timeline:
+        return False
+    found_other = False
+    found_current = False
+    for value in values:
+        needle = (value or "").strip(" .。;；,").casefold()
+        if len(needle) < 3:
+            continue
+        for match in _SOURCE_SENTENCE.finditer(source):
+            sentence = match.group(0)
+            if needle not in sentence.casefold():
+                continue
+            hint = time_hint(sentence)
+            if hint and hint != timeline:
+                found_other = True
+            else:
+                found_current = True
+    return found_other and not found_current
+
+
+def _appearance_lock(
+    row: BibleCharacter,
+    field: str,
+    mapping: dict[str, str],
+    fallback: str,
+    person: PanelPerson,
+    *,
+    shared: bool,
+    source: str,
+) -> str:
+    value = _timed_lock(mapping, fallback, person, shared=shared)
+    if not value:
+        return ""
+    quotes = _stage_field_quotes(row, field, person)
+    if _lock_conflicts_with_source(source, [value, *quotes], person.timeline):
+        return ""
+    return value
+
+
+def _stage_field_quotes(row: BibleCharacter, field: str, person: PanelPerson) -> list[str]:
+    quotes = []
+    for key, quote in (row.stage_evidence.get(field) or {}).items():
+        base, separator, timeline = key.partition("@")
+        if base not in {person.stage, "default"}:
+            continue
+        if separator and timeline != person.timeline:
+            continue
+        if quote.strip():
+            quotes.append(quote)
+    return quotes
+
+
+_SOURCE_AGE = re.compile(
+    r"(?i)\b(?:about\s+)?\d{1,3}[-\s]?(?:year|yr)s?[-\s]?old\b"
+    r"|\d{1,3}\s*岁|[一二三四五六七八九十]{1,3}\s*岁"
+)
+
+
+def _source_young_stage(
+    state: AgentState,
+    spec: PagePanelSpec,
+    subjects: dict[str, Subject],
+    stages: dict[str, tuple[str | None, int | None]],
+) -> tuple[str, str, int] | None:
+    """A nearby first-person age can override a stale age label.
+
+    Unnamed narrators are often first introduced as "9-year-old ..." and then
+    appear years later. The panel's source beat and its preceding context are
+    the authority for that panel's age. This only acts when exactly one young
+    subject is in the panel, so an unrelated age statement cannot be assigned
+    to a different child.
+    """
+    beat = (spec.source_beat or "").strip()
+    source = state.read_text() or state.source_text
+    if not beat or not source:
+        return None
+    position = source.find(beat)
+    if position < 0:
+        return None
+    young = [
+        name
+        for name in subjects
+        if not subjects[name].explicit
+        and (
+            stages.get(name, ("", None))[0] in YOUNG
+            or bool(subjects[name].stages & YOUNG)
+            or bool(young_role(name))
+            or bool(young_role(subjects[name].role))
+        )
+    ]
+    if len(young) != 1:
+        return None
+    start = max(0, position - 2000)
+    beat_offset = position - start
+    window = source[start : position + len(beat)]
+    candidates: list[tuple[int, int]] = []
+    for match in _SOURCE_AGE.finditer(window):
+        age = _age_from_text(match.group(0))
+        if age is None or _stage_for_age(age) not in YOUNG:
+            continue
+        local = window[max(0, match.start() - 80) : match.end() + 80]
+        if not (
+            re.search(r"(?i)\b(?:i|me|my)\b|我|俺|咱", local)
+            or re.search(
+                r"(?i)\b(?:girl|boy|child|son|daughter|teen(?:ager)?|adolescent)\b"
+                r"|女孩|男孩|孩子|少女|少年|儿童",
+                local,
+            )
+        ):
+            continue
+        candidates.append((abs(match.start() - beat_offset), age))
+    if not candidates:
+        return None
+    age = min(candidates)[1]
+    return young[0], _stage_for_age(age), age
+
+
 def _resolve_person(
     state: AgentState,
     spec: PagePanelSpec,
@@ -876,6 +1024,7 @@ def _resolve_person(
     age: int | None,
     ages: dict[str, int],
     passages: list[tuple[str | None, str, bool]],
+    label: str = "",
 ) -> PanelPerson:
     row = bible_row(state, name)
     card = next((item for item in state.characters if item.name == name), None)
@@ -885,8 +1034,12 @@ def _resolve_person(
             age = stated
             stage = stage if stage == "elder" else _stage_for_age(stated)
     function = _row_function(name, row, card)
+    if function == "child" and stage != "child":
+        function = ""
+    label = label or name
     person = PanelPerson(
-        identity=f"identity: {name} ({subject.gender}, {function or 'extra'})",
+        identity=f"identity: {label} ({subject.gender}, {function or 'extra'})",
+        label=label,
         gender=subject.gender,
         stage=stage or "",
         age=age,
@@ -905,19 +1058,60 @@ def _resolve_person(
         row.stage_evidence,
         {"face": row.stage_faces, "hair": row.stage_hair, "outfit": row.stage_outfits},
     )
+    local = local_scene_look(
+        source,
+        spec,
+        stage,
+        row.stage_evidence,
+        {"face": row.stage_faces, "hair": row.stage_hair, "outfit": row.stage_outfits},
+    )
+    look.face = look.face or local.face
+    look.hair = look.hair or local.hair
+    look.outfit = look.outfit or local.outfit
     if person.age is None and look.age is not None:
         person.age = look.age
         person.stage = stage = stage or _stage_for_age(look.age)
     young = stage in YOUNG
     shared = not young and (not subject.stages or stage in subject.stages)
     face, hair = look.face, look.hair
-    if not face and not row.stage_evidence.get("face"):
-        face = _timed_lock(row.stage_faces, row.face_lock, person, shared=shared)
-    if not hair and not row.stage_evidence.get("hair"):
-        hair = _timed_lock(row.stage_hair, row.hair_lock, person, shared=shared)
+    if not face:
+        face = _appearance_lock(
+            row,
+            "face",
+            row.stage_faces,
+            row.face_lock,
+            person,
+            shared=shared,
+            source=source,
+        )
+    if not hair:
+        hair = _appearance_lock(
+            row,
+            "hair",
+            row.stage_hair,
+            row.hair_lock,
+            person,
+            shared=shared,
+            source=source,
+        )
     outfit = look.outfit
-    if not source:
-        outfit = outfit or _timed_lock(row.stage_outfits, row.outfit_lock, person, shared=shared)
+    outfit_remote_evidence = bool(
+        not local.outfit
+        and any(
+            quote.casefold() in source.casefold()
+            for quote in _stage_field_quotes(row, "outfit", person)
+        )
+    )
+    if not outfit and not outfit_remote_evidence:
+        outfit = _appearance_lock(
+            row,
+            "outfit",
+            row.stage_outfits,
+            row.outfit_lock,
+            person,
+            shared=shared,
+            source=source,
+        )
     face = _strip_style_from_face(face, state.style_guide)
     if young or (person.timeline == "present" and (person.age is not None or source)):
         face, hair = strip_age_phrases(face), strip_age_phrases(hair)
@@ -991,12 +1185,20 @@ def _resolve_cast(
 ) -> dict[str, PanelPerson]:
     """Freeze panel identities; check the owners independently before accepting existing art."""
     if spec.resolved_cast is not None and not verify:
-        return spec.resolved_cast
+        if all(person.label for person in spec.resolved_cast.values()):
+            return spec.resolved_cast
+        # Older checkpoints predate the per-panel display label. Upgrade them
+        # when their names still match this plan; keep a genuinely stale cast
+        # visible until the review verifier corrects it.
+        current_subjects, *_ = _panel_subjects(state, spec)
+        if set(current_subjects) != set(spec.resolved_cast):
+            return spec.resolved_cast
     subjects, depicted, roles, listed, known = _panel_subjects(state, spec)
     if (
         spec.resolved_cast is not None
         and set(subjects) == set(spec.resolved_cast)
         and roles == spec.staged_roles
+        and all(person.label for person in spec.resolved_cast.values())
     ):
         if all(
             (name not in depicted or (person.depicted_role, person.focus) == depicted[name])
@@ -1010,8 +1212,16 @@ def _resolve_cast(
         ):
             return spec.resolved_cast
     stages = bind_stages(_art_only(spec.action), subjects, depicted)
+    source_stage = _source_young_stage(state, spec, subjects, stages)
+    if source_stage is not None:
+        source_name, source_value, source_age = source_stage
+        stages[source_name] = (source_value, source_age)
     passages = scene_passages(state.read_text() or state.source_text, spec, known)
     ages = _named_ages(state) if spec.timeline == "present" else {}
+    labels = {name: visual_name(name) for name in subjects}
+    for name, label in labels.items():
+        if not label or sum(other == label for other in labels.values()) > 1:
+            labels[name] = name
     cast = {}
     for name, subject in subjects.items():
         role, focus = depicted.get(name, ("", ""))
@@ -1019,7 +1229,17 @@ def _resolve_cast(
         if young_role(role) and not subject.explicit and stage not in YOUNG:
             stage = "teen" if role == "teen" or subject.default == "teen" else "child"
             age = None
-        person = _resolve_person(state, spec, name, subject, stage, age, ages, passages)
+        person = _resolve_person(
+            state,
+            spec,
+            name,
+            subject,
+            stage,
+            age,
+            ages,
+            passages,
+            label=labels[name],
+        )
         person.action_only = name not in listed and not focus
         person.depicted_role, person.focus = role, focus
         cast[name] = person
@@ -1108,6 +1328,48 @@ _WEAR_OVERRIDE_RE = re.compile(
     r"\b(?:cardigan|dress|suit|coat|shirt|trousers|gown|robe)\b"
     r"|(?:穿|换|改用)[^，,；;]*(?:开衫|连衣裙|西装|外套|衬衫|长裤|长袍)"
 )
+_REDRAW_STAGE_CLAIM_RE = re.compile(
+    r"(?i)\b\d{1,3}[-\s]?(?:year|yr)s?[-\s]?old\b"
+    r"|\b(?:child|teen(?:ager)?|adolescent|grown[- ]?up|adult|elder(?:ly)?)\b"
+    r"|\d{1,3}\s*岁|[一二三四五六七八九十]{1,3}\s*岁"
+    r"|儿童|孩童|小孩|少女|少年|成年|成人|老人"
+)
+_STYLE_BAN_TOPICS: dict[str, re.Pattern[str]] = {
+    "smoking": re.compile(
+        r"(?i)\bcigarette\b|\bcigar\b|\bpipe\b|\bsmok(?:e|ing)\b|\btobacco\b"
+        r"|雪茄|香烟|吸烟|抽烟"
+    ),
+    "nudity": re.compile(r"(?i)\bnud(?:e|ity)\b|\bnaked\b|裸体|裸"),
+    "sexual content": re.compile(r"(?i)\bsexual\b|\berotic\b|色情|性内容"),
+    "graphic violence": re.compile(r"(?i)\bgore\b|\bgraphic violence\b|\bblood spray\b|血腥|断肢"),
+    "alcohol": re.compile(r"(?i)\balcohol\b|\bwhisk(?:e)?y\b|\bwine\b|\bbeer\b|酒精|威士忌"),
+}
+_STYLE_BAN_SENTENCE = re.compile(r"(?i)\b(?:no|avoid|avoiding|without)\b")
+
+
+def _style_ban_patterns(style: str) -> list[re.Pattern[str]]:
+    """Action terms contradicted by an explicit style prohibition."""
+    patterns: list[re.Pattern[str]] = []
+    for sentence in re.split(r"[.;\n]", style or ""):
+        if not _STYLE_BAN_SENTENCE.search(sentence):
+            continue
+        for topic, pattern in _STYLE_BAN_TOPICS.items():
+            if re.search(rf"(?i)\b{re.escape(topic)}\b", sentence):
+                patterns.append(pattern)
+    return patterns
+
+
+def _without_style_bans(text: str, style: str) -> str:
+    patterns = _style_ban_patterns(style)
+    if not patterns or not text:
+        return text
+    clauses = [
+        clause.strip(" ,;，；")
+        for clause in re.split(r"[,;，；]|\s+and\s+", text)
+        if clause.strip(" ,;，；")
+    ]
+    kept = [clause for clause in clauses if not any(p.search(clause) for p in patterns)]
+    return ", ".join(kept)
 
 
 def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> str:
@@ -1136,6 +1398,10 @@ def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> st
             if any(mentions(clause, name) for name in spec.characters if name not in cast):
                 continue
         if re.search(r"(?i)\b(?:identity|stage|timeline|face|hair|outfit)\s*:", clause):
+            continue
+        # The resolved age/stage for this panel is the authority. A redraw
+        # note carrying an age label from another scene must not re-inject it.
+        if _REDRAW_STAGE_CLAIM_RE.search(clause):
             continue
         terms = _scene_place_terms(clause)
         if terms and (terms & card_terms) and not (terms & panel_terms):
@@ -1452,8 +1718,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if era_line:
         parts.append(era_line)
     cast = _resolve_cast(state, spec)
-    names = [name for name, person in cast.items() if not person.action_only]
-    extra_names = [name for name, person in cast.items() if person.action_only]
+    names = [person.label or name for name, person in cast.items() if not person.action_only]
+    extra_names = [person.label or name for name, person in cast.items() if person.action_only]
     extra_tokens = spec.staged_roles
     for person in cast.values():
         parts.append(f"{person.identity}; {_appearance(person)}")
@@ -1469,14 +1735,17 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(f"the only people in the image are: {', '.join(names)}")
     else:
         parts.append("no people in the image; scenery only")
-    setting = _art_only(spec.setting_ref)
+    setting = _without_style_bans(_art_only(spec.setting_ref), state.style_guide)
     if setting:
         parts.append(setting)
-    action = _art_only(_scene_action(spec))
+    action = _without_style_bans(_art_only(_scene_action(spec)), state.style_guide)
     if action:
         action = _SPLIT_ACTION_RE.sub("single scene", action)
     action = _strip_youth_words(action, cast)
-    clean_note = _filter_redraw_note(state, spec, _art_only(note))
+    clean_note = _without_style_bans(
+        _filter_redraw_note(state, spec, _art_only(note)),
+        state.style_guide,
+    )
     writing = _depicts_writing(spec)
     cjk_writing = writing and _cjk_source(state)
     if cjk_writing:
@@ -1568,6 +1837,8 @@ def _enforce_locked_verdicts(
         for alias in row.aliases if row else []:
             aliases[alias.casefold()] = name
         aliases[name.casefold()] = name
+        label = cast[name].label or name
+        aliases[label.casefold()] = name
     missing = []
     if spec:
         observations = "; ".join(
@@ -1786,15 +2057,22 @@ async def _review_image(
     spec = found[1] if found else None
     action = spec.action if spec is not None else ""
     setting = spec.setting_ref if spec is not None else ""
+    action = _without_style_bans(_art_only(action), state.style_guide)
+    setting = _without_style_bans(_art_only(setting), state.style_guide)
+    source_beat = _without_style_bans(
+        spec.source_beat if spec is not None else "",
+        state.style_guide,
+    )
     cast = _resolve_cast(state, spec) if spec else {}
     appearance = (
         "\n".join(
-            f"- {name}: {_appearance(person, reviewing=True)}" for name, person in cast.items()
+            f"- {person.label or name}: {_appearance(person, reviewing=True)}"
+            for name, person in cast.items()
         )
         or "- (no named character in the panel spec)"
     )
     script = source_lettering_script(state.read_text() or state.source_text)
-    characters_line = ", ".join(cast) or "(none)"
+    characters_line = ", ".join(person.label or name for name, person in cast.items()) or "(none)"
     if spec and spec.staged_roles:
         characters_line += "; the action also stages: " + ", ".join(spec.staged_roles)
     messages = [
@@ -1808,9 +2086,9 @@ async def _review_image(
                         f"Panel: {art.panel_id}\n"
                         f"Timeline: "
                         f"{(spec.timeline or 'present') if spec is not None else 'present'}\n"
-                        f"Action: {_art_only(action) or '(none)'}\n"
-                        f"Source beat: {spec.source_beat if spec else ''}\n"
-                        f"Setting: {_art_only(setting) or '(none)'}\n"
+                        f"Action: {action or '(none)'}\n"
+                        f"Source beat: {source_beat}\n"
+                        f"Setting: {setting or '(none)'}\n"
                         f"Characters: {characters_line}\n"
                         f"Source script: {script}\n"
                         f"Stated appearance:\n{appearance}\n"
@@ -1876,6 +2154,10 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
     art.redraw_requested = False
     art.issues = []
     art.review_note = ""
+    art.review_visible_people = []
+    art.review_visible_action = ""
+    art.review_checks = {}
+    art.review_failed = False
     # A new draw invalidates any letters composed for that page.
     state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
     detail = f"drew {spec.panel_id} ({state.remaining_images()} image calls left)"
@@ -2196,8 +2478,16 @@ async def _build_bible(state: AgentState, chat) -> str:
     except Exception as exc:  # noqa: BLE001 — the director must see a failed stage
         return f"bible stage failed: {type(exc).__name__}: {exc}"
 
+    # A pronoun points at whoever the current clause is about. Turning "he" or
+    # "她" into a stable alias makes every later mention of that pronoun resolve
+    # to one chosen lead, including clauses about a different person.
+    merges = [
+        merge
+        for merge in recon.merges
+        if not is_pronoun_alias(merge.alias) and not is_pronoun_alias(merge.canonical)
+    ]
     auto_merged: list[str] = []
-    for merge in recon.merges:
+    for merge in merges:
         if merge.confidence != "high":
             continue
         if apply_merge(state, merge.alias, merge.canonical):
@@ -2220,17 +2510,11 @@ async def _build_bible(state: AgentState, chat) -> str:
     _derive_bible_rows(state, source="reconcile")
     _apply_recon_stages(state, recon.canons)
 
-    pending = [
-        f"{merge.alias}/{merge.canonical}" for merge in recon.merges if merge.confidence != "high"
-    ]
+    pending = [f"{merge.alias}/{merge.canonical}" for merge in merges if merge.confidence != "high"]
     if pending:
         state.alias_candidates = merge_alias_candidates(
             state.alias_candidates,
-            [
-                _low_confidence_candidate(merge)
-                for merge in recon.merges
-                if merge.confidence != "high"
-            ],
+            [_low_confidence_candidate(merge) for merge in merges if merge.confidence != "high"],
         )
     prune_blocked_aliases(state)
     refresh_gates(state)
@@ -2323,6 +2607,14 @@ async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw:
     if found is None:
         return f"unknown panel {panel_id}"
     page, spec = found
+    unreviewed_redraws = _unreviewed_redraws(state)
+    if unreviewed_redraws:
+        return (
+            "review "
+            + ", ".join(unreviewed_redraws)
+            + " after its redraw before drawing or redrawing another panel; "
+            "a replacement image needs its own inspection"
+        )
     art = state.panel(panel_id)
     if art is None:
         if redraw:
@@ -2363,8 +2655,16 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
     try:
         review = await _review_image(chat, state, art)
     except Exception as exc:  # noqa: BLE001 — a failed look must not kill the run
-        art.consistent = False
+        # A failed inspection is not evidence that the picture was rejected.
+        # Keeping the panel unreviewed lets the director retry the look and
+        # keeps the review-coverage gate honest.
+        art.consistent = None
         art.redraw_requested = False
+        art.issues = []
+        art.review_visible_people = []
+        art.review_visible_action = ""
+        art.review_checks = {}
+        art.review_failed = True
         art.review_note = f"review failed: {type(exc).__name__}"
         return art.review_note
     found = _find_spec(state, art.panel_id)
@@ -2382,6 +2682,22 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
     art.redraw_requested = review.redraw
     art.issues = list(review.issues)
     art.review_note = review.note
+    art.review_visible_people = [person.model_dump() for person in review.visible_people]
+    art.review_visible_action = review.visible_action
+    art.review_failed = False
+    art.review_checks = {
+        name: getattr(review, name)
+        for name in (
+            "gender_consistent",
+            "age_consistent",
+            "stage_consistent",
+            "appearance_consistent",
+            "missing_named",
+            "extra_person",
+            "latin_handwriting",
+            "action_consistent",
+        )
+    }
     refresh_gates(state)
     flag = "redraw" if review.redraw else "keep"
     issues = "; ".join(review.issues)
@@ -2507,6 +2823,13 @@ def _letter_pages(state: AgentState) -> str:
             + " still marked for redraw; "
             + _redraw_hint(state, pending_redraw)
         )
+    unreviewed_redraw = _unreviewed_redraws(state)
+    if unreviewed_redraw:
+        return (
+            "cannot letter: "
+            + ", ".join(unreviewed_redraw)
+            + " was redrawn but has no review verdict yet"
+        )
     source = state.read_text() or state.source_text
     if not source.strip():
         return "read a chapter before lettering"
@@ -2620,6 +2943,40 @@ def _check_structure(state: AgentState) -> str:
             f"{reviewed}/{rendered} drawn panel(s) reviewed",
         )
     )
+    drawn_arts = [art for art in state.panels if art.path]
+    rejected = [
+        art.panel_id for art in drawn_arts if art.consistent is False or art.redraw_requested
+    ]
+    unreviewed = [art.panel_id for art in drawn_arts if art.consistent is None]
+    redrawn_unreviewed = _unreviewed_redraws(state)
+    failed_reviews = [art.panel_id for art in drawn_arts if art.review_failed]
+    if not drawn_arts:
+        checks.append(_check("panels_consistent", "absent", "no drawn panel"))
+    elif rejected or redrawn_unreviewed or failed_reviews:
+        checks.append(
+            _check(
+                "panels_consistent",
+                "fail",
+                "drawn panel(s) not accepted: "
+                + ", ".join([*rejected, *redrawn_unreviewed, *failed_reviews]),
+            )
+        )
+    elif unreviewed:
+        checks.append(
+            _check(
+                "panels_consistent",
+                "warn",
+                "no accepted verdict yet: " + ", ".join(unreviewed),
+            )
+        )
+    else:
+        checks.append(
+            _check(
+                "panels_consistent",
+                "pass",
+                f"{len(drawn_arts)}/{len(drawn_arts)} drawn panel(s) accepted",
+            )
+        )
     boxes = sum(entry.boxes for entry in state.lettering)
     valid = sum(entry.valid_spans for entry in state.lettering)
     if not state.lettering:
@@ -2908,6 +3265,13 @@ def _export(state: AgentState, decision: Decision) -> str:
             + " still marked for redraw; "
             + _redraw_hint(state, pending_redraw)
         )
+    unreviewed_redraw = _unreviewed_redraws(state)
+    if unreviewed_redraw:
+        return (
+            "export refused: "
+            + ", ".join(unreviewed_redraw)
+            + " was redrawn but has no review verdict yet"
+        )
     reason = refresh_gates(state)
     if reason:
         try:
@@ -2997,6 +3361,13 @@ def _finish(state: AgentState, decision: Decision) -> str:
             + ", ".join(pending_redraw)
             + " still marked for redraw; "
             + _redraw_hint(state, pending_redraw)
+        )
+    unreviewed_redraw = _unreviewed_redraws(state)
+    if unreviewed_redraw:
+        return (
+            "cannot finish: "
+            + ", ".join(unreviewed_redraw)
+            + " was redrawn but has no review verdict yet"
         )
     if _plan_has_lettering_text(state) and not _all_pages_lettered(state):
         return "cannot finish: planned panels have lettering; run letter_pages and export again"

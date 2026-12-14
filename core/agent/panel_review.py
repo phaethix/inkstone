@@ -6,7 +6,7 @@ import re
 
 from pydantic import BaseModel
 
-from core.agent.staging import YOUNG, mentions
+from core.agent.staging import BODY, YOUNG, mentions
 from core.comic.visual_bible import _age_from_text, _stage_for_age
 from core.schemas import PanelPerson
 
@@ -116,6 +116,27 @@ _APPARENT_STAGE = re.compile(
     r"|女孩|男孩|孩子|儿童|少女|少年|成年人?|男人|女人|老人"
 )
 _FULL_SHOT = re.compile(r"(?i)\b(?:full[- ](?:length|body)|standing|head to toe)\b|全身|站立")
+_STAGE_VISIBLE = re.compile(
+    r"(?i)\b(?:face|head|eyes?|profile|full[- ](?:length|body)|standing|head to toe)\b"
+    r"|脸|面庞|面孔|头部|眼睛|全身|站立"
+)
+_EXPLICIT_STAGE = re.compile(
+    r"(?i)\b(?:child|teen(?:ager)?|adolescent|adult|elder(?:ly)?)\b"
+    r"|儿童|少女|少年|成年|老人"
+)
+
+
+def _stage_visible(action: str) -> bool:
+    """Whether the planned shot can itself show a person's apparent age."""
+    text = action or ""
+    if _STAGE_VISIBLE.search(text) or _EXPLICIT_STAGE.search(text):
+        return True
+    if _age_from_text(text) is not None:
+        return True
+    # A body-part detail with no face/head and no age/stage cue does not make
+    # an apparent age available. An ordinary full action with no BODY mention
+    # (for example "he looks at the camel") still shows the person.
+    return not bool(BODY.search(text))
 
 
 def _stage_word(text: str) -> str:
@@ -143,6 +164,7 @@ def subject_issues(
     """Require positive identity and stage evidence, independent of the verdict."""
     confirmed = set()
     issues = []
+    stage_visible = _stage_visible(action)
     for visible in people:
         label = visible.name.partition("@")[0].strip().casefold()
         name = aliases.get(label)
@@ -156,6 +178,12 @@ def subject_issues(
             issues.append(
                 f"visible subject {visible.name or 'unknown'} is not in the depicted cast"
             )
+            continue
+        if not stage_visible:
+            # Hands, feet or a cropped torso can establish who is present, but
+            # not an apparent age. The resolved stage is already the authority
+            # for this panel; do not demand visual proof from a body detail.
+            confirmed.add(name)
             continue
         stage = _stage_word(visible.apparent_stage or "")
         if not stage and not _age_range(str(visible.apparent_age)):
@@ -178,6 +206,8 @@ def subject_issues(
             and not _FULL_SHOT.search(action)
         ):
             issues.append("visible framing contradicts the planned body detail")
+        if not stage_visible:
+            continue
         for part in re.split(r"\band\b|和", clause, flags=re.I):
             stage = _stage_word(part)
             if not stage:
@@ -254,8 +284,9 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
         if person.focus and person.stage in YOUNG and _stage_word(prompt) in {"adult", "elder"}:
             issues.append("prompt assigns the depicted body detail to a different stage")
     for name, person in cast.items():
+        label = person.label or name
         blocks = [
-            block for block in identities if re.match(rf"{re.escape(name)}(?=\s|;|$)", block, re.I)
+            block for block in identities if re.match(rf"{re.escape(label)}(?=\s|;|$)", block, re.I)
         ]
         if identities and not blocks:
             issues.append(f"{name}: prompt omits the depicted subject")
@@ -270,6 +301,16 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
                 ]
         for block in blocks:
             block = re.split(r"\.\s+(?:the only people|named cast|no people)", block, maxsplit=1)[0]
+            # The name is an identifier, not a statement about this panel's
+            # age.  A label such as "9-Year-Old Apprentice" can be carried by a
+            # later scene; only the explicit fields below describe this shot.
+            block = re.sub(
+                rf"^\s*{re.escape(label)}\s*(?:\([^)]*\))?\s*;?\s*",
+                "",
+                block,
+                count=1,
+                flags=re.I,
+            )
             timeline = re.search(r"(?i)\btimeline:\s*(past|present|liminal)\b", block)
             if timeline and timeline[1].lower() != person.timeline:
                 issues.append(f"{name}: prompt timeline differs from resolved timeline")

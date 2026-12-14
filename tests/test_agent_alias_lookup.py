@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from core.agent.gates import bible_row, resolve_alias
-from core.agent.state import AgentState, AliasCandidate, BibleCharacter
-from core.agent.tools import _apply_recon_stages, _derive_bible_rows
+import asyncio
+
+from core.agent.gates import bible_row, is_pronoun_alias, resolve_alias
+from core.agent.state import AgentState, AliasCandidate, BibleCharacter, ChapterRef
+from core.agent.tools import _apply_recon_stages, _build_bible, _derive_bible_rows
 from core.schemas import CharacterAsset, CharacterCanon
 
 NOVELIST = "famous novelist r"
@@ -77,6 +79,42 @@ def test_recon_aliases_do_not_reintroduce_a_kept_name() -> None:
 
     assert "old john" not in state.bible[NOVELIST].aliases
     assert "R" in state.bible[NOVELIST].aliases
+
+
+def test_a_pronoun_is_not_a_stable_alias() -> None:
+    assert is_pronoun_alias("她")
+    assert is_pronoun_alias("him")
+    assert not is_pronoun_alias("Mira")
+
+
+def test_bible_does_not_record_a_pronoun_merge(tmp_path) -> None:
+    class BibleChat:
+        async def chat_function_call(self, messages, tools, choice, **kwargs):
+            return {
+                "merges": [
+                    {
+                        "alias": "她",
+                        "canonical": "Mira",
+                        "confidence": "low",
+                        "reason": "same person",
+                    }
+                ],
+                "keeps": [],
+                "canons": [{"canonical_name": "Mira", "role": "clerk", "gender": "female"}],
+                "style_guide": "",
+                "era": "",
+            }
+
+    state = AgentState(out_dir=str(tmp_path), source_text="她站在门口。")
+    state.chapters = [
+        ChapterRef(index=0, text="她站在门口。", read=True, chars=len("她站在门口。"))
+    ]
+    state.characters = [CharacterAsset(name="Mira", role="clerk", l1_prompt="a clerk")]
+
+    asyncio.run(_build_bible(state, BibleChat()))
+
+    assert state.alias_candidates == []
+    assert "她" not in (state.bible.get("Mira").aliases if state.bible.get("Mira") else [])
 
 
 def test_short_names_do_not_fall_back_to_the_novelist() -> None:

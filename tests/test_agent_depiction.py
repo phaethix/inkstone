@@ -6,6 +6,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from core.agent.loop import _normalized_turn
+from core.agent.panel_review import prompt_conflicts
 from core.agent.state import AgentState, BibleCharacter, PanelArt
 from core.agent.tools import (
     PanelReview,
@@ -16,7 +17,14 @@ from core.agent.tools import (
     _review,
     panel_prompt,
 )
-from core.schemas import CharacterCanon, ComicPagePlan, ComicPagePlanSet, PagePanelSpec, PanelPerson
+from core.schemas import (
+    CharacterAsset,
+    CharacterCanon,
+    ComicPagePlan,
+    ComicPagePlanSet,
+    PagePanelSpec,
+    PanelPerson,
+)
 from tests.test_agent_production import FakeImage
 
 
@@ -286,3 +294,291 @@ def test_agent_lettering_uses_owner_and_planned_anchor(tmp_path, kind, index, an
         )
         if index / 2 < anchor < (index + 1) / 2:
             assert abs((top + bottom) / 2 / blank.height - anchor) < 0.02
+
+
+def _locked_appearance_state(tmp_path, *, source: str = "Mira waits by the window.") -> AgentState:
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Mira", role="clerk", l1_prompt="a clerk")]
+    state.bible = {
+        "Mira": BibleCharacter(
+            name="Mira",
+            gender="female",
+            role="clerk",
+            face_lock="hazel eyes and a sharp chin",
+            hair_lock="black hair in a bun",
+            outfit_lock="a green coat",
+            stage_evidence={
+                "face": {"adult@present": "a quote absent from the source"},
+                "hair": {"adult@present": "another quote absent from the source"},
+                "outfit": {"adult@present": "a third quote absent from the source"},
+            },
+        )
+    }
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[
+                    PagePanelSpec(
+                        panel_id="p",
+                        timeline="present",
+                        characters=["Mira"],
+                        action="Mira waits by the window.",
+                    )
+                ],
+            )
+        ],
+    )
+    return state
+
+
+def test_bible_locks_survive_when_the_source_has_no_matching_quote(tmp_path):
+    state = _locked_appearance_state(tmp_path)
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert spec.resolved_cast["Mira"].face == "hazel eyes and a sharp chin"
+    assert spec.resolved_cast["Mira"].hair == "black hair in a bun"
+    assert spec.resolved_cast["Mira"].outfit == "a green coat"
+    assert "hazel eyes and a sharp chin" in prompt
+    assert "black hair in a bun" in prompt
+    assert "a green coat" in prompt
+
+
+def test_a_lock_whose_source_quote_is_only_past_is_not_used_now(tmp_path):
+    state = _locked_appearance_state(
+        tmp_path,
+        source="Years ago Mira wore a green coat. Today Mira sits quietly.",
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert "a green coat" not in prompt
+
+
+def test_an_age_in_a_character_label_is_not_a_panel_age_conflict():
+    cast = {
+        "9-Year-Old Apprentice": PanelPerson(
+            timeline="present",
+            stage="teen",
+            identity="identity: 9-Year-Old Apprentice (female, child)",
+        )
+    }
+    prompt = (
+        "ink. identity: 9-Year-Old Apprentice (female, child); "
+        "timeline: present; stage: teen. the only people in the image are: "
+        "9-Year-Old Apprentice."
+    )
+
+    assert prompt_conflicts(prompt, cast) == []
+
+
+def test_a_body_only_panel_does_not_need_a_visible_age(tmp_path):
+    state = AgentState(out_dir=str(tmp_path), source_text="The corridor is dark.")
+    state.characters = [CharacterAsset(name="Mira", role="dancer", l1_prompt="a dancer")]
+    state.bible = {
+        "Mira": BibleCharacter(
+            name="Mira",
+            gender="female",
+            role="dancer",
+            face_lock="a dancer's face",
+            stage_faces={"teen": "a dancer's face"},
+        )
+    }
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[
+                    PagePanelSpec(
+                        panel_id="feet",
+                        timeline="past",
+                        characters=["Mira"],
+                        action=(
+                            "Her two feet press the cold tiles; her hands are flat beside her."
+                        ),
+                    )
+                ],
+            )
+        ],
+    )
+    spec = state.pages.pages[0].panels[0]
+    prompt = panel_prompt(state, spec)
+    review = PanelReview(
+        consistent=True,
+        visible_people=[{"name": "Mira", "action": "bare feet and hands on the floor"}],
+    )
+
+    result = _enforce_locked_verdicts(review, state, spec, prompt)
+
+    assert not result.redraw
+    assert result.consistent is True
+
+
+def test_a_redraw_note_cannot_reinsert_another_scenes_age(tmp_path):
+    state = _locked_appearance_state(tmp_path)
+    state.bible["Mira"].stage_faces = {"adult": "a sharp chin"}
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(
+        state,
+        spec,
+        "show her as a 9-year-old child, keep the face and the coat",
+    )
+
+    assert "9-year-old" not in prompt
+    assert "keep the face" in prompt
+
+
+def test_a_panel_uses_the_first_person_age_near_its_source_beat(tmp_path):
+    source = (
+        "When I was 9 years old, I stood at the gate. "
+        "Later, when I was 15 years old, I waited by the door."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Mira", role="runner", l1_prompt="a runner")]
+    state.bible = {
+        "Mira": BibleCharacter(
+            name="Mira",
+            gender="female",
+            role="runner",
+            stage_faces={"child": "a child", "teen": "a teenager", "adult": "an adult"},
+        )
+    }
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[
+                    PagePanelSpec(
+                        panel_id="gate",
+                        timeline="past",
+                        characters=["Mira"],
+                        action="Mira waits at the gate.",
+                        source_beat="I stood at the gate.",
+                    ),
+                    PagePanelSpec(
+                        panel_id="door",
+                        timeline="past",
+                        characters=["Mira"],
+                        action="Mira waits by the door.",
+                        source_beat="I waited by the door.",
+                    ),
+                ],
+            )
+        ],
+    )
+
+    first = state.pages.pages[0].panels[0]
+    second = state.pages.pages[0].panels[1]
+    panel_prompt(state, first)
+    panel_prompt(state, second)
+
+    assert first.resolved_cast["Mira"].stage == "child"
+    assert first.resolved_cast["Mira"].age == 9
+    assert second.resolved_cast["Mira"].stage == "teen"
+    assert second.resolved_cast["Mira"].age == 15
+
+
+def test_an_age_in_a_name_is_not_used_as_the_visual_label(tmp_path):
+    state = AgentState(out_dir=str(tmp_path), source_text="The gate is blue.")
+    state.characters = [
+        CharacterAsset(name="13-Year-Old Apprentice", role="apprentice", l1_prompt="a youth")
+    ]
+    state.bible = {
+        "13-Year-Old Apprentice": BibleCharacter(
+            name="13-Year-Old Apprentice",
+            gender="female",
+            role="apprentice",
+            stage_faces={"teen": "a teenager"},
+        )
+    }
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[
+                    PagePanelSpec(
+                        panel_id="gate",
+                        timeline="past",
+                        characters=["13-Year-Old Apprentice"],
+                        action="She waits at the gate.",
+                    )
+                ],
+            )
+        ],
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+    review = PanelReview(
+        consistent=True,
+        visible_people=[{"name": "Apprentice", "apparent_stage": "teen"}],
+    )
+
+    assert "13-Year-Old" not in prompt
+    assert "identity: Apprentice" in prompt
+    assert not _enforce_locked_verdicts(review, state, spec, prompt).redraw
+
+
+def test_a_style_prohibition_removes_the_conflicting_action_clause(tmp_path):
+    state = _locked_appearance_state(tmp_path)
+    state.style_guide = "manhua ink; no smoking depiction"
+    spec = state.pages.pages[0].panels[0]
+    spec.action = "Mira sits by the window, a thin cigarette smoke rising, holding a letter."
+
+    prompt = panel_prompt(state, spec)
+
+    assert "cigarette" not in prompt.lower()
+    assert "smoke rising" not in prompt.lower()
+    assert "holding a letter" in prompt
+
+
+def test_appearance_stated_earlier_in_the_same_scene_reaches_the_panel(tmp_path):
+    state = AgentState(
+        out_dir=str(tmp_path),
+        source_text="Uma had bright eyes and long braids. A door opens.",
+    )
+    state.characters = [CharacterAsset(name="Uma", role="dancer", l1_prompt="a dancer")]
+    state.bible = {
+        "Uma": BibleCharacter(
+            name="Uma",
+            gender="female",
+            role="dancer",
+            stage_evidence={
+                "face": {"adult@past": "bright eyes"},
+                "hair": {"adult@past": "long braids"},
+            },
+            stage_faces={"adult": "bright eyes"},
+            stage_hair={"adult": "long braids"},
+        )
+    }
+    state.pages = ComicPagePlanSet(
+        unit_id="unit",
+        pages=[
+            ComicPagePlan(
+                page_id="page",
+                panels=[
+                    PagePanelSpec(
+                        panel_id="door",
+                        timeline="past",
+                        characters=["Uma"],
+                        action="Uma waits at the door.",
+                        source_beat="A door opens.",
+                    )
+                ],
+            )
+        ],
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert "face: bright eyes" in prompt
+    assert "hair: long braids" in prompt
