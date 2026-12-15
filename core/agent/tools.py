@@ -655,9 +655,7 @@ _DIEGETIC_WRITING_RE = re.compile(
 
 def _split_clauses(text: str) -> list[str]:
     return [
-        part.strip(" ,;，；")
-        for part in re.split(r"[,;，；]", text or "")
-        if part.strip(" ,;，；")
+        part.strip(" ,;，；") for part in re.split(r"[,;，；]", text or "") if part.strip(" ,;，；")
     ]
 
 
@@ -2244,9 +2242,7 @@ def _trim_unsupported_outfit(
             untouched.append(clause)
     if here:
         return ", ".join(here)
-    supported = _evidence_supports_outfit(
-        state, spec, row, outfit, person, source, name, subject
-    )
+    supported = _evidence_supports_outfit(state, spec, row, outfit, person, source, name, subject)
     if saw_other:
         if supported and untouched:
             return ", ".join(untouched)

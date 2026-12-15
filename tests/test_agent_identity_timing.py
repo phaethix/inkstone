@@ -2045,9 +2045,10 @@ def test_a_face_supported_by_demeanor_or_build_is_not_cleared(tmp_path):
 
     for cast in (fresh, keep, prod):
         assert "grave" in (cast["Nils"].face or "").lower()
-        assert "stature" in (cast["Nils"].face or "").lower() or "short" in (
-            cast["Nils"].face or ""
-        ).lower()
+        assert (
+            "stature" in (cast["Nils"].face or "").lower()
+            or "short" in (cast["Nils"].face or "").lower()
+        )
     assert "grave" in prompt.lower()
 
 
@@ -2209,9 +2210,7 @@ def test_a_bible_outfit_that_joins_a_later_garment_keeps_only_this_scene(tmp_pat
         )
     )
     spec = state.pages.pages[0].panels[0]
-    saved = {
-        "Mara": _person("Mara", stage="child", age=9, timeline="past", outfit=joined)
-    }
+    saved = {"Mara": _person("Mara", stage="child", age=9, timeline="past", outfit=joined)}
 
     fresh, keep, prod, prompt = _three_modes(state, spec, saved)
 
@@ -2253,11 +2252,7 @@ def test_a_paraphrase_of_this_scenes_clothing_stays_in_the_action(tmp_path):
         )
     )
     spec = state.pages.pages[0].panels[0]
-    saved = {
-        "Mara": _person(
-            "Mara", stage="child", age=9, timeline="past", outfit="一件旧罩衣"
-        )
-    }
+    saved = {"Mara": _person("Mara", stage="child", age=9, timeline="past", outfit="一件旧罩衣")}
 
     fresh, keep, prod, prompt = _three_modes(state, spec, saved)
     forbidden = " ".join(_forbidden_outfit_phrases(state, spec.resolved_cast, spec)).lower()
