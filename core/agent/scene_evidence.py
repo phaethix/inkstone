@@ -404,10 +404,10 @@ def local_scene_look(
     """Evidence stated near the panel's beat, even outside that one sentence.
 
     A panel beat is often only the action sentence ("she waits at the door"),
-    while the character's face, hair or clothing was stated a paragraph earlier
-    or later in the same continuous scene. Text after the beat counts until a
-    scene jump. A 2,000-character local window is still that scene; an explicit
-    time word in the quote's sentence still vetoes it.
+    while the character's face, hair or clothing was stated earlier or later
+    in the same continuous scene. Text on either side counts until a scene
+    jump. Distance in characters is not that boundary. An explicit time word
+    in the quote's sentence still vetoes it.
     """
     look = SceneLook()
     beat = (spec.source_beat or "").strip()
@@ -416,9 +416,13 @@ def local_scene_look(
     position = source.find(beat)
     if position < 0:
         return look
-    start = max(0, position - 2000)
     end = position + len(beat)
-    tail = source[end : end + 2000]
+    head = source[:position]
+    previous = None
+    for jump in _SCENE_JUMP.finditer(head):
+        previous = jump.end()
+    start = previous or 0
+    tail = source[end:]
     jump = _SCENE_JUMP.search(tail)
     if jump:
         tail = tail[: jump.start()]
@@ -437,7 +441,7 @@ def local_scene_look(
                     break
             if sentence_at < 0:
                 continue
-            hint = scene_time_at(source, max(0, position - 2000) + sentence_at)
+            hint = scene_time_at(source, start + sentence_at)
             if not timeline_accepts(spec.timeline, hint):
                 continue
             value = (locks.get(field) or {}).get(key, "")
