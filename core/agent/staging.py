@@ -111,10 +111,98 @@ def _body_owner(text: str, token: str) -> str:
     return ""
 
 
+_PRONOUN_POSSESSIVE = re.compile(r"(?i)\b(her|hers|his|their)\s+(?:[a-z][a-z'-]*\s+){0,3}$")
+_ZH_PRONOUN_POSSESSIVE = re.compile(r"(?<!其)(她|他)的?[^\s，。；,.;:：]{0,8}$")
+_BARE_PRONOUN = re.compile(
+    r"(?i)\b(she|he|her|him|his|hers|they|them|their)\b|(?<!其)(她|他)(?!们)"
+)
+
+
+def _possessive_pronoun(before: str) -> str | None:
+    """Gender of a pronoun that owns the body word after ``before``, or '' for their.
+
+    ``None`` means no possessive pronoun. A role word such as "child's fingers"
+    is not a pronoun and stays with that role.
+    """
+    match = _PRONOUN_POSSESSIVE.search(before or "")
+    if match:
+        word = match.group(1).lower()
+        if word in {"her", "hers"}:
+            return "female"
+        if word == "his":
+            return "male"
+        return ""
+    zh = _ZH_PRONOUN_POSSESSIVE.search(before or "")
+    if zh:
+        return "female" if zh.group(1) == "她" else "male"
+    return None
+
+
+def _pronoun_body(text: str) -> tuple[str, str] | None:
+    """The first visible body part a pronoun possesses in the shot, with its gender."""
+    for match in BODY.finditer(text or ""):
+        after = text[match.end() :]
+        if re.match(r"\s+(?:is\s+)?(?:not shown|hidden|off.screen)", after, re.I):
+            continue
+        gender = _possessive_pronoun(text[: match.start()])
+        if gender is None:
+            continue
+        return gender, match.group(0)
+    return None
+
+
+def _listed_for_pronoun(known: dict[str, Subject], listed: set[str], gender: str) -> str:
+    """The one listed person a pronoun can name. Ambiguous pronouns name nobody."""
+    exact: list[str] = []
+    unknown: list[str] = []
+    for name in listed:
+        subject = known.get(name)
+        if subject is None:
+            continue
+        if not gender:
+            exact.append(name)
+            continue
+        if subject.gender == gender:
+            exact.append(name)
+        elif subject.gender in {"", "unknown"}:
+            unknown.append(name)
+    if len(exact) == 1:
+        return exact[0]
+    if not exact and len(unknown) == 1:
+        return unknown[0]
+    return ""
+
+
+def pronoun_refers_to(action: str, name: str, known: dict[str, Subject], listed: set[str]) -> bool:
+    """True when ``action`` refers to this listed person by an unambiguous pronoun.
+
+    The shot may be written in another language than the character's name. "her"
+    still names the one listed woman; it does not have to repeat her name.
+    """
+    if name not in listed or name not in known:
+        return False
+    for match in _BARE_PRONOUN.finditer(action or ""):
+        token = (match.group(1) or match.group(2) or "").lower()
+        if token in {"she", "her", "hers"} or token == "她":
+            gender = "female"
+        elif token in {"he", "him", "his"} or token == "他":
+            gender = "male"
+        else:
+            gender = ""
+        if _listed_for_pronoun(known, listed, gender) == name:
+            return True
+    return False
+
+
 def depicted_subjects(
     action: str, notes: str, beat: str, listed: set[str], known: dict[str, Subject]
 ) -> dict[str, tuple[str, str]]:
-    """Match body owners before assigning ages. A role without an owner remains a person."""
+    """Match body owners before assigning ages. A role without an owner remains a person.
+
+    A body part possessed by someone else is that person's detail. It does not
+    replace the person the shot is about, including a listed person the action
+    only calls "her" or "his".
+    """
     depicted = {}
     body = BODY.search(action)
     for name, subject in known.items():
@@ -198,6 +286,14 @@ def depicted_subjects(
         best = [key for key, rank in candidates.items() if rank == highest]
         owner = best[0] if len(best) == 1 else role
         depicted[owner] = (role, focus or depicted.get(owner, ("", ""))[1])
+    # A pronoun-owned body part is the listed person's shot. Resolve it after
+    # role cues so "the girl's face ... her eyes" stays that girl, while
+    # "her face ... the child's fingers" still keeps both people.
+    owned = _pronoun_body(action)
+    if owned and (owner := _listed_for_pronoun(known, listed, owned[0])):
+        role, previous = depicted.get(owner, ("", ""))
+        if not previous:
+            depicted[owner] = (role, owned[1])
     if body and not depicted:
         for text in (notes, beat):
             for name, subject in known.items():

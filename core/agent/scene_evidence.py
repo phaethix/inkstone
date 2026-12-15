@@ -15,6 +15,7 @@ _WEARING = re.compile(
     r"(?i)\b(?:wears?|wore|wearing|dressed in|clad in)\s+([^,;.?!]+)|"
     r"(?:身穿|穿着|穿了|穿上|披着|身着|戴着)([^，。；！？]+)"
 )
+_WORN_TAIL = re.compile(r"(?i)\s+\b(?:in|on|at|with|by|beside|near)\b.*$")
 _HAIR = re.compile(r"(?i)\bhair\b|头发|发丝|短发|长发|卷发|辫子|发髻")
 _FACE = re.compile(
     r"(?i)\b(?:face|eyes|freckles|cheeks|jaw|nose|chin|scar)\b|脸|面庞|眼睛|雀斑|下巴|疤"
@@ -60,6 +61,14 @@ class SceneLook:
     face: str = ""
     hair: str = ""
     outfit: str = ""
+
+
+def worn_phrase(text: str) -> str:
+    """The clothing a sentence says someone wears, without a trailing place."""
+    match = _WEARING.search(text or "")
+    if match is None:
+        return ""
+    return _WORN_TAIL.sub("", (match.group(1) or match.group(2) or "")).strip()
 
 
 def _description(clause: str, subject: Subject) -> str:
