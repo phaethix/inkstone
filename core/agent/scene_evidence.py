@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 from core.agent.staging import BODY, Subject, time_hint, young_role
 from core.comic.visual_bible import _age_from_text, _stage_for_age
@@ -23,21 +24,198 @@ _FACE = re.compile(
 _TIME_PREFIX = re.compile(
     r"(?i)^(?:today|now|back then|years ago)\s+|^(?:当年|当时|如今|现在|那时)"
 )
+# A comparison ("the same as today") is not this sentence's scene time.
+_TIME_COMPARISON = re.compile(
+    r"(?:跟|像|如同|仿佛|好像|和|与)[^。！？.!?;；\n]{0,16}(?:今天|现在|如今)"
+    r"|(?i:\b(?:like|as|than|same as)\b[^.\n]{0,40}\btoday\b)"
+)
+_EXTRA_PAST = re.compile(
+    r"(?i)\b(?:yesterday|the day before|that day|that night|when I was|I remember)\b"
+    r"|昨天|昨日|那天|那晚|那一夜|前日|记得|想起"
+)
+_STORY_PRESENT = re.compile(
+    r"(?i)\b(?:present-day|nowadays|at present|these days|years later|many years later)\b"
+    r"|如今|此刻|今年|多年后|多年以后|回到现在"
+)
+_INITIAL_TODAY = re.compile(r"(?i)^[\s\"'“‘]*today\b|^[\s]*今天")
+_NARRATIVE_NOW = re.compile(r"(?i)\b(?:now|currently)\b|现在|当下|(?<!^)today\b|(?<!^)今天")
+_CONTRASTIVE_NOW = re.compile(
+    r"(?:一直|原来|原先|先前|本来|曾经).{0,80}(?:现在|今天)"
+    r"|(?i:(?:had always|had been|used to|formerly|until then).{0,80}\bnow\b)"
+)
+_SCENE_JUMP = re.compile(
+    r"(?i)\b(?:the next day|the following day|the following year|the next year|"
+    r"a year later|months later|after that|afterwards)\b"
+    r"|第二天|次日|次年|后来|多年(?:以)?后|不久以后|几个月后|一周后"
+)
+_ELLIPSIS = re.compile(r"(?:\.{2,}|…+)")
+_PAREN = re.compile(r"（[^）]*）|\([^)]*\)")
+_SQUASH_DROP = re.compile(r"(?i)\b(?:a|an|the|my|her|his|its)\b|[的了着过]")
+
+
+def _neutral_time(text: str) -> str:
+    return _TIME_COMPARISON.sub(" ", text or "")
+
+
+def _time_cue(sentence: str) -> str:
+    """Own cue of one sentence: past, present, narrative_now, or empty.
+
+    ``now`` / ``现在`` / a non-initial ``today`` inside a recollection means
+    "at that moment". It is not, by itself, the story's present-day frame.
+    A contrastive "had always ... now" is that narrative moment even when no
+    earlier cue is still in view. Sentence-initial "today" and words such as
+    "nowadays" close the recollection and are the story's present.
+    """
+    text = _neutral_time(sentence).strip()
+    if not text:
+        return ""
+    if _CONTRASTIVE_NOW.search(text):
+        return "past"
+    if _EXTRA_PAST.search(text) or time_hint(text) == "past":
+        return "past"
+    if _STORY_PRESENT.search(text) or _INITIAL_TODAY.search(text):
+        return "present"
+    if _NARRATIVE_NOW.search(text):
+        return "narrative_now"
+    return ""
+
+
+@lru_cache(maxsize=8)
+def _indexed_scene_times(source: str) -> tuple[tuple[int, int, str], ...]:
+    """Scene time of every sentence, with recollection frames kept open.
+
+    A narrative "now" inherits an open past frame. A paragraph break resets
+    an inherited frame so a later scene is not dragged into the recollection,
+    unless that paragraph itself continues with a narrative "now".
+    """
+    frame = ""
+    previous_end = 0
+    rows: list[tuple[int, int, str]] = []
+    for match in _SENTENCES.finditer(source):
+        gap = source[previous_end : match.start()]
+        cue = _time_cue(match.group(0))
+        if "\n" in gap and cue != "narrative_now":
+            frame = ""
+        if cue == "past":
+            frame = "past"
+            when = "past"
+        elif cue == "present":
+            frame = "present"
+            when = "present"
+        elif cue == "narrative_now":
+            when = "past" if frame == "past" else "present"
+            if not frame:
+                frame = "present"
+        else:
+            when = frame
+        rows.append((match.start(), match.end(), when))
+        previous_end = match.end()
+    return tuple(rows)
+
+
+def scene_time_at(source: str, start: int) -> str:
+    """When the source places the sentence that contains ``start``."""
+    if not source:
+        return ""
+    for begin, end, when in _indexed_scene_times(source):
+        if begin <= start < end or (start == len(source) and end == len(source)):
+            return when
+    return ""
+
+
+def scene_jump_between(source: str, left: int, right: int) -> bool:
+    """True when a new scene, not a flashback marker, sits between two offsets.
+
+    The jump often opens the later sentence ("the next year she ..."), so it is
+    not in the gap between the two starts. A flashback word such as "years ago"
+    is not a scene jump: the story can return to the same present scene.
+    """
+    if not source or left == right:
+        return False
+    lo, hi = sorted((max(left, 0), max(right, 0)))
+    if _SCENE_JUMP.search(source[lo:hi]):
+        return True
+    later = source[hi : hi + 48]
+    earlier = source[lo : lo + 48]
+    return bool(_SCENE_JUMP.search(later)) and not bool(_SCENE_JUMP.search(earlier))
+
+
+def _squash(text: str) -> str:
+    """Drop parentheticals, ellipses, articles and particles for a loose match."""
+    flattened = _PAREN.sub("", text or "")
+    flattened = _ELLIPSIS.sub("", flattened)
+    flattened = _SQUASH_DROP.sub("", flattened)
+    return re.sub(r"[\s\W_]+", "", flattened, flags=re.UNICODE).casefold()
+
+
+def quote_in_text(quote: str, text: str) -> bool:
+    """True when an abbreviated, paraphrased, or ellipsis quote lands in ``text``.
+
+    Evidence quotes often drop words, insert an ellipsis, or leave out a
+    parenthetical. The fragments that remain still have to occur in order.
+    """
+    raw = (quote or "").strip().strip("\"'“”‘’ 。.，,;；")
+    if len(raw) < 3 or not text:
+        return False
+    if raw.casefold() in text.casefold():
+        return True
+    parts = [part.strip(" ,，。;；") for part in _ELLIPSIS.split(raw)]
+    parts = [part for part in parts if len(_squash(part)) >= 2]
+    squashed = _squash(text)
+    if len(parts) >= 2:
+        cursor = 0
+        for part in parts:
+            piece = _squash(part)
+            if len(piece) < 2:
+                continue
+            found = squashed.find(piece, cursor)
+            if found < 0:
+                return False
+            cursor = found + len(piece)
+        return True
+    piece = _squash(raw)
+    return len(piece) >= 4 and piece in squashed
+
+
+def possessed_by_other(sentence: str, quote: str, gender: str) -> bool:
+    """True when the quote's noun is possessed by someone of the other gender.
+
+    "his white shirt" is not her clothing, even when the quote itself is only
+    the garment words and the sentence also mentions her.
+    """
+    if gender not in {"male", "female"} or not sentence or not quote:
+        return False
+    parts = [part.strip(" ,，。;；") for part in _ELLIPSIS.split(quote or "")]
+    parts = [part for part in parts if len(part) >= 2] or [quote.strip()]
+    index = -1
+    for part in parts:
+        found = sentence.casefold().find(part.casefold())
+        if found < 0 and len(part) >= 2:
+            found = sentence.casefold().find(part.casefold()[:2])
+        if found >= 0:
+            index = found
+            break
+    if index < 0:
+        return False
+    before = sentence[max(0, index - 16) : index]
+    if gender == "female" and re.search(r"(?:他的?|\bhis\s*)$", before, re.I):
+        return True
+    if gender == "male" and re.search(r"(?:她的?|\bher\s*)$", before, re.I):
+        return True
+    return False
 
 
 def source_beat(source: str, spec: PagePanelSpec) -> str:
-    if (
-        spec.source_beat.strip()
-        and spec.source_beat in source
-        and time_hint(spec.source_beat) in {"", spec.timeline}
-    ):
-        return spec.source_beat
+    if spec.source_beat.strip() and spec.source_beat in source:
+        at = source.find(spec.source_beat)
+        if scene_time_at(source, at) in {"", spec.timeline}:
+            return spec.source_beat
     words = set(_WORD.findall(spec.action.lower())) - {"with", "from", "into", "that", "this"}
     body = BODY.search(spec.action)
     scored = []
     for match in _SENTENCES.finditer(source):
         sentence = match[0].strip()
-        if time_hint(sentence) not in {"", spec.timeline}:
+        if scene_time_at(source, match.start()) not in {"", spec.timeline}:
             continue
         if any(line and line.strip() in sentence for line in (spec.caption, spec.dialogue)):
             return sentence
@@ -64,11 +242,18 @@ class SceneLook:
 
 
 def worn_phrase(text: str) -> str:
-    """The clothing a sentence says someone wears, without a trailing place."""
+    """The clothing a sentence says someone wears, without a trailing place.
+
+    A parenthetical closes at its own parenthesis. The words after that close
+    belong to the next clause, not to the garment.
+    """
     match = _WEARING.search(text or "")
     if match is None:
         return ""
-    return _WORN_TAIL.sub("", (match.group(1) or match.group(2) or "")).strip()
+    phrase = (match.group(1) or match.group(2) or "").strip()
+    phrase = re.split(r"[)）]", phrase, maxsplit=1)[0]
+    phrase = re.split(r"(?:--|——|—)", phrase, maxsplit=1)[0]
+    return _WORN_TAIL.sub("", phrase).strip(" （(，,;；")
 
 
 def _description(clause: str, subject: Subject) -> str:
@@ -91,9 +276,14 @@ def scene_passages(source: str, spec: PagePanelSpec, known: dict[str, Subject]):
         )
         when = spec.timeline if beat else ""
         owner = None
+        sentence_when = scene_time_at(source, match.start())
         for clause in re.split(r"[,，]|\s+(?:and|while|but)\s+", sentence, flags=re.I):
             clause = clause.strip()
-            when = time_hint(clause) or when
+            hint = time_hint(clause)
+            # A narrative "now" inside a recollection is not the story's present.
+            if hint == "present" and sentence_when == "past":
+                hint = ""
+            when = hint or when
             if when != spec.timeline:
                 continue
             mentioned = [name for name, person in known.items() if person.mentioned(clause)]
@@ -124,7 +314,7 @@ def scene_look(
         priority = 3 if beat else 1
         for field, entries in evidence.items():
             for key, quote in entries.items():
-                if key.split("@")[0] not in {stage, "default"} or quote.strip(".。") not in clause:
+                if key.split("@")[0] not in {stage, "default"} or not quote_in_text(quote, clause):
                     continue
                 if locks[field].get(key) and priority + 1 > ranked.get(field, 0):
                     setattr(look, field, locks[field][key])
@@ -176,17 +366,16 @@ def local_scene_look(
             if key.split("@")[0] not in {stage, "default"}:
                 continue
             needle = (quote or "").strip(".。;；,，")
-            if not needle:
+            if not needle or not quote_in_text(needle, window):
                 continue
-            at = window.casefold().find(needle.casefold())
-            if at < 0:
-                continue
-            sentence = ""
+            sentence_at = -1
             for match in _SENTENCES.finditer(window):
-                if match.start() <= at <= match.end():
-                    sentence = match.group(0)
+                if quote_in_text(needle, match.group(0)):
+                    sentence_at = match.start()
                     break
-            hint = time_hint(sentence)
+            if sentence_at < 0:
+                continue
+            hint = scene_time_at(source, max(0, position - 2000) + sentence_at)
             if hint and hint != spec.timeline:
                 continue
             value = (locks.get(field) or {}).get(key, "")

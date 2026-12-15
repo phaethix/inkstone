@@ -53,8 +53,12 @@ from core.agent.panel_review import (
 )
 from core.agent.scene_evidence import (
     local_scene_look,
+    possessed_by_other,
+    quote_in_text,
+    scene_jump_between,
     scene_look,
     scene_passages,
+    scene_time_at,
     source_beat,
     worn_phrase,
 )
@@ -619,6 +623,23 @@ _HIDE_HEAD_NOTE_RE = re.compile(
     r"|\b(?:in|into)\s+(?:deep\s+)?shadow\b|\bshadowed\b"
     r"|遮住.{0,12}(?:头|脸|头发)|(?:头|脸|头发).{0,12}(?:阴影|遮住|藏起)|阴影"
 )
+_BLANK_PAPER_RE = re.compile(
+    r"(?i)\b(?:blank|unmarked|unsigned)\b"
+    r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|"
+    r"signature|return\s+address|address|marks)\b"
+    r"|\bnothing written\b"
+    r"|空白|没写|没有字|无字|未署名|没有签名|没有地址|不写字"
+)
+
+
+def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
+    """The panel itself asks for blank paper, an unmarked prop, or no writing."""
+    blob = " ".join(
+        part for part in (spec.action, spec.setting_ref, spec.lettering_notes, note) if part
+    )
+    return bool(_BLANK_PAPER_RE.search(blob))
+
+
 _DIEGETIC_WRITING_RE = re.compile(
     r"\b(?:letter|letters|handwrit(?:ing|ten)|hand-written|written|writing|"
     r"missive|envelope|postcard|note(?:book)?|diary|journal|manuscript|"
@@ -913,14 +934,6 @@ def _timed_lock(
 
 
 _SOURCE_SENTENCE = re.compile(r"[^.!?。！？;；\n]+[.!?。！？;；\n]?")
-# A comparison to "today" is not this sentence's scene time. "the same as
-# today" can sit inside a memory; the memory's own time word still counts.
-_TIME_COMPARISON = re.compile(
-    r"(?:跟|像|如同|仿佛|好像|和|与)[^。！？.!?;\n]{0,8}"
-    r"(?:今天|现在|如今)的?(?:样子|模样|外表|容貌|长相)"
-    r"|(?i:\b(?:like|as|than|same as)\b[^.\n]{0,30}\btoday\b)"
-)
-_SCENE_TIME_LOOKBACK = 600
 _YOUNG_NEIGHBOR = {"child": "teen", "teen": "child"}
 _EMPTY_WEAR_CLAUSE = re.compile(
     r"(?i)^(?:(?:she|he|they|her|him|his|hers|their|the|a|an|is|was|were|"
@@ -969,35 +982,38 @@ _OUTFIT_STOPWORDS = frozenset(
 )
 
 
-def _neutral_time_text(text: str) -> str:
-    return _TIME_COMPARISON.sub(" ", text or "")
+_STABLE_LOOK_RE = re.compile(
+    r"(?i)\b(?:has not changed|had not changed|never changed|unchanged|"
+    r"(?:same|identical) (?:face|look|appearance)|"
+    r"no different (?:now|today)|"
+    r"the same as (?:he|she|they|it) (?:is|was|looks?) today)\b"
+    r"|始终没有变化|没有变化|跟[^。]{0,16}今天的样子|和今天[^。]{0,8}一样|"
+    r"模样[^。]{0,12}(?:完全)?相似"
+)
 
 
 def _sentence_scene_time(source: str, start: int, sentence: str) -> str:
     """When the source places this sentence.
 
-    The sentence's own time word wins. Otherwise the nearest time word in the
-    preceding passage still frames it, so a description inside a memory is not
-    treated as the panel's time just because that one sentence omits the word.
-    A sentence with no time word and no nearby frame is not placed at another
-    time.
+    A narrative "now", "today", or "现在" that only means "at that moment"
+    inside a recollection stays in that recollection. It does not move the
+    sentence into the story's present-day frame.
     """
-    hint = time_hint(_neutral_time_text(sentence))
-    if hint:
-        return hint
-    window = source[max(0, start - _SCENE_TIME_LOOKBACK) : start]
-    last = ""
-    for match in _SOURCE_SENTENCE.finditer(window):
-        found = time_hint(_neutral_time_text(match.group(0)))
-        if found:
-            last = found
-    return last
+    del sentence
+    return scene_time_at(source, start)
+
+
+def _look_is_stable(source: str) -> bool:
+    """True when the source says a face or hair did not change across time."""
+    return bool(_STABLE_LOOK_RE.search(source or ""))
 
 
 def _lock_conflicts_with_source(
     source: str,
     values: list[str],
     timeline: str,
+    *,
+    field: str = "",
 ) -> bool:
     """True when every source occurrence of a lock belongs to another time.
 
@@ -1025,7 +1041,13 @@ def _lock_conflicts_with_source(
                 found_other = True
             else:
                 found_current = True
-    return found_other and not found_current
+    if found_other and not found_current:
+        # Clothing stays in its scene. A face or hair the source presents as
+        # unchanged still belongs to the later time it is compared with.
+        if field in {"face", "hair"} and timeline == "present" and _look_is_stable(source):
+            return False
+        return True
+    return False
 
 
 def _appearance_lock(
@@ -1042,7 +1064,7 @@ def _appearance_lock(
     if not value:
         return ""
     quotes = _stage_field_quotes(row, field, person)
-    if _lock_conflicts_with_source(source, [value, *quotes], person.timeline):
+    if _lock_conflicts_with_source(source, [value, *quotes], person.timeline, field=field):
         return ""
     return value
 
@@ -1142,6 +1164,38 @@ def _about_someone_else(state: AgentState, name: str, subject: Subject, text: st
     return any(mentions(text, other) for other in others if other and other != name)
 
 
+def _established_age(
+    state: AgentState,
+    source: str,
+    offset: int,
+    name: str,
+    subject: Subject,
+) -> tuple[int | None, str]:
+    """Age and stage the source has already established for this person here.
+
+    The clothing sentence does not have to repeat the number. The latest age
+    stated for this person in the same scene time still covers it.
+    """
+    age: int | None = None
+    stage = ""
+    here = _sentence_scene_time(source, offset, "")
+    for match in _SOURCE_SENTENCE.finditer(source):
+        if match.start() > offset:
+            break
+        sentence = match.group(0)
+        if _about_someone_else(state, name, subject, sentence):
+            continue
+        found = _age_from_text(sentence)
+        if found is None:
+            continue
+        when = _sentence_scene_time(source, match.start(), sentence)
+        if when and here and when != here:
+            continue
+        age = found
+        stage = _stage_for_age(found)
+    return age, stage
+
+
 def _quote_matches_resolved_age(
     state: AgentState,
     source: str,
@@ -1150,25 +1204,41 @@ def _quote_matches_resolved_age(
     subject: Subject,
     person: PanelPerson,
 ) -> bool:
-    """The quote's sentence gives this same person this panel's resolved age."""
-    if person.age is None or not source:
-        return False
-    needle = (quote or "").strip(" .。;；,，").casefold()
-    if len(needle) < 3:
+    """The quote describes this person at the life stage resolved for this panel.
+
+    An evidence quote may be abbreviated, paraphrased, or broken by an ellipsis.
+    The age may be stated in another sentence of the same life stage. An adult
+    appearance is not this younger self, and another person's sentence is not
+    this person's appearance.
+    """
+    if not source or not quote_in_text(quote, source):
         return False
     for match in _SOURCE_SENTENCE.finditer(source):
         sentence = match.group(0)
-        if needle not in sentence.casefold():
+        if not quote_in_text(quote, sentence):
+            continue
+        if possessed_by_other(sentence, quote, subject.gender):
             continue
         when = _sentence_scene_time(source, match.start(), sentence)
         if when and when != person.timeline:
             continue
         if _about_someone_else(state, name, subject, sentence):
             continue
-        age = _age_from_text(sentence)
-        if age != person.age or _stage_for_age(age or -1) != person.stage:
+        age, stage = _established_age(state, source, match.start(), name, subject)
+        local_age = _age_from_text(sentence)
+        if local_age is not None:
+            age = local_age
+            stage = _stage_for_age(local_age)
+        if stage and stage not in YOUNG and person.stage in YOUNG:
             continue
-        return True
+        if person.age is not None and age is not None and age != person.age:
+            continue
+        if stage and person.stage and stage != person.stage:
+            continue
+        if person.stage in YOUNG and stage == person.stage:
+            return True
+        if age is not None and _stage_for_age(age) == person.stage:
+            return True
     return False
 
 
@@ -1197,14 +1267,16 @@ def _young_neighbor_lock(
         base, separator, timeline = key.partition("@")
         if base != neighbor:
             continue
-        if separator and timeline and timeline != person.timeline:
-            continue
         value = _stage_value(mapping, key)
         if not value:
             continue
+        # The bible may have filed this younger self under the other young
+        # label, or under the other timeline label. The source's life stage
+        # decides, not that key.
         if not _quote_matches_resolved_age(state, source, quote, name, subject, person):
             continue
-        ranked.append((1 if separator else 0, value))
+        same_time = not separator or not timeline or timeline == person.timeline
+        ranked.append((1 if same_time else 0, value))
     if not ranked:
         return ""
     ranked.sort(reverse=True)
@@ -1220,22 +1292,50 @@ def _remember_phrase(phrases: list[str], seen: set[str], text: str) -> None:
     phrases.append(cleaned)
 
 
+def _panel_scene_origin(source: str, spec: PagePanelSpec) -> int:
+    beat = (spec.source_beat or "").strip()
+    if not source or not beat:
+        return -1
+    return source.find(beat)
+
+
 def _other_time_outfit_phrases(
-    state: AgentState, name: str, subject: Subject, person: PanelPerson
+    state: AgentState,
+    name: str,
+    subject: Subject,
+    person: PanelPerson,
+    spec: PagePanelSpec | None = None,
 ) -> list[str]:
-    """Clothing the source places at a time other than this panel."""
+    """Clothing the source places in another time or another scene.
+
+    The stored lock is often a translation of the evidence quote. Forbidding
+    only the source-language quote leaves the translation in the action.
+    """
     source = state.read_text() or state.source_text
     if not source or not person.timeline:
         return []
     row = bible_row(state, name)
     phrases: list[str] = []
     seen: set[str] = set()
+    origin = _panel_scene_origin(source, spec) if spec is not None else -1
     if row is not None:
-        for text in (
-            row.outfit_lock,
-            *row.stage_outfits.values(),
-            *(row.stage_evidence.get("outfit") or {}).values(),
-        ):
+        evidence = row.stage_evidence.get("outfit") or {}
+        for key, quote in evidence.items():
+            value = row.stage_outfits.get(key, "")
+            other = False
+            if quote and _lock_conflicts_with_source(source, [quote], person.timeline):
+                other = True
+            elif value and _lock_conflicts_with_source(source, [value], person.timeline):
+                other = True
+            elif quote and origin >= 0 and _quote_is_other_scene(source, quote, origin, person):
+                other = True
+            if not other:
+                continue
+            if quote:
+                _remember_phrase(phrases, seen, quote)
+            if value:
+                _remember_phrase(phrases, seen, value)
+        for text in (row.outfit_lock, *row.stage_outfits.values()):
             if _lock_conflicts_with_source(source, [text], person.timeline):
                 _remember_phrase(phrases, seen, text)
     for match in _SOURCE_SENTENCE.finditer(source):
@@ -1245,18 +1345,38 @@ def _other_time_outfit_phrases(
             continue
         if not subject.mentioned(sentence):
             continue
+        if possessed_by_other(sentence, worn_phrase(sentence), subject.gender):
+            continue
         _remember_phrase(phrases, seen, worn_phrase(sentence))
     return phrases
 
 
-def _forbidden_outfit_phrases(state: AgentState, cast: dict[str, PanelPerson]) -> list[str]:
-    """Other-time clothing that must not re-enter this panel's prompt."""
+def _quote_is_other_scene(source: str, quote: str, origin: int, person: PanelPerson) -> bool:
+    """True when every hit of ``quote`` is another scene of this same timeline."""
+    found = False
+    for match in _SOURCE_SENTENCE.finditer(source):
+        sentence = match.group(0)
+        if not quote_in_text(quote, sentence):
+            continue
+        found = True
+        when = _sentence_scene_time(source, match.start(), sentence)
+        if when and when != person.timeline:
+            continue
+        if not scene_jump_between(source, origin, match.start()):
+            return False
+    return found
+
+
+def _forbidden_outfit_phrases(
+    state: AgentState, cast: dict[str, PanelPerson], spec: PagePanelSpec | None = None
+) -> list[str]:
+    """Other-time or other-scene clothing that must not re-enter this panel's prompt."""
     resolved = [person.outfit.casefold() for person in cast.values() if person.outfit]
     phrases: list[str] = []
     seen: set[str] = set()
     for name, person in cast.items():
         subject = _subject(state, name, [name])
-        for phrase in _other_time_outfit_phrases(state, name, subject, person):
+        for phrase in _other_time_outfit_phrases(state, name, subject, person, spec):
             folded = phrase.casefold()
             if any(folded in outfit or outfit in folded for outfit in resolved):
                 continue
@@ -1264,13 +1384,38 @@ def _forbidden_outfit_phrases(state: AgentState, cast: dict[str, PanelPerson]) -
     return phrases
 
 
+_GARMENT_PHRASE_RE = re.compile(
+    r"(?i)(?:\b(?:a|an|the|her|his|their|fitted|smart|plain|dark|light|charming|"
+    r"casual|athletic|tailored|wool|silk|old|patched)\b\s+){0,6}"
+    r"(?:[a-z][a-z'-]{2,}\s+){0,3}"
+    r"\b(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|vest|tunic|"
+    r"sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|hat|boots|shoes)\b"
+)
+
+
 def _strip_outfit_phrases(text: str, phrases: list[str]) -> str:
-    """Drop clothing the source places at another time, and the words that only introduced it."""
+    """Drop clothing from another scene, including a translation or paraphrase.
+
+    Literal deletion of the source-language phrase is not enough: the plan may
+    have said the same garment in other words. A garment phrase that shares
+    the forbidden clothing's words is the same demand.
+    """
     if not text or not phrases:
         return text
     cleaned = text
     for phrase in sorted(phrases, key=len, reverse=True):
         cleaned = re.sub(re.escape(phrase), " ", cleaned, flags=re.I)
+    banned = set()
+    for phrase in phrases:
+        banned |= _outfit_content_words(phrase)
+    if banned:
+
+        def drop_overlap(match: re.Match[str]) -> str:
+            if _outfit_content_words(match.group(0)) & banned:
+                return " "
+            return match.group(0)
+
+        cleaned = _GARMENT_PHRASE_RE.sub(drop_overlap, cleaned)
     cleaned = _DANGLING_WEAR.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
     kept = [
@@ -1281,20 +1426,96 @@ def _strip_outfit_phrases(text: str, phrases: list[str]) -> str:
     return ", ".join(kept)
 
 
+def _scene_window(state: AgentState, spec: PagePanelSpec) -> str:
+    """Source text of this panel's scene, without another time or a later scene."""
+    source = state.read_text() or state.source_text
+    origin = _panel_scene_origin(source, spec)
+    if origin < 0:
+        return spec.source_beat or ""
+    parts = []
+    for match in _SOURCE_SENTENCE.finditer(source):
+        if abs(match.start() - origin) > 2000 and not match.start() <= origin < match.end():
+            continue
+        when = scene_time_at(source, match.start())
+        if when and spec.timeline and when != spec.timeline:
+            continue
+        if scene_jump_between(source, origin, match.start()):
+            continue
+        parts.append(match.group(0))
+    return " ".join(parts)
+
+
+def _clothing_is_grounded(phrase: str, scene_text: str) -> bool:
+    if not phrase or not scene_text:
+        return False
+    if quote_in_text(phrase, scene_text):
+        return True
+    words = _outfit_content_words(phrase)
+    return bool(words) and words <= _outfit_content_words(scene_text)
+
+
+def _with_ungrounded_clothing(
+    state: AgentState,
+    spec: PagePanelSpec,
+    cast: dict[str, PanelPerson],
+    phrases: list[str],
+) -> list[str]:
+    """A translated action can rename another scene's clothes without quoting them.
+
+    Once some garment is known to belong to another scene, clothing in the
+    plan that this scene does not state is that same demand in other words.
+    Clothing this scene does state, and the outfit resolved for this scene,
+    stay.
+    """
+    if not phrases:
+        return phrases
+    scene_text = _scene_window(state, spec)
+    resolved = [person.outfit for person in cast.values() if person.outfit]
+    extra = list(phrases)
+    seen = {item.casefold() for item in extra}
+    blob = " ".join(part for part in (spec.setting_ref, spec.action) if part)
+    for match in _GARMENT_PHRASE_RE.finditer(blob):
+        phrase = re.sub(r"\s+", " ", match.group(0)).strip()
+        if len(phrase) < 3 or phrase.casefold() in seen:
+            continue
+        folded = phrase.casefold()
+        if any(folded in outfit.casefold() or outfit.casefold() in folded for outfit in resolved):
+            continue
+        if _clothing_is_grounded(phrase, scene_text):
+            continue
+        seen.add(folded)
+        extra.append(phrase)
+    return extra
+
+
 def _outfit_content_words(text: str) -> set[str]:
     words = set(re.findall(r"[a-z]{3,}", (text or "").casefold()))
     words.update(re.findall(r"[\u3400-\u9fff]{2,}", text or ""))
     return {word for word in words if word not in _OUTFIT_STOPWORDS}
 
 
-def _visible_outfit_contradicts(review_text: str, person: PanelPerson) -> bool:
+def _visible_outfit_contradicts(
+    review_text: str, person: PanelPerson, forbidden: list[str] | None = None
+) -> bool:
     """A described garment that is not the clothing decided for this panel.
 
-    The resolved outfit is the authority. A later redraw note is not: if the
-    picture shows the note's garment and that garment is not this panel's
-    outfit, the panel is still a contradiction.
+    The resolved outfit is the authority. When that outfit is empty because
+    the source states none for this scene, a picture of clothing the source
+    places in another scene is still a contradiction. Emptiness is not
+    permission to keep the other scene's garment.
     """
+    forbidden = forbidden or []
     if not person.outfit:
+        for clause in re.split(r"[.;。；\n]", review_text or ""):
+            if not clause.strip() or not _has_unnegated_match(_GARMENT_WORD, clause):
+                continue
+            visible = _outfit_content_words(clause)
+            for phrase in forbidden:
+                if phrase.casefold() in clause.casefold():
+                    return True
+                words = _outfit_content_words(phrase)
+                if visible and words and (visible & words):
+                    return True
         return False
     expected = _outfit_content_words(person.outfit)
     if not expected:
@@ -1306,6 +1527,158 @@ def _visible_outfit_contradicts(review_text: str, person: PanelPerson) -> bool:
         if visible and not (visible & expected):
             return True
     return False
+
+
+def _key_eligible(key: str, person: PanelPerson) -> bool:
+    base = (key or "").split("@", 1)[0]
+    if base in {person.stage, "default"}:
+        return True
+    neighbor = _YOUNG_NEIGHBOR.get(person.stage, "")
+    return bool(neighbor) and base == neighbor
+
+
+def _quote_hits(source: str, quote: str) -> list[tuple[int, str]]:
+    hits = []
+    for match in _SOURCE_SENTENCE.finditer(source or ""):
+        sentence = match.group(0)
+        if quote_in_text(quote, sentence):
+            hits.append((match.start(), sentence))
+    return hits
+
+
+def _hit_supports_panel(
+    state: AgentState,
+    source: str,
+    origin: int,
+    start: int,
+    sentence: str,
+    quote: str,
+    name: str,
+    subject: Subject,
+    person: PanelPerson,
+    field: str,
+) -> bool:
+    """The quote describes this person in this panel's scene."""
+    if possessed_by_other(sentence, quote, subject.gender):
+        return False
+    if _about_someone_else(state, name, subject, sentence):
+        return False
+    if origin >= 0 and scene_jump_between(source, origin, start):
+        return False
+    when = _sentence_scene_time(source, start, sentence)
+    if when and person.timeline and when != person.timeline:
+        if field in {"face", "hair"} and person.timeline == "present" and _look_is_stable(source):
+            return True
+        return False
+    return True
+
+
+def _choose_scene_field(
+    state: AgentState,
+    spec: PagePanelSpec,
+    row: BibleCharacter,
+    field: str,
+    mapping: dict[str, str],
+    current: str,
+    person: PanelPerson,
+    source: str,
+    name: str,
+    subject: Subject,
+) -> str:
+    """Pick the appearance for this scene, not merely for stage@timeline.
+
+    Two moments can share a stage and a timeline label. Evidence from the
+    other side of a scene break, or evidence that describes someone else,
+    does not justify this panel. A face or hair the source says is unchanged
+    may still cross from an earlier time. Clothing may not.
+    """
+    if not source:
+        return current
+    origin = _panel_scene_origin(source, spec)
+    evidence = row.stage_evidence.get(field) or {}
+    ranked: list[tuple[tuple[int, int, int], str]] = []
+    if origin >= 0:
+        beat = spec.source_beat or ""
+        window = source[max(0, origin - 2000) : origin + len(beat) + 2000]
+        for key, value in (mapping or {}).items():
+            if not value or not _key_eligible(key, person):
+                continue
+            quote = (evidence.get(key) or "").strip()
+            if not quote or not quote_in_text(quote, window):
+                continue
+            base = key.split("@", 1)[0]
+            if person.stage in YOUNG and base not in {person.stage, "default"}:
+                if not _quote_matches_resolved_age(state, source, quote, name, subject, person):
+                    continue
+            distance = None
+            for start, sentence in _quote_hits(source, quote):
+                if abs(start - origin) > 2000:
+                    continue
+                if not _hit_supports_panel(
+                    state, source, origin, start, sentence, quote, name, subject, person, field
+                ):
+                    continue
+                gap = abs(start - origin)
+                if distance is None or gap < distance:
+                    distance = gap
+            if distance is None:
+                continue
+            _, _, key_time = key.partition("@")
+            ranked.append(
+                (
+                    (
+                        distance,
+                        0 if not key_time or key_time == person.timeline else 1,
+                        0 if base == person.stage else 1,
+                    ),
+                    value,
+                )
+            )
+    if ranked:
+        ranked.sort()
+        return ranked[0][1]
+    if _scene_rejects_current(
+        state, spec, row, field, mapping, current, person, source, name, subject
+    ):
+        return ""
+    return current
+
+
+def _scene_rejects_current(
+    state: AgentState,
+    spec: PagePanelSpec,
+    row: BibleCharacter,
+    field: str,
+    mapping: dict[str, str],
+    current: str,
+    person: PanelPerson,
+    source: str,
+    name: str,
+    subject: Subject,
+) -> bool:
+    """Drop a lock whose only evidence belongs to another scene or person."""
+    if not current or not source:
+        return False
+    evidence = row.stage_evidence.get(field) or {}
+    quotes = [
+        (evidence.get(key) or "").strip()
+        for key, value in (mapping or {}).items()
+        if (value or "").strip() == current.strip() and (evidence.get(key) or "").strip()
+    ]
+    if not quotes:
+        quotes = [current]
+    origin = _panel_scene_origin(source, spec)
+    saw_good = False
+    saw_bad = False
+    for quote in quotes:
+        for start, sentence in _quote_hits(source, quote):
+            if _hit_supports_panel(
+                state, source, origin, start, sentence, quote, name, subject, person, field
+            ):
+                saw_good = True
+            else:
+                saw_bad = True
+    return saw_bad and not saw_good
 
 
 def _resolve_person(
@@ -1413,6 +1786,15 @@ def _resolve_person(
         outfit = _young_neighbor_lock(
             state, row, "outfit", row.stage_outfits, name, subject, person, source
         )
+    face = _choose_scene_field(
+        state, spec, row, "face", row.stage_faces, face, person, source, name, subject
+    )
+    hair = _choose_scene_field(
+        state, spec, row, "hair", row.stage_hair, hair, person, source, name, subject
+    )
+    outfit = _choose_scene_field(
+        state, spec, row, "outfit", row.stage_outfits, outfit, person, source, name, subject
+    )
     face = _strip_style_from_face(face, state.style_guide)
     if young or (person.timeline == "present" and (person.age is not None or source)):
         face, hair = strip_age_phrases(face), strip_age_phrases(hair)
@@ -2037,7 +2419,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(f"the only people in the image are: {', '.join(names)}")
     else:
         parts.append("no people in the image; scenery only")
-    forbidden_outfits = _forbidden_outfit_phrases(state, cast)
+    forbidden_outfits = _forbidden_outfit_phrases(state, cast, spec)
+    forbidden_outfits = _with_ungrounded_clothing(state, spec, cast, forbidden_outfits)
     setting = _strip_outfit_phrases(
         _without_style_bans(_art_only(spec.setting_ref), state.style_guide),
         forbidden_outfits,
@@ -2055,6 +2438,11 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     action = _strip_outfit_phrases(action, forbidden_outfits)
     clean_note = _strip_outfit_phrases(clean_note, forbidden_outfits)
     writing = _depicts_writing(spec)
+    blank_paper = _requires_blank_paper(spec, note)
+    # A prop the panel says is blank is not a place for decorative marks.
+    # The no-readable-text rule covers captions; it does not license marks.
+    if blank_paper:
+        writing = False
     cjk_writing = writing and _cjk_source(state)
     if cjk_writing:
         # A Chinese letter should not be filled with invented English prose.
@@ -2189,13 +2577,15 @@ def _enforce_locked_verdicts(
     if review.appearance_consistent is False:
         forced.append("the visible appearance contradicts the appearance stated for this time")
     if spec is not None and cast:
-        forbidden_outfits = _forbidden_outfit_phrases(state, cast)
+        forbidden_outfits = _with_ungrounded_clothing(
+            state, spec, cast, _forbidden_outfit_phrases(state, cast, spec)
+        )
         for phrase in forbidden_outfits:
             if _has_unnegated_match(re.compile(re.escape(phrase), re.I), review_text):
                 forced.append("visible clothing belongs to another time")
                 break
         for name, person in cast.items():
-            if _visible_outfit_contradicts(review_text, person):
+            if _visible_outfit_contradicts(review_text, person, forbidden_outfits):
                 forced.append(
                     f"{name}: visible clothing contradicts the clothing decided for this time"
                 )
