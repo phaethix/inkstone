@@ -7,7 +7,8 @@
 - 纯文本模式：无 ANSI、无边框，仅细线字形与说明，便于管道 / 日志 / CI。
 
 颜色自动检测遵循 NO_COLOR 约定：``NO_COLOR`` 或 ``TERM=dumb`` 或非 TTY
-时降级；``FORCE_COLOR`` 强制上色；也可用 ``color=`` 显式指定，便于测试与预览。
+时降级；``FORCE_COLOR`` 为 1 等开启值时强制上色，为 0 时关闭。也可用
+``color=`` 显式指定，便于测试与预览。
 
 ``plan`` / ``structure`` / ``coverage`` / ``read`` 等输出结构化数据的子命令
 以及 ``--help`` 刻意不打印横幅，避免污染可机读的 stdout。
@@ -46,9 +47,26 @@ def _paint(text: str, rgb: tuple[int, int, int]) -> str:
     return _fg(rgb) + text + _RESET
 
 
+_FORCE_OFF = {"0", "false", "no", "off"}
+
+
+def _force_color() -> bool | None:
+    """``FORCE_COLOR=1`` enables color. ``0`` disables it. Empty leaves auto."""
+    raw = os.environ.get("FORCE_COLOR")
+    if raw is None:
+        return None
+    value = raw.strip().lower()
+    if not value:
+        return None
+    if value in _FORCE_OFF:
+        return False
+    return True
+
+
 def _auto_color(stream: TextIO) -> bool:
-    if os.environ.get("FORCE_COLOR"):
-        return True
+    forced = _force_color()
+    if forced is not None:
+        return forced
     if os.environ.get("NO_COLOR"):
         return False
     if os.environ.get("TERM") == "dumb":

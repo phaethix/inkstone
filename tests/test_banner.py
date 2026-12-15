@@ -78,6 +78,8 @@ def test_colored_banner_is_compact_single_tagline(capsys):
         ({"NO_COLOR": "1"}, False),
         ({"TERM": "dumb"}, False),
         ({"FORCE_COLOR": "1"}, True),
+        ({"FORCE_COLOR": "0"}, False),
+        ({"FORCE_COLOR": "0", "NO_COLOR": "1"}, False),
     ],
 )
 def test_auto_color_env_overrides(monkeypatch, env, expected):
