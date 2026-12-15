@@ -136,7 +136,7 @@ def test_a_related_character_does_not_inherit_gender_or_present_age() -> None:
     assert "about 41 years old" in novelist.face_lock
     assert novelist.identity_line == "identity: 作家 (male, letter_reader)"
     assert woman.identity_line == "identity: 陌生女人 (female, letter_writer)"
-    assert servant.identity_line == "identity: 老约翰 (male, servant)"
+    assert servant.identity_line == "identity: 老约翰 (unknown, servant)"
 
 
 def test_an_old_inherited_numeric_age_is_not_preserved_for_related_roles() -> None:

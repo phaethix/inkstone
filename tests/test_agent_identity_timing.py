@@ -2483,3 +2483,228 @@ def test_prod_restores_a_depicted_person_missing_from_the_saved_cast(tmp_path):
         assert "Timo" in cast
     assert "Mara" in prompt
     assert "Timo" in prompt
+
+
+def test_an_english_action_of_a_later_room_follows_the_chinese_beat(tmp_path):
+    source = "她在桥上停住，望着河水。后来她走进客栈的院子。"
+    beat = "她在桥上停住，望着河水。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Lina", role="courier", l1_prompt="a courier")]
+    state.bible = {
+        "Lina": BibleCharacter(
+            name="Lina",
+            gender="female",
+            role="courier",
+            stage_faces={"adult": "a calm face"},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="bridge",
+            timeline="present",
+            characters=["Lina"],
+            action="She walks into the tavern courtyard.",
+            caption=beat,
+            source_beat=beat,
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert beat in prompt or "桥" in prompt
+    assert "tavern" not in prompt.lower()
+    assert "courtyard" not in prompt.lower()
+    assert spec.caption == beat
+
+
+def test_an_english_paraphrase_of_the_same_chinese_moment_stays(tmp_path):
+    source = "她在桥上停住，望着河水。后来她走进客栈的院子。"
+    beat = "她在桥上停住，望着河水。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Lina", role="courier", l1_prompt="a courier")]
+    state.bible = {
+        "Lina": BibleCharacter(
+            name="Lina",
+            gender="female",
+            role="courier",
+            stage_faces={"adult": "a calm face"},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="bridge",
+            timeline="present",
+            characters=["Lina"],
+            action="She stops on the bridge and looks at the river.",
+            caption=beat,
+            source_beat=beat,
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert "bridge" in prompt.lower()
+    assert "river" in prompt.lower()
+    assert "tavern" not in prompt.lower()
+    assert "courtyard" not in prompt.lower()
+    assert spec.caption == beat
+
+
+def test_a_later_place_follows_the_beat_when_only_that_place_is_accounted_for(tmp_path):
+    source = "她在桥上停住，望着河水。后来她坐进马车里。"
+    beat = "她在桥上停住，望着河水。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Lina", role="courier", l1_prompt="a courier")]
+    state.bible = {
+        "Lina": BibleCharacter(
+            name="Lina",
+            gender="female",
+            role="courier",
+            stage_faces={"adult": "a calm face"},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="bridge",
+            timeline="present",
+            characters=["Lina"],
+            action="She rides in the closed carriage.",
+            caption=beat,
+            source_beat=beat,
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert "桥" in prompt
+    assert "河" in prompt
+    assert "carriage" not in prompt.lower()
+    assert spec.caption == beat
+
+
+def test_a_saved_face_stated_as_a_condition_is_not_cleared(tmp_path):
+    source = "他说话慢，气喘得厉害。\n\n他推开院门走进来。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Ren", role="courier", l1_prompt="a courier")]
+    face = "breathing in short gasps, unsteady on his feet"
+    state.bible = {
+        "Ren": BibleCharacter(
+            name="Ren",
+            gender="male",
+            role="courier",
+            stage_faces={"adult": face},
+            stage_evidence={"face": {"adult": "气喘得厉害"}},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="present",
+            characters=["Ren"],
+            action="Ren pushes the courtyard gate.",
+            source_beat="他推开院门走进来。",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+    saved = {
+        "Ren": _person(
+            "Ren",
+            timeline="present",
+            stage="adult",
+            gender="male",
+            identity="identity: Ren (male, extra)",
+            face=face,
+        )
+    }
+
+    fresh, keep, prod, prompt = _three_modes(state, spec, saved)
+
+    for cast in (fresh, keep, prod):
+        assert "gasps" in (cast["Ren"].face or "").lower()
+    assert "gasps" in prompt.lower()
+
+
+def test_hair_stated_in_another_paragraph_of_this_scene_is_kept(tmp_path):
+    source = "他鬓角已经花白。\n\n他推开院门走进来。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Ren", role="courier", l1_prompt="a courier")]
+    state.bible = {
+        "Ren": BibleCharacter(
+            name="Ren",
+            gender="male",
+            role="courier",
+            stage_faces={"adult": "a lined face"},
+            stage_hair={"adult": "鬓角花白"},
+            stage_evidence={"hair": {"adult": "鬓角已经花白"}},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="present",
+            characters=["Ren"],
+            action="Ren pushes the courtyard gate.",
+            source_beat="他推开院门走进来。",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+    saved = {
+        "Ren": _person(
+            "Ren",
+            timeline="present",
+            stage="adult",
+            gender="male",
+            identity="identity: Ren (male, extra)",
+            hair="鬓角花白",
+        )
+    }
+
+    fresh, keep, prod, prompt = _three_modes(state, spec, saved)
+
+    for cast in (fresh, keep, prod):
+        assert "鬓角" in (cast["Ren"].hair or "")
+    assert "鬓角" in prompt
+
+
+def test_a_later_face_whose_evidence_is_only_an_action_is_not_kept(tmp_path):
+    source = "他推开院门走进来。他在渡口撑船。"
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Ren", role="courier", l1_prompt="a courier")]
+    state.bible = {
+        "Ren": BibleCharacter(
+            name="Ren",
+            gender="male",
+            role="courier",
+            stage_faces={"adult": "目光灼灼"},
+            stage_evidence={"face": {"adult": "他在渡口撑船"}},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="present",
+            characters=["Ren"],
+            action="Ren pushes the courtyard gate.",
+            source_beat="他推开院门走进来。",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+    saved = {
+        "Ren": _person(
+            "Ren",
+            timeline="present",
+            stage="adult",
+            gender="male",
+            identity="identity: Ren (male, extra)",
+            face="目光灼灼",
+        )
+    }
+
+    fresh, keep, prod, prompt = _three_modes(state, spec, saved)
+
+    for cast in (fresh, keep, prod):
+        assert "目光" not in (cast["Ren"].face or "")
+    assert "目光" not in prompt

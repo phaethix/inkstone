@@ -41,6 +41,7 @@ from core.agent.gates import (
     refresh_gates,
     resolve_alias,
 )
+from core.agent.lexicon import accounted
 from core.agent.panel_review import (
     LATER_FACE,
     VisiblePerson,
@@ -1958,10 +1959,8 @@ def _quote_hits(source: str, quote: str) -> list[tuple[int, str]]:
 
 _FACE_CUE = re.compile(
     r"(?i)\b(?:face|eyed|eyes|freckles|cheeks?|jaw|nose|chin|scar|complexion|"
-    r"rouged|hollow|manner|grave|stern|shy|timid|expression|stature|petite|"
-    r"solemn|frail|feverish)\b"
-    r"|脸|面容|面庞|眼睛|雀斑|脸颊|下巴|疤|憔悴|妩媚|腼腆|"
-    r"神态|神情|表情|严肃|个子|瘦小|娇弱|虚弱|发热|毕恭毕敬|居高临下"
+    r"rouged|hollow)\b"
+    r"|脸|面容|面庞|眼睛|雀斑|脸颊|下巴|疤|憔悴|妩媚|腼腆"
 )
 _HAIR_CUE = re.compile(
     r"(?i)\b(?:hair|braids?|curls?|bun|beard|ponytail|bangs|fringe|locks)\b"
@@ -1981,12 +1980,89 @@ def _outfit_described(text: str) -> bool:
     return bool(_OUTFIT_CUE.search(text or ""))
 
 
+_TIME_ONLY = re.compile(
+    r"(?i)^(?:years ago|today|now|then|later|the next year|that (?:day|night|year))$"
+    r"|^(?:那年|后来|今天|此时|当时|第二天)$"
+)
+_PLACE_ONLY = re.compile(
+    r"(?i)^(?:in|on|at|beside|near|by|inside|outside|into|onto|from|over|under)\s+"
+    r"(?:the|a|an|that|this|his|her|their)?\s*[a-z][a-z\s-]*$"
+)
+_BARE_NP = re.compile(r"(?i)^(?:the|a|an|this|that|his|her|their|its)\s+[a-z]+(?:\s+[a-z]+){0,3}$")
+_IRREGULAR_EVENT = re.compile(
+    r"(?i)\b(?:sat|sits|stood|stands|went|goes|gone|came|comes|lay|lies|"
+    r"held|holds|bought|buys|brought|brings|took|takes|gave|gives|"
+    r"made|makes|ran|runs|saw|seen|sees|left|leaves|found|finds|"
+    r"put|puts|got|gets|let|lets|set|sets|spoke|speaks|told|tells|"
+    r"knew|knows|thought|thinks|began|begins)\b"
+)
+_COPULA_BEFORE = re.compile(
+    r"(?i)\b(?:is|am|are|was|were|been|be|being|seem(?:s|ed)?|appear(?:s|ed)?|"
+    r"feel(?:s)?|felt|become|becomes|became)\s*$"
+)
+_THIRD_PERSON = re.compile(r"\b(?:[Hh]e|[Ss]he|[Tt]hey|[Ii]t|[A-Z][a-z]+)\s+[a-z]{4,}(?:es|s)\b")
+_ED_WORD = re.compile(r"(?i)\b[a-z]{3,}ed\b")
+# A degree complement states a condition. A coverb 在 or a directional states an event.
+_CJK_DEGREE = re.compile(r"得(?:厉害|很|慌|紧|不行|不得了)|非常|十分|有些|很|太|极了")
+_CJK_EVENT = re.compile(
+    r"进来|进去|出来|出去|上来|上去|下来|下去|回来|回去|过来|过去|起来|(?<![现存])在"
+)
+
+
+def _english_finite_event(text: str) -> bool:
+    """True when the clause narrates an action rather than a state."""
+    if _IRREGULAR_EVENT.search(text):
+        return True
+    if _THIRD_PERSON.search(text):
+        return True
+    for match in _ED_WORD.finditer(text):
+        if _COPULA_BEFORE.search(text[: match.start()]):
+            continue
+        return True
+    return False
+
+
+def _descriptive_clause(clause: str) -> bool:
+    """One clause that says how a person is, not only what they do."""
+    text = re.sub(r"(?i)^(?:and|but|then|so)\s+", "", (clause or "").strip())
+    if not text or _TIME_ONLY.search(text) or _PLACE_ONLY.search(text) or _BARE_NP.search(text):
+        return False
+    if _FACE_CUE.search(text) or _HAIR_CUE.search(text):
+        return True
+    if _has_cjk(text):
+        if _CJK_DEGREE.search(text):
+            return True
+        if _CJK_EVENT.search(text):
+            return False
+        if "已经" in text:
+            return True
+        stripped = re.sub(r"[他她我你您它其这那的了着过在是]", "", text)
+        return _has_cjk(stripped)
+    if _english_finite_event(text):
+        return False
+    return bool(re.search(r"[A-Za-z]{3,}", text))
+
+
+def _person_description(text: str) -> bool:
+    """The evidence states a look, demeanor, build, or condition of a person.
+
+    A narrow face noun is not required. A bare action, a place, or a bare
+    object does not describe a look. Which field the evidence was filed under
+    is the caller's concern; this only asks whether the span describes someone.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    if _FACE_CUE.search(raw) or _HAIR_CUE.search(raw):
+        return True
+    parts = [part.strip() for part in re.split(r"[,，;；]", raw) if part.strip()]
+    return any(_descriptive_clause(part) for part in parts)
+
+
 def _field_described(field: str, sentence: str, quote: str) -> bool:
     """The quote or its sentence actually describes this kind of appearance."""
-    if field == "face":
-        return bool(_FACE_CUE.search(sentence or "") or _FACE_CUE.search(quote or ""))
-    if field == "hair":
-        return bool(_HAIR_CUE.search(sentence or "") or _HAIR_CUE.search(quote or ""))
+    if field in {"face", "hair"}:
+        return _person_description(sentence) or _person_description(quote)
     if field == "outfit":
         return _outfit_described(sentence) or _outfit_described(quote)
     return True
@@ -2303,7 +2379,7 @@ def _scene_describes_person(
         sentence = match.group(0)
         if _about_someone_else(state, name, subject, sentence):
             continue
-        if _FACE_CUE.search(sentence) or _HAIR_CUE.search(sentence):
+        if _person_description(sentence):
             described = True
         if worn_phrase(sentence) or _garment_tokens(sentence):
             return False
@@ -3520,28 +3596,6 @@ def _era_wardrobe_line(state: AgentState, spec: PagePanelSpec) -> str:
     return "; ".join(parts)
 
 
-# Place words an English action can share with a source written in another
-# script. Used only when the two texts do not share a script, so a paraphrase
-# in the same language still follows the word-overlap test.
-_PLACE_GLOSSARY = (
-    ("station", ("车站", "火车站")),
-    ("platform", ("站台", "月台")),
-    ("study", ("书房",)),
-    ("armchair", ("扶手椅",)),
-    ("newspaper", ("报纸",)),
-    ("paper", ("报纸",)),
-    ("hallway", ("走廊", "过道")),
-    ("corridor", ("走廊", "过道")),
-    ("floor", ("地板",)),
-    ("desk", ("书桌",)),
-    ("table", ("桌子",)),
-    ("doorway", ("门口",)),
-    ("school", ("学校",)),
-    ("candle", ("蜡烛",)),
-    ("bed", ("床上", "病床")),
-)
-
-
 def _has_latin(text: str) -> bool:
     return bool(re.search(r"[A-Za-z]", text or ""))
 
@@ -3556,27 +3610,27 @@ def _scripts_differ(left: str, right: str) -> bool:
     )
 
 
-def _place_overlap(action: str, sentence: str) -> int:
-    """Shared places when the action and the source are in different scripts."""
-    if not _scripts_differ(action, sentence):
-        return 0
-    lowered = (action or "").casefold()
-    score = 0
-    for english, cjk_words in _PLACE_GLOSSARY:
-        if not re.search(rf"\b{re.escape(english)}\b", lowered):
-            continue
-        if any(word in (sentence or "") for word in cjk_words):
-            score += 1
-    return score
+def _accounted_words(words: set[str], action: str, sentence: str) -> set[str]:
+    """Content words of the action that this source sentence says.
+
+    Inside one script the words have to occur. Across scripts a word counts
+    when the sentence says that word. A word with no gloss counts on neither
+    side, so a missing place does not keep a later moment.
+    """
+    shared = set(words & _content_words(sentence))
+    if _scripts_differ(action, sentence):
+        shared |= accounted(words, sentence)
+    return shared
 
 
 def _depicted_action(state: AgentState, spec: PagePanelSpec) -> str:
     """The action to draw: the source beat when the plan illustrates a later moment.
 
-    The caption and the beat stay as written. A later sentence wins only when
-    the stored action matches that sentence more closely than the beat. Shared
-    words are not required when the action and the source use different scripts.
-    A paraphrase of the beat itself stays.
+    The caption stays as written. A later sentence replaces the stored action
+    when it accounts for the action and the beat does not. The same comparison
+    is used when the action and the source are written in different scripts.
+    A paraphrase of the beat stays. The caption is not rewritten to suit a
+    picture of a different moment.
     """
     action = _scene_action(spec)
     source = state.read_text() or state.source_text
@@ -3595,28 +3649,29 @@ def _depicted_action(state: AgentState, spec: PagePanelSpec) -> str:
     if origin < 0:
         return action
     words = _content_words(action)
-    if len(words) < 2 and not _scripts_differ(action, anchor):
+    cross = _scripts_differ(action, anchor)
+    if len(words) < 2 and not cross:
         return action
-    here = len(words & _content_words(anchor))
+    here_words = _accounted_words(words, action, anchor)
     if caption and caption != anchor:
-        here = max(here, len(words & _content_words(caption)))
-    here_places = _place_overlap(action, anchor)
-    if caption and caption != anchor:
-        here_places = max(here_places, _place_overlap(action, caption))
+        here_words |= _accounted_words(words, action, caption)
+    here = len(here_words)
     later = 0
-    later_places = 0
     end = origin + len(anchor)
     for match in _SOURCE_SENTENCE.finditer(source):
         if match.start() < end:
             continue
-        sentence = match.group(0)
-        later = max(later, len(words & _content_words(sentence)))
-        later_places = max(later_places, _place_overlap(action, sentence))
-    # A shared garment is not a later moment. Replace the action only when
-    # the later sentence accounts for the action and the beat does not.
+        later = max(later, len(_accounted_words(words, action, match.group(0))))
+    # Same script: a later sentence must account for at least half the action.
+    # Across scripts the same half applies once the beat itself accounts for
+    # some of the action, so a paraphrase is kept. When the beat accounts for
+    # none of it, one word the later sentence does say is a different moment.
+    # A gloss that lacks the place is not a reason to keep that later moment.
+    if cross:
+        if later > here and later >= 1 and (here == 0 or later * 2 >= len(words)):
+            return anchor
+        return action
     if later >= 2 and later > here and later * 2 >= len(words):
-        return anchor
-    if _scripts_differ(action, anchor) and later_places > here_places and later_places > 0:
         return anchor
     return action
 

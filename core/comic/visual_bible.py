@@ -609,7 +609,6 @@ _MALE_MARKERS = (
     "boy",
     "he",
     "him",
-    "约翰",
     "儿子",
     "son",
     "stepfather",
@@ -622,8 +621,14 @@ _LETTER_WRITER_MARKERS = (
     "写信人",
     "letter writer",
     "letter-writer",
-    "陌生女人",
-    "unknown woman",
+)
+# Author of a letter, including the possessive form that marker stripping
+# would reduce to a bare "作者". A personal name is not this role.
+_LETTER_AUTHOR_RE = re.compile(
+    r"写信人|写信|信(?:件)?的作者"
+    r"|(?i:\bletter[-\s]writer\b)"
+    r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?letters?\b)"
+    r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
 )
 _LETTER_READER_MARKERS = (
     "收信",
@@ -670,7 +675,7 @@ _MOTHER_ROLE_MARKERS = ("母", "妈", "mother", "widow", "寡妇")
 _DAUGHTER_ROLE_MARKERS = ("女", "孩", "narrator", "少女", "女儿", "叙述者")
 _COUNT_LOVER_ROLE_MARKERS = ("伯爵", "count", "工厂主", "情人")
 _NOVELIST_ROLE_MARKERS = ("小说家", "作家", "novelist")
-_SERVANT_ROLE_MARKERS = ("仆", "butler", "约翰")
+_SERVANT_ROLE_MARKERS = ("仆", "butler", "servant", "男仆")
 _MASTER_ROLE_MARKERS = ("主人", "novelist", "作家")
 
 
@@ -776,9 +781,9 @@ _POSSESSIVE_MENTION_RE = re.compile(r"[^，,;；。！？\s]+的(?=[^，,;；。
 def strip_possessive_mentions(text: str) -> str:
     """Drop "X的" modifiers without dropping the noun they modify.
 
-    A role like ``作家的女邻居`` describes the neighbour, not the novelist;
-    ``陌生女人的母亲`` describes the mother, not the letter writer. Marker
-    matching must not read the possessive as the character's own identity.
+    A role like ``作家的女邻居`` describes the neighbour, not the novelist.
+    ``某人的母亲`` describes the mother, not the person named in the modifier.
+    Marker matching must not read the possessive as this character's identity.
     """
     text = re.sub(r"(写信|读信|收信|看信)的", r"\1", text or "")
     text = re.sub(r"(?i)\b(?:the\s+)?(?:novelist|writer)(?:'s|’s)\b", " ", text)
@@ -820,11 +825,11 @@ def infer_gender(
     aliases: Iterable[str] | None = None,
     explicit: str = "unknown",
 ) -> GenderLiteral:
-    """Infer gender from explicit field, then name, own role, and face markers.
+    """Infer gender from an explicit field, then the name, the role, and the face.
 
-    Name markers are checked first: ``陌生女人`` is female even when the role
-    mentions ``作家的女邻居``. Possessive mentions are removed from the role
-    before marker matching, so another person's gender cannot cancel hers.
+    A gendered word in the name is read first. Possessive mentions are removed
+    from the role before marker matching, so another person's gender cannot
+    cancel this one. A personal name with no gendered word stays unknown.
     """
     if explicit in {"male", "female", "nonbinary"}:
         return explicit  # type: ignore[return-value]
@@ -967,8 +972,9 @@ def infer_narrative_function(
     if text in allowed:
         return text
     name_blob = strip_possessive_mentions(name)
-    # "作家的女邻居" and "陌生女人的母亲" describe the relation, not this
-    # character's own role. Remove the possessive modifier before matching.
+    # "作家的女邻居" describes the neighbour, not the novelist. Remove the
+    # possessive modifier before matching. Letter-author language is read on
+    # the raw role first: stripping "信的" would leave only "作者".
     role_blob = strip_possessive_mentions(role)
     blob = f"{name_blob} {role_blob}"
     # Reader before writer: a role that says "收信人, 叙述者" is the recipient,
@@ -977,13 +983,14 @@ def infer_narrative_function(
     # override a clearer child / parent / servant / protagonist role.
     if _blob_has_marker(blob, _LETTER_READER_MARKERS):
         return "letter_reader"
-    # A mother named "陌生女人的母亲" is still the mother even though the name
-    # quotes the letter writer. A writer named 陌生女人 with a mother role is
-    # not forced to parent, because the name and role do not both say parent.
+    # Parent only when both the name and the role say so. A name that merely
+    # quotes another person does not make this character that person.
     if _blob_has_marker(name_blob, _PARENT_FUNCTION_MARKERS) and _blob_has_marker(
         role_blob, _PARENT_FUNCTION_MARKERS
     ):
         return "parent"
+    if _LETTER_AUTHOR_RE.search(name or "") or _LETTER_AUTHOR_RE.search(role or ""):
+        return "letter_writer"
     if _blob_has_marker(name_blob, _LETTER_WRITER_MARKERS):
         return "letter_writer"
     if _blob_has_marker(role_blob, _LETTER_WRITER_MARKERS):

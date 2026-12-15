@@ -1,0 +1,14 @@
+en_zh_gloss.json.gz is derived from CC-CEDICT, published by MDBG
+(https://www.mdbg.net/chinese/dictionary?page=cc-cedict).
+
+CC-CEDICT is licensed under Creative Commons Attribution-ShareAlike 4.0
+International (https://creativecommons.org/licenses/by-sa/4.0/).
+This derived file is shared under the same license. The rest of Inkstone
+is MIT.
+
+The file keeps short English gloss words and the simplified Chinese
+headwords they name, so a panel action can be compared with a source
+sentence written in the other script. It is a general dictionary extract.
+It is not a list of places, garments, or people from any one book.
+
+Source dump header date used to build the file: 2026-12-15.

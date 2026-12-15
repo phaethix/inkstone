@@ -78,5 +78,6 @@ pythonpath = ["."]
 addopts = "-q"
 
 [tool.setuptools.package-data]
+"core.agent" = ["data/*.gz", "data/*.txt"]
 "core.harness" = ["data/*.json", "data/common/*.md", "data/stages/*.md", "data/genres/*.md"]
 "web" = ["index.html", "agent.html"]

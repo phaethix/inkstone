@@ -404,7 +404,7 @@ _ROLE_LOOKUP_MARKERS: dict[str, tuple[str, ...]] = {
 
 
 def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
-    # A staged plan reference (``陌生女人@child``) uses the same identity row
+    # A staged plan reference (``name@child``) uses the same identity row
     # as the base character; the stage is applied by the panel prompt.
     lookup = (name or "").split("@", 1)[0]
     lookup_key = normalize_name(lookup)
