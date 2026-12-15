@@ -35,10 +35,12 @@ _EXTRA_PAST = re.compile(
 )
 _STORY_PRESENT = re.compile(
     r"(?i)\b(?:present-day|nowadays|at present|these days|years later|many years later)\b"
-    r"|如今|此刻|今年|多年后|多年以后|回到现在"
+    r"|如今|今年|多年后|多年以后|回到现在"
 )
 _INITIAL_TODAY = re.compile(r"(?i)^[\s\"'“‘]*today\b|^[\s]*今天")
-_NARRATIVE_NOW = re.compile(r"(?i)\b(?:now|currently)\b|现在|当下|(?<!^)today\b|(?<!^)今天")
+# 此刻, like 现在 / now, means "at that moment". Inside a recollection it
+# stays in that recollection. It does not by itself close the frame.
+_NARRATIVE_NOW = re.compile(r"(?i)\b(?:now|currently)\b|现在|此刻|当下|(?<!^)today\b|(?<!^)今天")
 _CONTRASTIVE_NOW = re.compile(
     r"(?:一直|原来|原先|先前|本来|曾经).{0,80}(?:现在|今天)"
     r"|(?i:(?:had always|had been|used to|formerly|until then).{0,80}\bnow\b)"
@@ -50,7 +52,38 @@ _SCENE_JUMP = re.compile(
 )
 _ELLIPSIS = re.compile(r"(?:\.{2,}|…+)")
 _PAREN = re.compile(r"（[^）]*）|\([^)]*\)")
+# "like her mother" / "跟母亲一样" names someone else without giving them
+# the garment in the main clause.
+_COMPARISON_ASIDE = re.compile(
+    r"(?i)\b(?:like|unlike|than|compared\s+(?:with|to))\b[^,.;。；]{0,60}"
+    r"|(?:跟|像|如同|仿佛|好像|与)[^，。；,.;]{0,40}"
+)
 _SQUASH_DROP = re.compile(r"(?i)\b(?:a|an|the|my|her|his|its)\b|[的了着过]")
+
+
+def main_clause(text: str) -> str:
+    """Drop asides that do not change who a sentence or a garment is about.
+
+    A parenthetical can say where a garment came from. A comparison can name
+    another person. Neither one moves the garment off the person in the main
+    clause.
+    """
+    cleaned = _PAREN.sub(" ", text or "")
+    cleaned = _COMPARISON_ASIDE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def timeline_accepts(timeline: str, when: str) -> bool:
+    """Whether a sentence's scene time can describe this panel.
+
+    A sentence with no time of its own is not a conflict. A liminal panel is
+    the bridge into a memory, so the past or present moment it actually shows
+    still belongs to that panel. Clearing that moment would drop the age and
+    the clothing stated there.
+    """
+    if not when or when == timeline:
+        return True
+    return timeline == "liminal" and when in {"past", "present"}
 
 
 def _neutral_time(text: str) -> str:
@@ -185,6 +218,10 @@ def possessed_by_other(sentence: str, quote: str, gender: str) -> bool:
     """
     if gender not in {"male", "female"} or not sentence or not quote:
         return False
+    # A possessive inside a parenthetical or a comparison is not the owner of
+    # the garment in the main clause.
+    if quote_in_text(quote, main_clause(sentence)):
+        sentence = main_clause(sentence)
     parts = [part.strip(" ,，。;；") for part in _ELLIPSIS.split(quote or "")]
     parts = [part for part in parts if len(part) >= 2] or [quote.strip()]
     index = -1
@@ -208,7 +245,11 @@ def possessed_by_other(sentence: str, quote: str, gender: str) -> bool:
 def source_beat(source: str, spec: PagePanelSpec) -> str:
     if spec.source_beat.strip() and spec.source_beat in source:
         at = source.find(spec.source_beat)
-        if scene_time_at(source, at) in {"", spec.timeline}:
+        when = scene_time_at(source, at)
+        # Keep the beat when it is the moment this panel depicts. A liminal
+        # page still shows one past or present moment; replacing that beat
+        # would drop the age stated in it.
+        if timeline_accepts(spec.timeline, when):
             return spec.source_beat
     words = set(_WORD.findall(spec.action.lower())) - {"with", "from", "into", "that", "this"}
     body = BODY.search(spec.action)
@@ -286,7 +327,9 @@ def scene_passages(source: str, spec: PagePanelSpec, known: dict[str, Subject]):
             when = hint or when
             if when != spec.timeline:
                 continue
-            mentioned = [name for name, person in known.items() if person.mentioned(clause)]
+            mentioned = [
+                name for name, person in known.items() if person.mentioned(main_clause(clause))
+            ]
             if mentioned:
                 owner = mentioned[0] if len(mentioned) == 1 else None
             if len(mentioned) <= 1:
@@ -308,7 +351,7 @@ def scene_look(
     for owner, clause, beat in passages:
         if owner and owner != name:
             continue
-        age = _age_from_text(clause)
+        age = _age_from_text(main_clause(clause))
         if age is not None and stage and _stage_for_age(age) != stage:
             continue
         priority = 3 if beat else 1
@@ -376,7 +419,7 @@ def local_scene_look(
             if sentence_at < 0:
                 continue
             hint = scene_time_at(source, max(0, position - 2000) + sentence_at)
-            if hint and hint != spec.timeline:
+            if not timeline_accepts(spec.timeline, hint):
                 continue
             value = (locks.get(field) or {}).get(key, "")
             if value:

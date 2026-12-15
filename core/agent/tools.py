@@ -53,6 +53,7 @@ from core.agent.panel_review import (
 )
 from core.agent.scene_evidence import (
     local_scene_look,
+    main_clause,
     possessed_by_other,
     quote_in_text,
     scene_jump_between,
@@ -60,6 +61,7 @@ from core.agent.scene_evidence import (
     scene_passages,
     scene_time_at,
     source_beat,
+    timeline_accepts,
     worn_phrase,
 )
 from core.agent.staging import (
@@ -1037,10 +1039,10 @@ def _lock_conflicts_with_source(
             if needle not in sentence.casefold():
                 continue
             hint = _sentence_scene_time(source, match.start(), sentence)
-            if hint and hint != timeline:
-                found_other = True
-            else:
+            if timeline_accepts(timeline, hint):
                 found_current = True
+            else:
+                found_other = True
     if found_other and not found_current:
         # Clothing stays in its scene. A face or hair the source presents as
         # unchanged still belongs to the later time it is compared with.
@@ -1109,17 +1111,22 @@ def _source_young_stage(
     position = source.find(beat)
     if position < 0:
         return None
-    young = [
-        name
-        for name in subjects
-        if not subjects[name].explicit
-        and (
-            stages.get(name, ("", None))[0] in YOUNG
+    young = []
+    for name in subjects:
+        explicit = subjects[name].explicit
+        # An explicit adult label stays. A neighboring young label does not
+        # outrank the age the source states for this scene.
+        if explicit and explicit not in YOUNG:
+            continue
+        if not (
+            explicit in YOUNG
+            or stages.get(name, ("", None))[0] in YOUNG
             or bool(subjects[name].stages & YOUNG)
             or bool(young_role(name))
             or bool(young_role(subjects[name].role))
-        )
-    ]
+        ):
+            continue
+        young.append(name)
     if len(young) != 1:
         return None
     start = max(0, position - 2000)
@@ -1127,6 +1134,10 @@ def _source_young_stage(
     window = source[start : position + len(beat)]
     candidates: list[tuple[int, int]] = []
     for match in _SOURCE_AGE.finditer(window):
+        # An age inside a parenthetical is about the aside (where a garment
+        # came from, who else was there), not the person this sentence wears.
+        if _inside_paren(window, match.start()):
+            continue
         age = _age_from_text(match.group(0))
         if age is None or _stage_for_age(age) not in YOUNG:
             continue
@@ -1147,8 +1158,19 @@ def _source_young_stage(
     return young[0], _stage_for_age(age), age
 
 
+def _inside_paren(text: str, index: int) -> bool:
+    """True when ``index`` sits inside parentheses or fullwidth parentheses."""
+    before = text[:index]
+    return before.count("(") > before.count(")") or before.count("（") > before.count("）")
+
+
 def _about_someone_else(state: AgentState, name: str, subject: Subject, text: str) -> bool:
-    """True when ``text`` names another person and not this one."""
+    """True when ``text`` names another person and not this one.
+
+    A parenthetical or a comparison can name someone else — where a garment
+    came from, who it is like — without making the sentence theirs.
+    """
+    text = main_clause(text)
     if subject.mentioned(text):
         return False
     others: list[str] = []
@@ -1185,7 +1207,7 @@ def _established_age(
         sentence = match.group(0)
         if _about_someone_else(state, name, subject, sentence):
             continue
-        found = _age_from_text(sentence)
+        found = _age_from_text(main_clause(sentence))
         if found is None:
             continue
         when = _sentence_scene_time(source, match.start(), sentence)
@@ -1220,12 +1242,12 @@ def _quote_matches_resolved_age(
         if possessed_by_other(sentence, quote, subject.gender):
             continue
         when = _sentence_scene_time(source, match.start(), sentence)
-        if when and when != person.timeline:
+        if not timeline_accepts(person.timeline, when):
             continue
         if _about_someone_else(state, name, subject, sentence):
             continue
         age, stage = _established_age(state, source, match.start(), name, subject)
-        local_age = _age_from_text(sentence)
+        local_age = _age_from_text(main_clause(sentence))
         if local_age is not None:
             age = local_age
             stage = _stage_for_age(local_age)
@@ -1341,7 +1363,7 @@ def _other_time_outfit_phrases(
     for match in _SOURCE_SENTENCE.finditer(source):
         sentence = match.group(0)
         when = _sentence_scene_time(source, match.start(), sentence)
-        if not when or when == person.timeline:
+        if timeline_accepts(person.timeline, when):
             continue
         if not subject.mentioned(sentence):
             continue
@@ -1360,7 +1382,7 @@ def _quote_is_other_scene(source: str, quote: str, origin: int, person: PanelPer
             continue
         found = True
         when = _sentence_scene_time(source, match.start(), sentence)
-        if when and when != person.timeline:
+        if not timeline_accepts(person.timeline, when):
             continue
         if not scene_jump_between(source, origin, match.start()):
             return False
@@ -1384,38 +1406,88 @@ def _forbidden_outfit_phrases(
     return phrases
 
 
-_GARMENT_PHRASE_RE = re.compile(
-    r"(?i)(?:\b(?:a|an|the|her|his|their|fitted|smart|plain|dark|light|charming|"
-    r"casual|athletic|tailored|wool|silk|old|patched)\b\s+){0,6}"
-    r"(?:[a-z][a-z'-]{2,}\s+){0,3}"
-    r"\b(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|vest|tunic|"
-    r"sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|hat|boots|shoes)\b"
+_GARMENT_HEAD = (
+    r"shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|vest|tunic|"
+    r"sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|hat|boots|shoes|"
+    r"outfit|attire|uniform|costume|clothing|garment"
 )
+# Modifiers stop before an action verb, so "lifting his hat" is not one
+# clothing phrase. A generic head such as "outfit" still counts: a paraphrase
+# often ends in that word instead of a garment noun.
+_GARMENT_PHRASE_RE = re.compile(
+    rf"(?i)(?<![a-z'-])(?:\b(?:a|an|the|her|his|their|my)\s+)?"
+    rf"(?:(?!(?:lift(?:ing|s|ed)?|hold(?:ing|s)?|rais(?:e|ing|es|ed)|"
+    rf"grip(?:ping|s|ped)?|clutch(?:ing|es|ed)?|reach(?:ing|es|ed)|"
+    rf"pull(?:ing|s|ed)?|touch(?:ing|es|ed)?|tip(?:ping|s|ped)?|"
+    rf"step(?:ping|s|ped)?|walk(?:ing|s|ed)?|wait(?:ing|s|ed)?|"
+    rf"wear(?:ing|s)?|dressed|clad)\b)"
+    rf"[a-z][a-z'-]{{2,}}\s+){{0,4}}"
+    rf"\b(?:{_GARMENT_HEAD})\b"
+)
+_CLOTHING_INTRO_RE = re.compile(
+    r"(?i)(?:\b(?:wearing|dressed\s+in|clad\s+in|into|in|with)\s+"
+    r"(?:(?:a|an|the|her|his|their|my)\s+)?)?$"
+)
+_ACTION_OBJECT_RE = re.compile(
+    r"(?i)\b(?:lift(?:ing|s|ed)?|hold(?:ing|s)?|rais(?:e|ing|es|ed)|"
+    r"grip(?:ping|s|ped)?|clutch(?:ing|es|ed)?|reach(?:ing|es|ed)?|"
+    r"pull(?:ing|s|ed)?|touch(?:ing|es|ed)?|tip(?:ping|s|ped)?|"
+    r"remov(?:e|ing|es|ed)|wav(?:e|ing|es|ed)|carry(?:ing|ies|ied)?|"
+    r"press(?:ing|es|ed)?|grab(?:bing|s|bed)?|clasp(?:ing|s|ed)?)\s+"
+    r"(?:(?:his|her|their|the|a|an|my)\s+)?$"
+)
+
+
+def _clothing_span_start(text: str, start: int) -> int | None:
+    """Where a clothing phrase begins, including the words that only introduce it.
+
+    ``None`` means the phrase is the object of a separate action (``lifting his
+    hat``) and must stay. A bare introducer (``in a``, ``wearing``) is removed
+    with the phrase so the sentence does not keep a preposition with no object.
+    """
+    prefix = text[:start]
+    if _ACTION_OBJECT_RE.search(prefix):
+        return None
+    intro = _CLOTHING_INTRO_RE.search(prefix)
+    if intro and intro.end() == start and intro.group(0).strip():
+        return intro.start()
+    return start
+
+
+def _cut_clothing_spans(text: str, pattern: re.Pattern[str], banned: set[str] | None) -> str:
+    pieces: list[str] = []
+    cursor = 0
+    for match in pattern.finditer(text):
+        if banned is not None and not (_outfit_content_words(match.group(0)) & banned):
+            continue
+        start = _clothing_span_start(text, match.start())
+        if start is None or start < cursor:
+            continue
+        pieces.append(text[cursor:start])
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    return "".join(pieces)
 
 
 def _strip_outfit_phrases(text: str, phrases: list[str]) -> str:
     """Drop clothing from another scene, including a translation or paraphrase.
 
     Literal deletion of the source-language phrase is not enough: the plan may
-    have said the same garment in other words. A garment phrase that shares
-    the forbidden clothing's words is the same demand.
+    have said the same garment in other words, including a phrase that ends in
+    a generic word such as outfit. Remove the clothing and the words that only
+    introduce it. Keep a neighboring action, and do not leave a preposition
+    with no object.
     """
     if not text or not phrases:
         return text
     cleaned = text
     for phrase in sorted(phrases, key=len, reverse=True):
-        cleaned = re.sub(re.escape(phrase), " ", cleaned, flags=re.I)
-    banned = set()
+        cleaned = _cut_clothing_spans(cleaned, re.compile(re.escape(phrase), re.I), None)
+    banned: set[str] = set()
     for phrase in phrases:
         banned |= _outfit_content_words(phrase)
     if banned:
-
-        def drop_overlap(match: re.Match[str]) -> str:
-            if _outfit_content_words(match.group(0)) & banned:
-                return " "
-            return match.group(0)
-
-        cleaned = _GARMENT_PHRASE_RE.sub(drop_overlap, cleaned)
+        cleaned = _cut_clothing_spans(cleaned, _GARMENT_PHRASE_RE, banned)
     cleaned = _DANGLING_WEAR.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
     kept = [
@@ -1475,6 +1547,8 @@ def _with_ungrounded_clothing(
     seen = {item.casefold() for item in extra}
     blob = " ".join(part for part in (spec.setting_ref, spec.action) if part)
     for match in _GARMENT_PHRASE_RE.finditer(blob):
+        if _clothing_span_start(blob, match.start()) is None:
+            continue
         phrase = re.sub(r"\s+", " ", match.group(0)).strip()
         if len(phrase) < 3 or phrase.casefold() in seen:
             continue
@@ -1488,10 +1562,86 @@ def _with_ungrounded_clothing(
     return extra
 
 
+_COLOR_WORDS = frozenset(
+    {
+        "dark",
+        "light",
+        "black",
+        "white",
+        "red",
+        "blue",
+        "green",
+        "grey",
+        "gray",
+        "brown",
+        "cream",
+        "charcoal",
+        "golden",
+        "scarlet",
+        "crimson",
+        "pale",
+        "bright",
+        "navy",
+        "ivory",
+        "silver",
+        "yellow",
+        "pink",
+        "purple",
+        "orange",
+        "beige",
+        "tan",
+        "blond",
+        "blonde",
+        "fair",
+        "深色",
+        "黑色",
+        "白色",
+        "红色",
+        "蓝色",
+        "灰色",
+        "金色",
+        "暗色",
+    }
+)
+_SIZE_WORDS = frozenset(
+    {
+        "small",
+        "large",
+        "long",
+        "short",
+        "little",
+        "big",
+        "fitted",
+        "loose",
+        "old",
+        "new",
+        "young",
+        "plain",
+        "simple",
+        "modest",
+        "tiny",
+        "wide",
+    }
+)
+_GENERIC_OUTFIT_WORDS = frozenset(
+    {"outfit", "attire", "clothing", "costume", "garment", "wardrobe"}
+)
+_MATCHES_CLOTHING_RE = re.compile(r"(?i)\bmatch(?:es|ed|ing)?\b|\bconsistent with\b|相符|一致|符合")
+
+
 def _outfit_content_words(text: str) -> set[str]:
     words = set(re.findall(r"[a-z]{3,}", (text or "").casefold()))
     words.update(re.findall(r"[\u3400-\u9fff]{2,}", text or ""))
     return {word for word in words if word not in _OUTFIT_STOPWORDS}
+
+
+def _specific_garments(text: str) -> set[str]:
+    """Garment nouns, not colors, sizes, or the generic word outfit."""
+    found = {match.group(0).casefold() for match in _GARMENT_WORD.finditer(text or "")}
+    for chunk in re.findall(r"[\u3400-\u9fff]{2,}", text or ""):
+        if chunk not in _COLOR_WORDS:
+            found.add(chunk)
+    return {token for token in found if token not in _GENERIC_OUTFIT_WORDS}
 
 
 def _visible_outfit_contradicts(
@@ -1506,15 +1656,22 @@ def _visible_outfit_contradicts(
     """
     forbidden = forbidden or []
     if not person.outfit:
+        # Emptiness is not permission to keep another scene's garment. A shared
+        # color, size, or other non-garment word is not that garment. A clause
+        # that says the visible clothing matches is not overridden by one.
         for clause in re.split(r"[.;。；\n]", review_text or ""):
             if not clause.strip() or not _has_unnegated_match(_GARMENT_WORD, clause):
                 continue
-            visible = _outfit_content_words(clause)
+            if _MATCHES_CLOTHING_RE.search(clause):
+                visible_garments = _specific_garments(clause)
+                if not any(visible_garments & _specific_garments(phrase) for phrase in forbidden):
+                    continue
+            visible_garments = _specific_garments(clause)
             for phrase in forbidden:
                 if phrase.casefold() in clause.casefold():
                     return True
-                words = _outfit_content_words(phrase)
-                if visible and words and (visible & words):
+                garments = _specific_garments(phrase)
+                if visible_garments and garments and (visible_garments & garments):
                     return True
         return False
     expected = _outfit_content_words(person.outfit)
@@ -1563,14 +1720,22 @@ def _hit_supports_panel(
         return False
     if _about_someone_else(state, name, subject, sentence):
         return False
-    if origin >= 0 and scene_jump_between(source, origin, start):
+    # A face or hair the source says did not change still belongs to a later
+    # scene. Clothing does not cross a scene break or a different story time.
+    stable_look = _stable_look_field(field, person, source)
+    if origin >= 0 and scene_jump_between(source, origin, start) and not stable_look:
         return False
     when = _sentence_scene_time(source, start, sentence)
-    if when and person.timeline and when != person.timeline:
-        if field in {"face", "hair"} and person.timeline == "present" and _look_is_stable(source):
+    if not timeline_accepts(person.timeline, when):
+        if stable_look:
             return True
         return False
     return True
+
+
+def _stable_look_field(field: str, person: PanelPerson, source: str) -> bool:
+    """Face and hair may follow the source across time; clothing stays put."""
+    return field in {"face", "hair"} and person.timeline == "present" and _look_is_stable(source)
 
 
 def _choose_scene_field(
@@ -1597,14 +1762,18 @@ def _choose_scene_field(
     origin = _panel_scene_origin(source, spec)
     evidence = row.stage_evidence.get(field) or {}
     ranked: list[tuple[tuple[int, int, int], str]] = []
+    stable_look = _stable_look_field(field, person, source)
     if origin >= 0:
         beat = spec.source_beat or ""
-        window = source[max(0, origin - 2000) : origin + len(beat) + 2000]
+        beat_end = origin + len(beat)
+        window = source[max(0, origin - 2000) : beat_end + 2000]
         for key, value in (mapping or {}).items():
             if not value or not _key_eligible(key, person):
                 continue
             quote = (evidence.get(key) or "").strip()
-            if not quote or not quote_in_text(quote, window):
+            # An unchanged face or hair may have been stated long before this
+            # scene. Clothing is only what this scene states, at or before the beat.
+            if not quote or (not stable_look and not quote_in_text(quote, window)):
                 continue
             base = key.split("@", 1)[0]
             if person.stage in YOUNG and base not in {person.stage, "default"}:
@@ -1612,7 +1781,9 @@ def _choose_scene_field(
                     continue
             distance = None
             for start, sentence in _quote_hits(source, quote):
-                if abs(start - origin) > 2000:
+                if field == "outfit" and start >= beat_end:
+                    continue
+                if not stable_look and abs(start - origin) > 2000:
                     continue
                 if not _hit_supports_panel(
                     state, source, origin, start, sentence, quote, name, subject, person, field

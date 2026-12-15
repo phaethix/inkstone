@@ -12,6 +12,7 @@ from core.agent.tools import (
     PanelReview,
     _enforce_locked_verdicts,
     _export,
+    _forbidden_outfit_phrases,
     _letter_pages,
     panel_prompt,
 )
@@ -604,3 +605,424 @@ def test_lettering_and_export_refuse_a_rejected_redraw_when_images_are_gone(tmp_
     assert "p1" in letter
     assert export.startswith("export refused:")
     assert "p1" in export
+
+
+def test_a_parenthetical_about_where_a_garment_came_from_keeps_it_on_the_wearer(tmp_path):
+    source = (
+        "When I was 30 years old, I wore a silk gown. "
+        "When I was 9 years old, I entered that school. "
+        "My old patched smock (remade from the dress Mother wore when Mother was "
+        "16 years old) had a square patch on the left. "
+        "I stand by the gate."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [
+        CharacterAsset(name="Mara", role="runner", l1_prompt="a runner"),
+        CharacterAsset(name="Mother", role="mother", l1_prompt="a mother"),
+    ]
+    state.bible = {
+        "Mara": BibleCharacter(
+            name="Mara",
+            gender="female",
+            role="runner",
+            stage_faces={"child": "a child", "teen": "a teenager", "adult": "a grown woman"},
+            stage_outfits={
+                "teen@past": "a patched smock with a square patch",
+                "adult@past": "a silk gown",
+            },
+            stage_evidence={
+                "outfit": {
+                    "teen@past": "patched smock…square patch on the left",
+                    "adult@past": "silk gown",
+                }
+            },
+        ),
+        "Mother": BibleCharacter(
+            name="Mother",
+            gender="female",
+            role="mother",
+            stage_faces={"adult": "a mother"},
+            stage_outfits={"adult@past": "a housedress"},
+            stage_evidence={"outfit": {"adult@past": "the dress Mother wore"}},
+        ),
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="past",
+            characters=["Mara"],
+            action="Mara stands by the gate.",
+            source_beat="I stand by the gate.",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert spec.resolved_cast["Mara"].stage == "child"
+    assert spec.resolved_cast["Mara"].age == 9
+    assert spec.resolved_cast["Mara"].outfit == "a patched smock with a square patch"
+    assert "patched smock" in prompt
+    assert "silk gown" not in prompt.lower()
+    assert "housedress" not in prompt.lower()
+    forbidden = " ".join(_forbidden_outfit_phrases(state, spec.resolved_cast, spec)).lower()
+    assert "patched smock" not in forbidden
+
+
+def test_a_stated_childhood_age_survives_when_the_panel_time_differs_from_the_beat(tmp_path):
+    source = (
+        "Today Mara waits at the station in a grey coat. "
+        "When I was 30 years old, I wore a silk gown. "
+        "When I was 9 years old, I gripped the patched smock."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Mara", role="runner", l1_prompt="a runner")]
+    state.bible = {
+        "Mara": BibleCharacter(
+            name="Mara",
+            gender="female",
+            role="runner",
+            stage_faces={"child": "a child", "adult": "a grown woman"},
+            stage_outfits={
+                "teen@past": "a patched smock",
+                "adult@past": "a silk gown",
+                "adult@present": "a grey coat",
+            },
+            stage_evidence={
+                "outfit": {
+                    "teen@past": "patched smock",
+                    "adult@past": "silk gown",
+                    "adult@present": "grey coat",
+                }
+            },
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="memory",
+            timeline="liminal",
+            characters=["Mara"],
+            action="A small hand grips the cloth.",
+            source_beat="When I was 9 years old, I gripped the patched smock.",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert spec.resolved_cast["Mara"].stage == "child"
+    assert spec.resolved_cast["Mara"].age == 9
+    assert spec.resolved_cast["Mara"].outfit == "a patched smock"
+    assert "patched smock" in prompt
+    assert "silk gown" not in prompt.lower()
+    assert "grey coat" not in prompt.lower()
+
+
+def test_a_neighboring_plan_label_does_not_drop_this_scenes_young_clothing(tmp_path):
+    source = (
+        "When I was 9 years old, I entered that school. "
+        "My old patched smock had a square patch on the left. "
+        "I stand by the gate. "
+        "Later, when I was 16 years old, I wore a silk gown."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Mara", role="runner", l1_prompt="a runner")]
+    state.bible = {
+        "Mara": BibleCharacter(
+            name="Mara",
+            gender="female",
+            role="runner",
+            stage_faces={"child": "a child", "teen": "a teenager", "adult": "a grown woman"},
+            stage_outfits={
+                "teen@past": "a patched smock with a square patch",
+                "adult@past": "a silk gown",
+            },
+            stage_evidence={
+                "outfit": {
+                    "teen@past": "patched smock",
+                    "adult@past": "silk gown",
+                }
+            },
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="past",
+            characters=["Mara@teen"],
+            action="Mara stands by the gate.",
+            source_beat="I stand by the gate.",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+    forbidden = " ".join(_forbidden_outfit_phrases(state, spec.resolved_cast, spec)).lower()
+
+    assert spec.resolved_cast["Mara"].stage == "child"
+    assert spec.resolved_cast["Mara"].age == 9
+    assert spec.resolved_cast["Mara"].outfit == "a patched smock with a square patch"
+    assert "patched smock" in prompt
+    assert "patched smock" not in forbidden
+    assert "silk gown" not in prompt.lower()
+
+    spec.resolved_cast = None
+    again = panel_prompt(state, spec)
+
+    assert spec.resolved_cast["Mara"].stage == "child"
+    assert spec.resolved_cast["Mara"].outfit == "a patched smock with a square patch"
+    assert "patched smock" in again
+
+
+def test_paraphrased_other_scene_clothing_leaves_the_sentence_and_the_next_panel(tmp_path):
+    source = (
+        "Years ago, Jory wore a brisk linen outfit and tipped a felt hat. "
+        "Today Jory steps off the suburban platform. "
+        "The envelope is blank.\n\n"
+        "He wore a fitted linen jacket with a felt hat on the platform."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Jory", role="clerk", l1_prompt="a clerk")]
+    state.bible = {
+        "Jory": BibleCharacter(
+            name="Jory",
+            gender="male",
+            role="clerk",
+            stage_faces={"adult": "a clerk"},
+            stage_outfits={"adult@past": "a fitted linen jacket with a felt hat"},
+            stage_evidence={"outfit": {"adult@past": "fitted linen jacket with a felt hat"}},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="platform",
+            timeline="present",
+            characters=["Jory"],
+            action=(
+                "A tall lean man in a fitted linen jacket steps off a suburban platform "
+                "into early-morning golden light, one hand holding a folded newspaper, "
+                "the other lifting his hat slightly"
+            ),
+            source_beat="Today Jory steps off the suburban platform.",
+        ),
+        PagePanelSpec(
+            panel_id="gate",
+            timeline="present",
+            characters=["Jory"],
+            action="The novelist in a neat linen outfit waits at the gate.",
+            source_beat="Today Jory steps off the suburban platform.",
+        ),
+        PagePanelSpec(
+            panel_id="envelope",
+            timeline="present",
+            characters=["Jory"],
+            action="Close-up of hands holding a blank envelope.",
+            source_beat="The envelope is blank.",
+        ),
+    )
+    platform, gate, envelope = state.pages.pages[0].panels
+
+    platform_prompt = panel_prompt(state, platform)
+    gate_prompt = panel_prompt(state, gate)
+    envelope.resolved_cast = None
+    envelope_prompt = panel_prompt(state, envelope)
+
+    assert "steps off a suburban platform" in platform_prompt
+    assert "holding a folded newspaper" in platform_prompt
+    assert "lifting his hat" in platform_prompt
+    assert "in steps" not in platform_prompt
+    assert "linen" not in platform_prompt.lower()
+    assert "waits at the gate" in gate_prompt
+    assert "in waits" not in gate_prompt
+    assert "linen" not in gate_prompt.lower()
+    assert envelope.resolved_cast["Jory"].outfit == ""
+    assert "linen" not in envelope_prompt.lower()
+    assert "jacket" not in envelope_prompt.lower()
+    assert "decorative" not in envelope_prompt.lower()
+    assert "indecipherable" not in envelope_prompt.lower()
+
+
+def test_a_recollection_keeps_this_scenes_clothing_and_not_a_later_face(tmp_path):
+    source = (
+        "Years ago Mara sat thin and hollow-cheeked beside the sickbed. "
+        "此刻 the child wore nothing except a plain shirt. "
+        "The next year Mara entered the hall bright-eyed and rouged, in a dark wool gown, "
+        "and his long golden hair caught the light. "
+        "Today Mara waits at the station."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [
+        CharacterAsset(name="Mara", role="mother", l1_prompt="a mother"),
+        CharacterAsset(name="Timo", role="son", l1_prompt="a son"),
+    ]
+    state.bible = {
+        "Mara": BibleCharacter(
+            name="Mara",
+            gender="female",
+            role="mother",
+            stage_faces={
+                "adult@past": "bright-eyed and rouged",
+                "adult@present": "thin and hollow-cheeked",
+            },
+            stage_hair={"adult@past": "long golden hair"},
+            stage_outfits={"adult@past": "a dark wool gown"},
+            stage_evidence={
+                "face": {
+                    "adult@past": "bright-eyed and rouged",
+                    "adult@present": "thin and hollow-cheeked",
+                },
+                "hair": {"adult@past": "long golden hair"},
+                "outfit": {"adult@past": "dark wool gown"},
+            },
+        ),
+        "Timo": BibleCharacter(
+            name="Timo",
+            gender="male",
+            role="son",
+            stage_faces={"child": "a small boy"},
+            stage_outfits={"child@past": "a plain shirt"},
+            stage_evidence={"outfit": {"child@past": "plain shirt"}},
+        ),
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="sickbed",
+            timeline="past",
+            characters=["Mara", "Timo"],
+            action="Mara's hand reaches into the plain shirt from below while Timo lies still.",
+            source_beat="此刻 the child wore nothing except a plain shirt.",
+        ),
+        PagePanelSpec(
+            panel_id="station",
+            timeline="present",
+            characters=["Mara"],
+            action="Mara waits at the station in a plain shirt and a dark wool gown.",
+            source_beat="Today Mara waits at the station.",
+        ),
+    )
+    sickbed, station = state.pages.pages[0].panels
+
+    sickbed_prompt = panel_prompt(state, sickbed)
+    station_prompt = panel_prompt(state, station)
+
+    assert sickbed.resolved_cast["Timo"].outfit == "a plain shirt"
+    assert "plain shirt" in sickbed_prompt
+    assert "from below" in sickbed_prompt
+    assert "into the from" not in sickbed_prompt
+    assert sickbed.resolved_cast["Mara"].face == "thin and hollow-cheeked"
+    assert "hollow-cheeked" in sickbed_prompt
+    assert "bright-eyed" not in sickbed_prompt.lower()
+    assert "wool gown" not in sickbed_prompt.lower()
+    assert "golden hair" not in sickbed_prompt.lower()
+    assert station.resolved_cast["Mara"].outfit == ""
+    assert "plain shirt" not in station_prompt.lower()
+    assert "wool gown" not in station_prompt.lower()
+    assert "Mara waits at the station" in station_prompt
+
+
+def test_a_distant_unchanged_face_is_kept_and_earlier_clothing_stays_out(tmp_path):
+    source = (
+        "Years ago, at their first meeting, Jory had a bright lively face and glossy dark hair "
+        "and wore a crimson cloak. "
+        + "The road goes on. " * 150
+        + "The next year the city changed. "
+        + "The road goes on. " * 20
+        + "His face was the same as it is today; he had not changed. "
+        "Today Jory waits at the station."
+    )
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Jory", role="clerk", l1_prompt="a clerk")]
+    state.bible = {
+        "Jory": BibleCharacter(
+            name="Jory",
+            gender="male",
+            role="clerk",
+            stage_faces={"adult@past": "a bright lively face"},
+            stage_hair={"adult@past": "glossy dark hair"},
+            stage_outfits={"adult@past": "a crimson cloak"},
+            stage_evidence={
+                "face": {"adult@past": "bright lively face"},
+                "hair": {"adult@past": "glossy dark hair"},
+                "outfit": {"adult@past": "crimson cloak"},
+            },
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="station",
+            timeline="present",
+            characters=["Jory"],
+            action="Jory waits at the station in a crimson cloak.",
+            source_beat="Today Jory waits at the station.",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+
+    prompt = panel_prompt(state, spec)
+
+    assert spec.resolved_cast["Jory"].face == "a bright lively face"
+    assert spec.resolved_cast["Jory"].hair == "glossy dark hair"
+    assert spec.resolved_cast["Jory"].outfit == ""
+    assert "bright lively face" in prompt
+    assert "glossy dark hair" in prompt
+    assert "crimson cloak" not in prompt.lower()
+    assert "Jory waits at the station" in prompt
+
+
+def test_a_shared_color_is_not_a_clothing_contradiction_when_the_outfit_is_empty(tmp_path):
+    source = "Years ago, Mara wore a dark wool gown. Today Mara waits at the station."
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [CharacterAsset(name="Mara", role="clerk", l1_prompt="a clerk")]
+    state.bible = {
+        "Mara": BibleCharacter(
+            name="Mara",
+            gender="female",
+            role="clerk",
+            stage_faces={"adult": "a clerk"},
+            stage_outfits={"adult@past": "a dark wool gown"},
+            stage_evidence={"outfit": {"adult@past": "dark wool gown"}},
+        )
+    }
+    state.pages = _page(
+        PagePanelSpec(
+            panel_id="station",
+            timeline="present",
+            characters=["Mara"],
+            action="Mara waits at the station.",
+            source_beat="Today Mara waits at the station.",
+        )
+    )
+    spec = state.pages.pages[0].panels[0]
+    prompt = panel_prompt(state, spec)
+    assert spec.resolved_cast["Mara"].outfit == ""
+
+    matched = _enforce_locked_verdicts(
+        PanelReview(
+            consistent=True,
+            note=(
+                "Face and era-appropriate cream blouse and dark skirt match the spec. dark hair."
+            ),
+            visible_action="cream collared blouse and charcoal skirt",
+            visible_people=[{"name": "Mara", "apparent_stage": "adult"}],
+        ),
+        state,
+        spec,
+        prompt,
+    )
+    assert matched.consistent and not matched.redraw
+
+    other_scene = _enforce_locked_verdicts(
+        PanelReview(consistent=True, note="Mara is wearing a dark wool gown."),
+        state,
+        spec,
+        prompt,
+    )
+    assert other_scene.redraw and not other_scene.consistent
+
+    garment = _enforce_locked_verdicts(
+        PanelReview(consistent=True, visible_action="Mara is wearing a wool gown."),
+        state,
+        spec,
+        prompt,
+    )
+    assert garment.redraw and not garment.consistent
