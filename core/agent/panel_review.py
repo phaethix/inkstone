@@ -75,7 +75,13 @@ def has_excess_people(text: str, planned: int, cast: dict[str, PanelPerson]) -> 
     return False
 
 
+# "adult rather than 13 to 15" names the other age in order to reject it.
+# That alternative is not the age the picture shows.
+_CONTRAST_ALTERNATIVE = re.compile(r"(?i)\b(?:rather than|instead of)\b.*$|而不是.*$")
+
+
 def _age_range(text: str) -> tuple[int, int] | None:
+    text = _CONTRAST_ALTERNATIVE.sub(" ", text or "")
     band = _BAND.search(text)
     if band:
         decade = band[2].lower()

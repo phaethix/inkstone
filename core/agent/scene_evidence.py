@@ -17,6 +17,14 @@ _WEARING = re.compile(
     r"(?:身穿|穿着|穿了|穿上|披着|身着|戴着)([^，。；！？]+)"
 )
 _WORN_TAIL = re.compile(r"(?i)\s+\b(?:in|on|at|with|by|beside|near)\b.*$")
+# The garment ends where the next posture or action begins. "wore a thin shift
+# and lay on the floor" stores the shift, not the lying down.
+_WORN_ACTION = re.compile(
+    r"(?i)\s+(?:and\s+)?(?:lay|lies|lying|sat|sits|sitting|stood|stands|standing|"
+    r"leaned|leans|leaning|waited|waits|waiting|knelt|kneels|kneeling)\b.*"
+    r"|[躺趴跪蹲].*"
+    r"|(?:坐|站|靠)[在着到].*"
+)
 _HAIR = re.compile(r"(?i)\bhair\b|头发|发丝|短发|长发|卷发|辫子|发髻")
 _FACE = re.compile(
     r"(?i)\b(?:face|eyes|freckles|cheeks|jaw|nose|chin|scar)\b|脸|面庞|眼睛|雀斑|下巴|疤"
@@ -306,6 +314,7 @@ def worn_phrase(text: str) -> str:
     phrase = (match.group(1) or match.group(2) or "").strip()
     phrase = re.split(r"[)）]", phrase, maxsplit=1)[0]
     phrase = re.split(r"(?:--|——|—)", phrase, maxsplit=1)[0]
+    phrase = _WORN_ACTION.sub("", phrase)
     return _WORN_TAIL.sub("", phrase).strip(" （(，,;；")
 
 
@@ -381,7 +390,7 @@ def scene_look(
         clause = _TIME_PREFIX.sub("", clause)
         clothing = _WEARING.search(clause)
         if clothing:
-            field, detail = "outfit", clothing[1] or clothing[2]
+            field, detail = "outfit", worn_phrase(clause) or clothing[1] or clothing[2]
         elif _HAIR.search(clause):
             field, detail = "hair", _description(clause, subject)
         elif _FACE.search(clause) and re.search(r"(?i)\b(?:had|has|with|was|is)\b|有", clause):
