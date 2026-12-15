@@ -156,6 +156,18 @@ def scene_time_at(source: str, start: int) -> str:
     return ""
 
 
+def narrative_moment(sentence: str) -> bool:
+    """True when now/此刻 means this moment in the open frame, not a new episode.
+
+    Sentence-initial "today" and words such as "nowadays" close the frame.
+    They are the story's present, not a return to the scene being told.
+    """
+    text = _neutral_time(sentence).strip()
+    if not text or _STORY_PRESENT.search(text) or _INITIAL_TODAY.search(text):
+        return False
+    return bool(_NARRATIVE_NOW.search(text) or _CONTRASTIVE_NOW.search(text))
+
+
 def scene_jump_between(source: str, left: int, right: int) -> bool:
     """True when a new scene, not a flashback marker, sits between two offsets.
 
@@ -393,8 +405,9 @@ def local_scene_look(
 
     A panel beat is often only the action sentence ("she waits at the door"),
     while the character's face, hair or clothing was stated a paragraph earlier
-    in the same continuous scene. A 2,000-character local window is still that
-    scene; an explicit time word in the quote's sentence still vetoes it.
+    or later in the same continuous scene. Text after the beat counts until a
+    scene jump. A 2,000-character local window is still that scene; an explicit
+    time word in the quote's sentence still vetoes it.
     """
     look = SceneLook()
     beat = (spec.source_beat or "").strip()
@@ -403,7 +416,13 @@ def local_scene_look(
     position = source.find(beat)
     if position < 0:
         return look
-    window = source[max(0, position - 2000) : position + len(beat)]
+    start = max(0, position - 2000)
+    end = position + len(beat)
+    tail = source[end : end + 2000]
+    jump = _SCENE_JUMP.search(tail)
+    if jump:
+        tail = tail[: jump.start()]
+    window = source[start:end] + tail
     for field, entries in evidence.items():
         for key, quote in entries.items():
             if key.split("@")[0] not in {stage, "default"}:
