@@ -458,7 +458,13 @@ def test_paraphrased_clothing_from_another_scene_is_not_kept_when_the_outfit_is_
             consistent=True,
             note="Mara stands at the station.",
             visible_action="Mara stands at the station.",
-            visible_people=[{"name": "Mara", "apparent_stage": "adult", "action": "stands at the station"}],
+            visible_people=[
+                {
+                    "name": "Mara",
+                    "apparent_stage": "adult",
+                    "action": "stands at the station",
+                }
+            ],
         ),
         state,
         spec,
