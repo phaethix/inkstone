@@ -470,12 +470,27 @@ def test_agent_letter_requires_confirm(tmp_path):
 
 def test_agent_export_reuses_the_checkpoint_and_gate_path(tmp_path):
     """The MCP export tool is the real local exporter, not a second pipeline."""
+    import asyncio
     import shutil
     from pathlib import Path
+
+    from core.agent.operator import load_state
+    from core.agent.tools import Decision, execute
+    from tests.test_agent_production import ScriptedChat
 
     fixture = Path(__file__).parent / "fixtures" / "agent_run"
     run_dir = tmp_path / "run"
     shutil.copytree(fixture, run_dir)
+
+    # A legacy keep without a shot or image inspection cannot authorize export.
+    args = {"run_dir": str(run_dir), "confirm": True, "format": "pdf"}
+    refused = _call_tool(McpServer(), "inkstone_agent_export", args)
+    assert refused["isError"] and "grounded shot" in _text(refused)
+    state = load_state(run_dir)
+    review = Decision(action="review_panel", panel_id="p1")
+    asyncio.run(execute(state, review, ScriptedChat([]), None))
+    assert state.panel("p1").reviewed_shot
+    state.save(run_dir / "agent_state.json")
 
     result = _call_tool(
         McpServer(),
@@ -497,6 +512,7 @@ def test_agent_plan_and_draw_reuse_the_director_tools_with_fake_providers(tmp_pa
     from PIL import Image
 
     from core.api import ChatProvider, ImageOutput
+    from tests.agent_responses import shot_response
 
     class PlanChat(ChatProvider):
         def __init__(self):
@@ -504,7 +520,9 @@ def test_agent_plan_and_draw_reuse_the_director_tools_with_fake_providers(tmp_pa
 
         async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
             self.calls += 1
-            assert tool_choice["function"]["name"] == "plan_comic_pages"
+            name = tool_choice["function"]["name"]
+            if name != "plan_comic_pages":
+                return shot_response(name, "A")
             return {
                 "unit_id": "u0",
                 "pages": [
@@ -557,7 +575,7 @@ def test_agent_plan_and_draw_reuse_the_director_tools_with_fake_providers(tmp_pa
     )
     assert drawn["isError"] is False
     assert "drew p1" in _text(drawn)
-    assert chat.calls == 1
+    assert chat.calls == 4  # plan, moment, depicted people, stated features
     assert image.calls == 1
     state = json.loads((tmp_path / "agent_state.json").read_text(encoding="utf-8"))
     assert state["panels"][0]["path"]

@@ -108,9 +108,9 @@ def run_plan(
     confirm: bool = False,
     chat=None,
 ) -> OperatorResult:
-    """Plan pages for an existing checkpoint; one chat call, same budgets/gates."""
+    """Plan and ground shots for an existing checkpoint under the same budgets/gates."""
     if not confirm:
-        return OperatorResult(False, "planning needs confirm=true; it spends a chat call")
+        return OperatorResult(False, "planning needs confirm=true; allow four chat calls")
     try:
         state = load_state(run_dir)
     except OperatorError as exc:
@@ -128,8 +128,10 @@ def run_plan(
     try:
         message = asyncio.run(execute(state, Decision(action="plan_pages"), counted, None))
     except ChatBudgetExceeded as exc:
+        state.save(Path(state.out_dir) / STATE_NAME)
         return OperatorResult(False, str(exc))
     except Exception as exc:  # noqa: BLE001 — the caller gets a readable failure
+        state.save(Path(state.out_dir) / STATE_NAME)
         return OperatorResult(False, f"plan failed: {type(exc).__name__}: {exc}")
     state.save(Path(state.out_dir) / STATE_NAME)
     AgentArtifacts(state).finish()
@@ -223,7 +225,9 @@ def run_export(run_dir: str | Path, *, fmt: str = "pdf", confirm: bool = False) 
     if reason:
         return OperatorResult(False, f"export refused: {reason}")
     message = export_checkpoint(state, fmt)
-    if message.startswith("exported "):
+    if message.startswith("exported ") or (
+        message.startswith("lettered ") and "; exported " in message
+    ):
         state.save(Path(state.out_dir) / STATE_NAME)
         AgentArtifacts(state).finish()
         return OperatorResult(True, message)

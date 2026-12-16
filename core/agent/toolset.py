@@ -156,7 +156,7 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
         "plan_pages",
         EmptyArgs,
         "Plan readable pages (panels and lettering) from the cast and read text. "
-        "Costs one chat call.",
+        "Allow four chat calls including source grounding.",
     ),
     ToolSpec(
         "render_panel",
@@ -166,7 +166,7 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "review_panel",
         ReviewPanelArgs,
-        "Look at a rendered panel and record whether it matches the cast.",
+        "Inventory and inspect the rendered panel against its shot. Normally two chat calls.",
     ),
     ToolSpec(
         "redraw_panel",

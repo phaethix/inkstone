@@ -11,6 +11,7 @@ from PIL import Image
 
 from core.agent.loop import fresh_state, run_comic_agent
 from core.api import ChatProvider, ImageOutput, ToolCall
+from tests.agent_responses import shot_response
 
 
 def _png_output() -> ImageOutput:
@@ -106,7 +107,7 @@ class TeamChat(ChatProvider):
                     }
                 ],
             }
-        raise AssertionError(f"unexpected tool {name}")
+        return shot_response(name, "叶文洁")
 
 
 def _run(tmp_path, chat, *, team=True, max_worker_turns=4, max_delegations=6):

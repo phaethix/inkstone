@@ -92,6 +92,7 @@ def fresh_state(
     if not chapters and source_text.strip():
         chapters = [ChapterRef(index=0, heading="", chars=len(source_text))]
     state = AgentState(
+        require_grounding=True,
         source_path=source_path,
         source_text=source_text,
         out_dir=out_dir,
@@ -131,6 +132,7 @@ async def run_comic_agent(
     ``answer`` is the user's reply to a previous ``ask_user``. It is recorded
     and the loop continues. The director sees that reply in the next state view.
     """
+    state.require_grounding = True
     touch_started(state)
     stop_path = resolve_stop_file(state, stop_file)
     artifacts = AgentArtifacts(state)

@@ -208,7 +208,7 @@ _TOOLS: tuple[Tool, ...] = (
     Tool(
         name="inkstone_agent_plan",
         description=(
-            "Plan pages for an existing director checkpoint using one chat call. "
+            "Plan and ground comic shots for an existing checkpoint. Allow four chat calls. "
             "Needs confirm=true; respects chat budget, deadline and stop file. "
             "No page plan is invented without the model response."
         ),
@@ -221,7 +221,7 @@ _TOOLS: tuple[Tool, ...] = (
                 },
                 "confirm": {
                     "type": "boolean",
-                    "description": "Must be true; planning spends a chat call",
+                    "description": "Must be true; planning spends chat calls",
                 },
             },
             "required": ["run_dir", "confirm"],

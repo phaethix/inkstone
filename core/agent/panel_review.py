@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core.agent.staging import BODY, YOUNG, mentions
 from core.comic.visual_bible import _age_from_text, _stage_for_age
-from core.schemas import PanelPerson
+from core.schemas import PanelPerson, ShotDecision, to_tool_schema
 
 
 class VisiblePerson(BaseModel):
@@ -17,6 +18,88 @@ class VisiblePerson(BaseModel):
     apparent_age: int | str | None = None
     action: str = ""
     outfit: str = ""
+    face: str = Field(default="", exclude_if=lambda value: not value)
+    hair: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class PixelInspection(BaseModel):
+    """Independent comparison, not a vote on the first reviewer's verdict."""
+
+    cast_supported: bool
+    action_matches: bool
+    people_match: bool
+    observations_match: bool
+    defects: list[str]
+    readable_text: list[str]
+
+
+async def inspect_panel(chat, image: str, shot: ShotDecision, inventory: dict) -> PixelInspection:
+    name = "inspect_panel"
+    tool = to_tool_schema(PixelInspection, name, "Check a comic image against a grounded shot")
+    instructions = """Inspect the actual image. First check cast_supported from the source
+moment and camera action alone: false if a depicted person is missing from the decision
+or an offscreen person was included. Do not change a correct cast to fit the picture.
+Then check action_matches (subject, framing, pose, action and setting), people_match
+(all and only those people, their own stage, age, gender, visible face, hair and
+clothing), and observations_match (the supplied observations are supported by the
+pixels AND agree with the shot). Compare meaning across languages. A partial view
+does not require an unseen face. Missing evidence is not a match. List real defects
+only. Report a clothing conflict only when the image shows a different garment.
+Transcribe every readable string; lettering comes later. Check unmarked surfaces
+and report inappropriate script even if illegible. Never assume the prompt was drawn."""
+    facts = shot.model_dump(exclude={"inputs", "caption"})
+    messages = [
+        {"role": "system", "content": instructions},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {"shot": facts, "observations": inventory}, ensure_ascii=False
+                    ),
+                },
+                {"type": "image_url", "image_url": {"url": image}},
+            ],
+        },
+    ]
+    raw = await chat.chat_function_call(
+        messages, [tool], {"type": "function", "function": {"name": name}}
+    )
+    return PixelInspection.model_validate(raw)
+
+
+def inventory_issues(
+    shot: ShotDecision, visible: list[VisiblePerson], action: str, inspection: PixelInspection
+) -> list[str]:
+    issues = list(inspection.defects)
+    if not action.strip() or not inspection.action_matches:
+        issues.append("visible action missing or different from the shot")
+    if not inspection.observations_match:
+        issues.append("observations disagree with the image or shot")
+    seen = {person.name: person for person in visible}
+    if (
+        not inspection.people_match
+        or len(seen) != len(visible)
+        or seen.keys() != shot.people.keys()
+    ):
+        issues.append("visible inventory does not confirm exactly the depicted people")
+    for name, person in shot.people.items():
+        observation = seen.get(name)
+        if observation is None:
+            continue
+        conflict = appearance_conflict(person, observation)
+        if conflict:
+            issues.append(f"{name}: visible {conflict} contradicts the shot")
+        if not person.focus:
+            if person.stage and observation.apparent_stage != person.stage:
+                issues.append(f"{name}: stage not confirmed")
+            if person.age is not None and not _age_range(str(observation.apparent_age)):
+                issues.append(f"{name}: age not observed")
+            for field in ("face", "hair", "outfit"):
+                if getattr(person, field) and not getattr(observation, field).strip():
+                    issues.append(f"{name}: {field} not observed")
+    return issues
 
 
 _NEGATED = re.compile(r"(?i)\b(?:no|not|without|never|neither)\b|没有|并非|无|不是")

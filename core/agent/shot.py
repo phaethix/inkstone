@@ -1,13 +1,7 @@
-"""One shot decision: the moment this panel depicts, then its drawable action.
+"""Legacy text-only previews for standalone specs without a director.
 
-The moment is decided before person, stage, or appearance. The planned action,
-the caption, and the source are read together. A stored beat is not that
-moment merely because it is verbatim source text. When the planned action is
-itself a different source sentence, that sentence is the moment, and later
-readers use it. A paraphrase of the caption's moment stays, including a
-paraphrase in another script with no shared words. Word overlap, a glossary
-hit, and a cue list are not the decision. A quotation, an age sentence, and a
-feeling sentence are not the drawn action.
+These lexical approximations cannot ground a translation or accept artwork.
+Production decisions and checkpoint migrations use ``core.agent.grounding``.
 """
 
 from __future__ import annotations

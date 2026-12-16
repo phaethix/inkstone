@@ -27,6 +27,7 @@ from core.schemas import (
     ComicPagePlanSet,
     PagePanelSpec,
 )
+from tests.agent_responses import shot_response
 from tests.test_agent_production import FakeImage
 
 
@@ -118,6 +119,7 @@ def test_ambiguous_cue_does_not_restore_later_locks_and_suffix_wins(tmp_path):
 
 def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
     state = _book(tmp_path)
+    state.chapters[0].text += " As a child Lina lifted a kite."
     spec = _panel()
     spec.timeline = ""
 
@@ -125,8 +127,19 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
         page = ComicPagePlan(page_id="page", timeline="past", panels=[spec])
         return ComicPagePlanSet(unit_id="unit", pages=[page])
 
+    class Ground:
+        async def chat_function_call(self, messages, tools, choice):
+            return shot_response(
+                choice["function"]["name"],
+                "Lina",
+                panel_id="kite",
+                sentence=3,
+                stage="child",
+                timeline="past",
+            )
+
     monkeypatch.setattr("core.agent.tools.plan_comic_pages", plan)
-    asyncio.run(_plan_pages(state, None))
+    asyncio.run(_plan_pages(state, Ground()))
     state = AgentState.model_validate_json(state.model_dump_json())
     spec = state.pages.pages[0].panels[0]
     assert spec.resolved_cast["Lina"].timeline == "past"
@@ -137,6 +150,8 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
 
     class Keep:
         async def chat_function_call(self, messages, tools, choice):
+            if choice["function"]["name"] == "inspect_panel":
+                return shot_response("inspect_panel", "Lina")
             assert "visible_people" in tools[0]["function"]["parameters"]["properties"]
             assert "stage: child" in messages[1]["content"][0]["text"]
             return {"consistent": True, "note": "matches", "stage_consistent": True}

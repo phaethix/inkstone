@@ -20,6 +20,7 @@ from core.agent.state import AgentState, PanelArt
 from core.agent.tools import _check_structure
 from core.api import ChatProvider, ImageOutput, ToolCall
 from core.schemas import ComicPagePlan, ComicPagePlanSet
+from tests.agent_responses import shot_response
 
 SOURCE = "第一章\n祥子望着骆驼。\n骆驼祥子笑了。"
 
@@ -134,7 +135,7 @@ class ScriptedChat(ChatProvider):
                     ],
                 }
             return self.reviews.pop(0)
-        raise AssertionError(f"unexpected tool {name}")
+        return shot_response(name, "祥子", sentence=2)
 
 
 def _run(tmp_path, chat, *, budget=4, max_turns=24, answer=None, **kwargs):
@@ -233,6 +234,7 @@ def test_alias_gate_blocks_export_until_a_human_decision(tmp_path):
             {"action": "extract_cast"},
             {"action": "plan_pages"},
             {"action": "render_panel", "panel_id": "p1"},
+            {"action": "review_panel", "panel_id": "p1"},
             {"action": "export"},
             {
                 "action": "resolve_alias",
@@ -284,6 +286,7 @@ def test_invented_lettering_is_dropped_rather_than_drawn(tmp_path):
             {"action": "extract_cast"},
             {"action": "plan_pages"},
             {"action": "render_panel", "panel_id": "p1"},
+            {"action": "review_panel", "panel_id": "p1"},
             {"action": "letter_pages"},
             {"action": "check_structure"},
             {"action": "ask_user", "question": "lettering drifted from the source; stop?"},
@@ -466,6 +469,7 @@ def test_export_formats_cbz_and_png(tmp_path):
                 {"action": "extract_cast"},
                 {"action": "plan_pages"},
                 {"action": "render_panel", "panel_id": "p1"},
+                {"action": "review_panel", "panel_id": "p1"},
                 {"action": "export", "export_format": fmt},
                 {"action": "finish", "summary": fmt},
             ]

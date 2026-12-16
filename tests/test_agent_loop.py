@@ -11,6 +11,7 @@ from PIL import Image
 
 from core.agent.loop import fresh_state, run_comic_agent
 from core.api import ChatProvider, ImageOutput, ToolCall
+from tests.agent_responses import shot_response
 
 
 def _png_output() -> ImageOutput:
@@ -100,7 +101,7 @@ class ScriptedChat(ChatProvider):
                     ],
                 }
             return self.reviews.pop(0)
-        raise AssertionError(f"unexpected tool {name}")
+        return shot_response(name, "叶文洁")
 
 
 def _run(tmp_path, chat, *, budget=4, max_turns=12, answer=None, source="叶文洁望着天线。"):

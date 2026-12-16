@@ -879,6 +879,14 @@ class ShotDecision(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     inputs: str = ""
+    # Old checkpoints have no numbered source binding. They need grounding
+    # before production, even when the old input fingerprint still matches.
+    grounded: bool = False
+    source_ids: list[int] = Field(default_factory=list)
+    context_ids: list[int] = Field(default_factory=list)
+    person_evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
+    setting: str = ""
+    blank_paper: bool = False
     timeline: Literal["present", "past", "liminal", ""] = ""
     source_beat: str = ""
     caption: str = ""

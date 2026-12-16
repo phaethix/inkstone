@@ -19,6 +19,7 @@ from PIL import Image
 from core.agent.loop import fresh_state, run_comic_agent
 from core.agent.state import AgentState
 from core.api import ChatProvider, ImageOutput, ToolCall
+from tests.agent_responses import shot_response
 
 SOURCE = "第一章\n叶文洁望着天线。"
 
@@ -82,7 +83,7 @@ def _stage_payload(name: str) -> dict:
         }
     if name == "reconcile_visual_bible":
         return {"merges": [], "stages": [], "keeps": [], "style_guide": "", "era": ""}
-    raise AssertionError(f"unexpected stage tool {name}")
+    return shot_response(name, "叶文洁", sentence=2)
 
 
 class ToolChat(ChatProvider):

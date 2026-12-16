@@ -12,6 +12,7 @@ from core import cli
 from core.agent.cli import run_agent_command
 from core.agent.state import AgentState
 from core.api import ChatProvider, ImageOutput
+from tests.agent_responses import shot_response
 
 SOURCE = "第一章\n叶文洁望着天线。"
 
@@ -70,7 +71,7 @@ class RateLimitChat(ChatProvider):
                     }
                 ],
             }
-        raise AssertionError(f"unexpected tool {name}")
+        return shot_response(name, "叶文洁", sentence=2)
 
 
 def _args(tmp_path):

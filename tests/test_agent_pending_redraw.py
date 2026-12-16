@@ -13,6 +13,7 @@ from core.agent.state import AgentState, PanelArt
 from core.agent.tools import Decision, _export, _finish, _letter_pages, _render, execute
 from core.api import ChatProvider, ImageOutput
 from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec
+from tests.agent_responses import shot_response
 
 
 class FakeImage:
@@ -145,6 +146,15 @@ def test_finish_allows_a_pending_redraw_when_max_redraws_is_used(tmp_path):
 
 class _ReviewChat(ChatProvider):
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
+        tool = tool_choice["function"]["name"]
+        if tool == "locate_shots":
+            return {"shots": [{"panel_id": key, "first": 1, "last": 1} for key in ("p1", "p2")]}
+        if tool == "stage_shots":
+            return {"shots": [{"panel_id": key, "people": []} for key in ("p1", "p2")]}
+        if tool == "inspect_panel":
+            return shot_response(tool, "")
+        if "Panel: p1\n" in messages[1]["content"][0]["text"]:
+            return {"consistent": False, "visible_action": "", "action_consistent": False}
         return {
             "consistent": True,
             "redraw": False,

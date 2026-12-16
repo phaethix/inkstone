@@ -99,6 +99,8 @@ class PanelArt(BaseModel):
     review_visible_people: list[dict] = Field(default_factory=list)
     review_visible_action: str = ""
     review_checks: dict[str, bool | None] = Field(default_factory=dict)
+    # Digest of the inspected image and the decision it was inspected against.
+    reviewed_shot: str = ""
     review_failed: bool = False
 
 
@@ -305,6 +307,9 @@ class AgentState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     schema_version: int = SCHEMA_VERSION
+    # In-memory standalone previews have no provider. Never use that preview
+    # resolver for a director run or to reconstruct an old checkpoint.
+    require_grounding: bool = Field(default=False, exclude=True)
     source_path: str = ""
     source_text: str = ""
     # Multi-chapter scaffolding: the original chapter index and heading for a
@@ -375,7 +380,9 @@ class AgentState(BaseModel):
 
     @classmethod
     def load(cls, path: Path) -> AgentState:
-        return cls.model_validate_json(path.read_text(encoding="utf-8"))
+        state = cls.model_validate_json(path.read_text(encoding="utf-8"))
+        state.require_grounding = True
+        return state
 
     # -- budgets ---------------------------------------------------------
 
@@ -513,13 +520,15 @@ class AgentState(BaseModel):
                 panels = []
                 for spec in page.panels:
                     art = self.panel(spec.panel_id)
+                    shot = spec.shot_decision
                     panels.append(
                         {
                             "panel_id": spec.panel_id,
                             "role": spec.role,
                             "shot": spec.shot,
-                            "action": spec.action,
-                            "characters": spec.characters,
+                            "action": shot.action if shot else spec.action,
+                            "characters": list(shot.people) if shot else spec.characters,
+                            "source_beat": shot.source_beat if shot else spec.source_beat,
                             "has_lettering": bool(spec.dialogue or spec.caption or spec.sfx),
                             "rendered": bool(art and art.path),
                             "reviewed": art.consistent is not None if art else False,
