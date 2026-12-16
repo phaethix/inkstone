@@ -80,16 +80,12 @@ def _same_decision(state: AgentState, spec: PagePanelSpec, poisoned: dict[str, P
     _resolve_cast(state, spec)
     fresh = _facts(spec)
 
-    spec.resolved_cast = {
-        name: person.model_copy(deep=True) for name, person in poisoned.items()
-    }
+    spec.resolved_cast = {name: person.model_copy(deep=True) for name, person in poisoned.items()}
     prompt = panel_prompt(state, spec)
     saved = _facts(spec)
 
     spec.shot_decision = None
-    spec.resolved_cast = {
-        name: person.model_copy(deep=True) for name, person in poisoned.items()
-    }
+    spec.resolved_cast = {name: person.model_copy(deep=True) for name, person in poisoned.items()}
     reviewed_action = _depicted_action(state, spec)
     _resolve_cast(state, spec)
     reviewed = _facts(spec)
@@ -242,9 +238,7 @@ def test_a_later_life_face_does_not_stay_on_a_younger_stage(tmp_path):
     state = _leda_state(tmp_path)
     spec = _leda_panel()
     state.pages = _page(spec)
-    poisoned = {
-        "Leda": _person("Leda", stage="child", age=12, face="hollow cheeks and deep lines")
-    }
+    poisoned = {"Leda": _person("Leda", stage="child", age=12, face="hollow cheeks and deep lines")}
 
     facts, prompt = _same_decision(state, spec, poisoned)
     face = (facts[5]["Leda"][2] or "").lower()
