@@ -67,7 +67,7 @@ from core.agent.scene_evidence import (
     timeline_accepts,
     worn_phrase,
 )
-from core.agent.shot import depicts_moment, moment_action
+from core.agent.shot import depicts_moment, settle_moment
 from core.agent.staging import (
     YOUNG,
     Subject,
@@ -1965,7 +1965,7 @@ def _quote_hits(source: str, quote: str) -> list[tuple[int, str]]:
 _FACE_CUE = re.compile(
     r"(?i)\b(?:face|eyed|eyes|freckles|cheeks?|jaw|nose|chin|scar|complexion|"
     r"rouged|hollow)\b"
-    r"|脸|面容|面庞|眼睛|雀斑|脸颊|下巴|疤|憔悴|妩媚|腼腆"
+    r"|脸|面容|面庞|眼睛|雀斑|脸颊|下巴|疤|憔悴"
 )
 _HAIR_CUE = re.compile(
     r"(?i)\b(?:hair|braids?|curls?|bun|beard|ponytail|bangs|fringe|locks)\b"
@@ -2035,14 +2035,16 @@ def _descriptive_clause(clause: str) -> bool:
     if _FACE_CUE.search(text) or _HAIR_CUE.search(text):
         return True
     if _has_cjk(text):
+        # A degree complement or 已经 states a condition. Leftover characters
+        # do not: an action clause is not a face, and a demeanor word is not
+        # a face noun.
         if _CJK_DEGREE.search(text):
             return True
         if _CJK_EVENT.search(text):
             return False
         if "已经" in text:
             return True
-        stripped = re.sub(r"[他她我你您它其这那的了着过在是]", "", text)
-        return _has_cjk(stripped)
+        return False
     if _english_finite_event(text):
         return False
     return bool(re.search(r"[A-Za-z]{3,}", text))
@@ -2811,7 +2813,76 @@ def _resolve_person(
         if not look.outfit:
             outfit = _filter_forbidden_outfit(state, outfit, scene)
         person.outfit = _identity_text(outfit, keep_outfit=True)
+    person.face = _stored_look("face", person.face)
+    person.hair = _stored_look("hair", person.hair)
+    person.outfit = _stored_look("outfit", person.outfit)
     return person
+
+
+def _held_object(text: str) -> bool:
+    """A clause that handles an object, rather than a face, hair, or garment."""
+    return bool(
+        re.search(
+            r"(?i)\b(?:hold(?:ing|s)?|grip(?:ping|s|ped)?|lift(?:ing|s|ed)?|"
+            r"tip(?:ping|s|ped)?|clutch(?:ing|es|ed)?|carry(?:ing|ies|ied)?)\s+"
+            r"(?:(?:his|her|their|the|a|an|my)\s+)?[a-z]",
+            text or "",
+        )
+    )
+
+
+def _cjk_action_clause(text: str) -> bool:
+    """A Chinese event clause, not a condition and not a look."""
+    if not text or not _has_cjk(text):
+        return False
+    if _CJK_DEGREE.search(text) or "已经" in text:
+        return False
+    if _FACE_CUE.search(text) or _HAIR_CUE.search(text) or _outfit_described(text):
+        return False
+    return bool(_CJK_EVENT.search(text))
+
+
+def _look_fragment(value: str) -> bool:
+    if _is_placeholder_lock(value):
+        return True
+    return len(re.sub(r"[^A-Za-z\u3400-\u9fff]", "", value or "")) < 2
+
+
+def _narrated_action(text: str) -> bool:
+    """Someone does something. An adjective such as ``distinguished`` does not."""
+    if _THIRD_PERSON.search(text or ""):
+        return True
+    return bool(
+        _IRREGULAR_EVENT.search(text or "")
+        and re.search(r"(?i)\b(?:he|she|they|[A-Z][a-z]+)\b", text or "")
+    )
+
+
+def _stored_look(field: str, value: str) -> str:
+    """Keep a look. Drop a fragment or an action stored in its place.
+
+    A garment phrase stays on outfit. A face or hair noun stays on that field.
+    A condition with no finite verb stays, including a noun phrase the source
+    stated for hair. An action clause does not become the look.
+    """
+    value = (value or "").strip()
+    if not value or _look_fragment(value):
+        return ""
+    action = _narrated_action(value) or _held_object(value) or _cjk_action_clause(value)
+    if not action:
+        return value
+    if field == "outfit" and (
+        worn_phrase(value)
+        or _garment_tokens(value)
+        or _GARMENT_PHRASE_RE.search(value)
+        or _OUTFIT_CUE.search(value)
+    ):
+        return value
+    if field == "face" and _FACE_CUE.search(value):
+        return value
+    if field == "hair" and _HAIR_CUE.search(value):
+        return value
+    return ""
 
 
 def _panel_subjects(state: AgentState, spec: PagePanelSpec):
@@ -2831,12 +2902,16 @@ def _panel_subjects(state: AgentState, spec: PagePanelSpec):
     if any(name not in known and young_role(name) for name in depicted):
         other_roles = any(not young_role(match[0]) for match in _EXTRA_PERSON_RE.finditer(action))
         focused = focused or not (_ADULT_NOUN_RE.search(action) or other_roles)
+    beat = spec.source_beat or ""
+    caption = spec.caption or ""
     subjects = {
         name: known[name]
         for name in refs
         if not focused
         or name in depicted
         or known[name].mentioned(action)
+        or known[name].mentioned(beat)
+        or known[name].mentioned(caption)
         or (known[name].role and mentions(action, known[name].role))
         or pronoun_refers_to(action, name, known, set(refs))
     }
@@ -3060,19 +3135,20 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
 
     The moment is fixed before appearance. A saved cast is replaced whenever
     it is not this record. ``verify`` does not select a second resolution.
+    A quotation, an age, or a feeling is not restored when the moment has no
+    drawable action. A redraw note is not an input.
     """
+    source = state.read_text() or state.source_text or ""
     _normalize_shot_inputs(state, spec)
+    planned = spec.action
+    span, drawn = settle_moment(source, spec.source_beat, spec.caption or "", _scene_action(spec))
+    if span:
+        spec.source_beat = span
     digest = _shot_digest(state, spec)
     cached = spec.shot_decision
     if cached is not None and cached.inputs == digest:
         _install_shot(spec, cached)
         return cached
-    source = state.read_text() or state.source_text or ""
-    planned = spec.action
-    planned_scene = _scene_action(spec)
-    drawn = moment_action(source, spec.source_beat, spec.caption or "", planned_scene)
-    if not drawn:
-        drawn = planned_scene
     spec.action = drawn
     try:
         cast, roles, evidence = _decide_cast(state, spec)
@@ -3300,6 +3376,13 @@ def _filter_redraw_note(state: AgentState, spec: PagePanelSpec, note: str) -> st
                 continue
         # Do not replace action-stated clothing with the derived outfit lock.
         if _OVERRIDE_OUTFIT_RE.search(clause) or _WEAR_OVERRIDE_RE.search(clause):
+            continue
+        # A quotation stripped out of a note leaves a broken instruction.
+        # "keep the coat" and "keep the face" are long enough to stay.
+        letters = re.sub(r"[^A-Za-z0-9\u3400-\u9fff]", "", clause)
+        if len(letters) < 8:
+            continue
+        if re.fullmatch(r"(?i)\s*(?:redraw|fix|instruction|note)\s*:?\s*", clause):
             continue
         kept.append(clause)
     return ", ".join(kept)
@@ -3767,11 +3850,6 @@ def _unexpected_child(note: str, cast: dict[str, PanelPerson], roles: list[str])
     return False
 
 
-def _observed_action(review: PanelReview) -> str:
-    parts = [review.visible_action, *(person.action for person in review.visible_people)]
-    return " ".join(part.strip() for part in parts if part and part.strip())
-
-
 def _shot_action(spec: PagePanelSpec | None) -> str:
     if spec is None:
         return ""
@@ -3783,18 +3861,26 @@ def _shot_action(spec: PagePanelSpec | None) -> str:
 def _action_findings(
     state: AgentState, spec: PagePanelSpec, review: PanelReview
 ) -> tuple[str, str]:
-    """A missing action is unconfirmed. A different moment is a contradiction."""
+    """A missing action is unconfirmed. A different moment is a contradiction.
+
+    Each reported action is judged on its own. Joining them would hide a
+    sentence that is another moment's wording.
+    """
     expected = _shot_action(spec).strip()
     if not expected:
         return "", ""
-    observed = _observed_action(review)
-    if not observed:
+    parts = [
+        part.strip()
+        for part in (review.visible_action, *(person.action for person in review.visible_people))
+        if part and part.strip()
+    ]
+    if not parts:
         return "", "unconfirmed visible action"
     decision = spec.shot_decision
     source = state.read_text() or state.source_text or ""
     beat = decision.source_beat if decision is not None else spec.source_beat
     caption = decision.caption if decision is not None else (spec.caption or "")
-    if not depicts_moment(source, beat, caption, observed):
+    if any(not depicts_moment(source, beat, caption, part) for part in parts):
         return "the visible action shows a different moment", ""
     return "", ""
 

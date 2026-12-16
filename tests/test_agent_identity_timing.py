@@ -2464,12 +2464,15 @@ def test_an_english_action_of_a_different_place_is_not_drawn_over_another_langua
     same.resolved_cast = None
     same_prompt = panel_prompt(state, same)
 
-    assert "车站" in wrong_prompt or beat in wrong_prompt
-    assert "armchair" not in wrong_prompt.lower()
-    assert "study" not in wrong_prompt.lower()
+    # The English sentence is not the wording of either Chinese sentence.
+    # Lack of overlap does not paste the station sentence over the armchair.
+    assert wrong.shot_decision.action == "Nia leans back in an armchair in the suburban study."
+    assert "车站" not in wrong.shot_decision.action
+    assert "armchair" in wrong_prompt.lower()
     assert "station" in same_prompt.lower()
     assert "buys a paper" in same_prompt.lower()
     assert same.caption == beat
+    assert same.shot_decision.action == "Nia returns that morning and buys a paper at the station."
 
 
 def test_prod_restores_a_depicted_person_missing_from_the_saved_cast(tmp_path):
@@ -2535,10 +2538,14 @@ def test_an_english_action_of_a_later_room_follows_the_chinese_beat(tmp_path):
 
     prompt = panel_prompt(state, spec)
 
-    assert beat in prompt or "桥" in prompt
-    assert "tavern" not in prompt.lower()
-    assert "courtyard" not in prompt.lower()
+    # "walks into the tavern courtyard" is not the wording of either sentence.
+    # The bridge sentence stays the moment. It is not pasted over the action.
+    assert spec.shot_decision.action == "She walks into the tavern courtyard."
+    assert "走进" not in spec.shot_decision.action
+    assert "tavern" in prompt.lower()
+    assert "courtyard" in prompt.lower()
     assert spec.caption == beat
+    assert spec.shot_decision.source_beat == beat
 
 
 def test_an_english_paraphrase_of_the_same_chinese_moment_stays(tmp_path):
@@ -2602,10 +2609,13 @@ def test_a_later_place_follows_the_beat_when_only_that_place_is_accounted_for(tm
 
     prompt = panel_prompt(state, spec)
 
-    assert "桥" in prompt
-    assert "河" in prompt
-    assert "carriage" not in prompt.lower()
+    # "rides in the closed carriage" shares no wording with either sentence.
+    # The action stays. The bridge sentence is not pasted in its place.
+    assert spec.shot_decision.action == "She rides in the closed carriage."
+    assert "马车" not in spec.shot_decision.action
+    assert "carriage" in prompt.lower()
     assert spec.caption == beat
+    assert spec.shot_decision.source_beat == beat
 
 
 def test_a_saved_face_stated_as_a_condition_is_not_cleared(tmp_path):

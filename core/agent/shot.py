@@ -1,74 +1,34 @@
-"""One shot decision: the moment, then the action that depicts it.
+"""One shot decision: the moment this panel depicts, then its drawable action.
 
-The moment is the panel's source beat and caption, in the scene they belong
-to. A sentence elsewhere is not this moment because it shares words. Word
-overlap, including a cross-script gloss, may show that a sentence says a
-word. It is not the decision, and a larger overlap does not win.
+The moment is the panel's source beat and caption. A planned action belongs to
+another moment only when its physical clauses are the wording of one other
+source sentence. Word overlap, a glossary hit, and a larger shared vocabulary
+are not the decision. A paraphrase stays even when the words do not overlap,
+including a paraphrase in another script. A quotation, an age sentence, and a
+feeling sentence are not the drawn action. The replacement is this moment's
+own drawable action, never the other sentence and never the raw quotation.
 """
 
 from __future__ import annotations
 
 import re
 
-from core.agent.lexicon import accounted
-
 _SENTENCE = re.compile(r"[^.!?。！？\n]+[.!?。！？\n]?")
-_FUNCTION = frozenset(
-    """
-    that this with from into then when were have been while after before
-    about their there where which inside outside under over again still
-    them your yours
-    """.split()
+_QUOTED = re.compile(r"“[^”]*”|「[^」]*」|\"[^\"]*\"|‘[^’]*’|(?<!\w)'[^']*'")
+_CLAUSE = re.compile(r"\s*(?:;|；)\s*|\s+(?:and|while)\s+|并且|同时", re.I)
+_AGE = re.compile(
+    r"(?i)\b\d{1,3}\s*[- ]?\s*(?:years?\s+old|year-old)\b|\baged?\s+\d{1,3}\b|\d{1,3}\s*岁"
 )
-
-
-def _has_latin(text: str) -> bool:
-    return bool(re.search(r"[A-Za-z]", text or ""))
-
-
-def _has_cjk(text: str) -> bool:
-    return bool(re.search(r"[\u3400-\u9fff]", text or ""))
-
-
-def _scripts_differ(left: str, right: str) -> bool:
-    return (_has_latin(left) and not _has_cjk(left) and _has_cjk(right)) or (
-        _has_cjk(left) and not _has_latin(left) and _has_latin(right)
-    )
-
-
-def _name_tokens(text: str) -> set[str]:
-    """Capitalized words inside a sentence are names, not the event."""
-    names: set[str] = set()
-    for sentence in re.split(r"[.!?。！？]+", text or ""):
-        words = re.findall(r"[A-Za-z]+", sentence.strip())
-        for index, word in enumerate(words):
-            if index and word[:1].isupper():
-                names.add(word.casefold())
-    return names
-
-
-def _known_names(*texts: str) -> set[str]:
-    names: set[str] = set()
-    for text in texts:
-        names |= _name_tokens(text)
-    return names
-
-
-def _content_tokens(text: str) -> set[str]:
-    """Event words as they occur, including a name the action itself dropped."""
-    words = {word.casefold() for word in re.findall(r"[A-Za-z]{4,}", text or "")}
-    words -= _FUNCTION
-    words.update(re.findall(r"[\u3400-\u9fff]{2}", text or ""))
-    return words
-
-
-def event_cues(text: str) -> set[str]:
-    """Words that can say what happens. Names and function words do not."""
-    cues = {word.casefold() for word in re.findall(r"[A-Za-z]{4,}", text or "")}
-    cues -= _FUNCTION
-    cues -= _name_tokens(text)
-    cues.update(re.findall(r"[\u3400-\u9fff]{2}", text or ""))
-    return cues
+_FEELING = re.compile(r"(?i)\b(?:feel(?:s|ing)?|felt|afraid|fear(?:s|ed)?)\b|感到|觉得|害怕|恐惧")
+_COPULA = re.compile(r"(?i)\b(?:is|am|are|was|were|been|be|being|seem(?:s|ed)?|appear(?:s|ed)?)\b")
+# A finite verb shows the clause is not only an age or a feeling. A noun that
+# ends in -ing, such as a landing, is not a verb and does not keep the clause.
+_FINITE = re.compile(r"(?i)\b[a-z]{3,}(?:ed|es)\b|\b[a-z]{4,}s\b")
+_IRREGULAR = re.compile(
+    r"(?i)\b(?:sat|sits|stood|went|came|lay|held|bought|brought|took|gave|"
+    r"ran|saw|left|found|got|spoke|told|began|fed|rode|wore|made|said)\b"
+)
+_CJK_PRONOUN = re.compile(r"[他她我你您它其这那的了着过是在有]")
 
 
 def _sentences(source: str) -> list[str]:
@@ -103,102 +63,172 @@ def moment_text(beat: str, caption: str) -> str:
     return "\n".join(parts)
 
 
+def _span(text: str) -> str:
+    """Wording with quotes, case, and punctuation removed."""
+    text = _QUOTED.sub(" ", text or "")
+    text = text.casefold()
+    text = re.sub(r"[^a-z0-9\u3400-\u9fff]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _clauses(text: str) -> list[str]:
+    return [part.strip() for part in _CLAUSE.split(text or "") if part.strip()]
+
+
+def _cjk_residue(text: str) -> int:
+    """CJK characters left after pronouns. English residue does not count."""
+    stripped = _CJK_PRONOUN.sub("", text or "")
+    return len(re.findall(r"[\u3400-\u9fff]", stripped))
+
+
+def _has_action_verb(text: str) -> bool:
+    if _IRREGULAR.search(text or ""):
+        return True
+    return bool(_FINITE.search(text or ""))
+
+
+def _age_only(clause: str) -> bool:
+    if not _AGE.search(clause or ""):
+        return False
+    rest = _COPULA.sub(" ", _AGE.sub(" ", clause))
+    if _has_action_verb(rest):
+        return False
+    return _cjk_residue(rest) < 2
+
+
+def _feeling_only(clause: str) -> bool:
+    if not _FEELING.search(clause or ""):
+        return False
+    rest = _COPULA.sub(" ", _FEELING.sub(" ", clause))
+    if _has_action_verb(rest):
+        return False
+    return _cjk_residue(rest) < 2
+
+
+def _drawable(text: str) -> str:
+    """Drop a quotation, an age sentence, and a feeling sentence.
+
+    A speech frame that introduces a quotation stays. A clause that also
+    narrates a physical action stays. "fill the frame" stays: a clause does
+    not have to contain a verb to be drawn.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"\s+", " ", _QUOTED.sub(" ", raw)).strip()
+    kept: list[str] = []
+    dropped = stripped != raw
+    for clause in _clauses(stripped):
+        cleaned = clause.strip(" ,;；.。")
+        if not cleaned or not re.search(r"[A-Za-z\u3400-\u9fff]", cleaned):
+            dropped = True
+            continue
+        if _age_only(cleaned) or _feeling_only(cleaned):
+            dropped = True
+            continue
+        kept.append(cleaned)
+    if not kept:
+        return ""
+    if not dropped:
+        return raw
+    return " and ".join(kept)
+
+
+def _physical_clauses(text: str) -> list[str]:
+    """Clauses long enough that their wording can identify one sentence."""
+    found: list[str] = []
+    for clause in _clauses(_QUOTED.sub(" ", text or "")):
+        if _age_only(clause) or _feeling_only(clause):
+            continue
+        span = _span(clause)
+        if len(span) >= 8:
+            found.append(span)
+    return found
+
+
 def _in_moment(sentence: str, moment: str) -> bool:
-    left = (sentence or "").strip()
-    right = (moment or "").strip()
+    left = _span(sentence)
+    right = _span(moment)
     if not left or not right:
         return False
     return left in right or right in left
 
 
-def _same_script_hits(cues: set[str], sentence: str) -> set[str]:
-    words = {word.casefold() for word in re.findall(r"[A-Za-z]{4,}", sentence or "")}
-    words.update(re.findall(r"[\u3400-\u9fff]{2}", sentence or ""))
-    lowered = (sentence or "").casefold()
-    return {cue for cue in cues if cue in words or cue in lowered}
+def _other_sentence(source: str, moment: str, planned: str) -> str:
+    """The one other sentence whose wording is this action, or empty.
 
-
-def expressed(cues: set[str], sentence: str, action: str) -> set[str]:
-    """Cues this sentence says.
-
-    Across scripts the glossary is a membership hint. The caller does not
-    compare how many cues two sentences say.
+    Containment is the sentence as written. Overlap, a gloss, and a shared
+    noun do not count. Two sentences that both contain the wording are not
+    a decision.
     """
-    if not cues or not sentence:
-        return set()
-    if _scripts_differ(action, sentence):
-        english = {cue for cue in cues if cue.isascii()}
-        if english and _has_cjk(sentence):
-            return set(accounted(english, sentence))
-        return set()
-    return _same_script_hits(cues, sentence)
-
-
-def _retells(cues: set[str], sentence: str) -> bool:
-    """True when this sentence states the action's event, not one shared noun."""
-    if not cues or not sentence:
-        return False
-    return cues <= _content_tokens(sentence)
-
-
-def _other_script(action: str, moment: str, source: str) -> bool:
-    if _scripts_differ(action, moment):
-        return True
+    if not _span(moment):
+        return ""
+    clauses = _physical_clauses(planned)
+    if not clauses:
+        return ""
+    found = ""
     for sentence in _sentences(source):
         if _in_moment(sentence, moment):
             continue
-        if _scripts_differ(action, sentence):
-            return True
-    return False
+        span = _span(sentence)
+        if not span or not all(clause in span for clause in clauses):
+            continue
+        if found:
+            return ""
+        found = sentence.strip()
+    return found
+
+
+def _pinned(beat: str, caption: str, focal: str) -> bool:
+    caption = (caption or "").strip()
+    focal = (focal or "").strip()
+    if not caption or not focal:
+        return False
+    return caption in focal or focal in caption
+
+
+def settle_moment(source: str, beat: str, caption: str, planned: str) -> tuple[str, str]:
+    """The source span this panel shows, and the drawable action of that span.
+
+    The caption names the moment when it is that span. An action that is
+    another sentence's wording keeps that sentence as the span only when the
+    caption does not pin a different moment. An omitted beat that a word score
+    filled in is the same kind of span: the action's own sentence replaces it
+    when the caption does not pin. The drawn action is never the other
+    sentence pasted over a pinned moment, and it is never a quotation, an age,
+    or a feeling.
+    """
+    planned = (planned or "").strip()
+    beat = (beat or "").strip()
+    caption = (caption or "").strip()
+    focal = (action_of_moment(beat, caption) or beat or caption).strip()
+    pinned = _pinned(beat, caption, focal)
+    other = _other_sentence(source, focal, planned)
+    drawn_planned = _drawable(planned)
+    if other and pinned:
+        return focal, _drawable(focal)
+    if other:
+        return other, drawn_planned
+    if drawn_planned:
+        return focal, drawn_planned
+    return focal, _drawable(focal)
 
 
 def moment_action(source: str, beat: str, caption: str, planned: str) -> str:
-    """Keep a paraphrase of this moment. Replace an action that shows another.
-
-    The replacement is the moment's own action. It is not whichever source
-    sentence shares more words, and it is not the raw beat when the caption
-    has already named the sentence this panel shows.
-
-    Across scripts, a glossary hit is only a hint that a sentence says the
-    action's event. A sentence that says it while this moment says none of it
-    is another moment. A larger overlap does not win. Inside one script, the
-    action is another moment only when that sentence states every event cue.
-    A shared garment or place word does not.
-    """
-    planned = (planned or "").strip()
-    if not planned:
-        return planned
-    moment = moment_text(beat, caption)
-    if not moment:
-        return planned
-    cues = event_cues(planned) - _known_names(planned, source, moment)
-    if not cues:
-        return planned
-    if _other_script(planned, moment, source):
-        moment_hits = expressed(cues, moment, planned)
-        elsewhere: set[str] = set()
-        for sentence in _sentences(source):
-            if _in_moment(sentence, moment):
-                continue
-            elsewhere |= expressed(cues, sentence, planned)
-        # Membership, not a count: another moment says the event and this one
-        # does not. Hits on both sides stay with the planned paraphrase.
-        if elsewhere - moment_hits and not moment_hits:
-            return action_of_moment(beat, caption) or planned
-        return planned
-    if _retells(cues, moment):
-        return planned
-    for sentence in _sentences(source):
-        if _in_moment(sentence, moment):
-            continue
-        if _retells(cues, sentence):
-            return action_of_moment(beat, caption) or planned
-    return planned
+    """The drawable action of the moment ``settle_moment`` chooses."""
+    _span_text, drawn = settle_moment(source, beat, caption, planned)
+    return drawn
 
 
 def depicts_moment(source: str, beat: str, caption: str, action: str) -> bool:
-    """Whether this text depicts the beat and caption, not another sentence."""
+    """Whether this text depicts the beat and caption, not another sentence.
+
+    Empty text, a quotation, an age sentence, and a feeling sentence do not
+    depict a drawable action. A paraphrase does, even with no shared words.
+    Another sentence's wording does not.
+    """
     text = (action or "").strip()
-    if not text:
+    if not text or not _drawable(text):
         return False
-    return moment_action(source, beat, caption, text) == text
+    moment = action_of_moment(beat, caption) or (beat or "").strip() or (caption or "").strip()
+    return not _other_sentence(source, moment, text)

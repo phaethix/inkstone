@@ -133,7 +133,13 @@ def _leda_panel() -> PagePanelSpec:
     )
 
 
-def test_a_later_cross_language_action_follows_the_beat_sentence(tmp_path):
+def test_a_cross_language_action_is_not_replaced_by_the_beat_sentence(tmp_path):
+    """Shared words are not required, and their absence does not paste the beat.
+
+    The English sentence is not the wording of either Chinese sentence. The
+    caption pins the ferry sentence as the moment. The planned action stays.
+    The ferry sentence is not copied into the action.
+    """
     state = AgentState(out_dir=str(tmp_path), source_text=CROSS_SOURCE)
     state.characters = [CharacterAsset(name="Bram", role="clerk", l1_prompt="a clerk")]
     state.bible = {
@@ -158,11 +164,11 @@ def test_a_later_cross_language_action_follows_the_beat_sentence(tmp_path):
 
     facts, prompt = _same_decision(state, spec, poisoned)
 
-    assert facts[4] == FERRY
+    assert facts[4] == LATER_ACTION
+    assert FERRY not in facts[4]
     assert "账册" not in facts[4]
-    assert "ledger" not in prompt.lower()
-    assert "glasshouse" not in prompt.lower()
-    assert "船票" in prompt
+    assert "ledger" in prompt.lower()
+    assert facts[2] == FERRY
     assert spec.caption == FERRY
     assert spec.action == LATER_ACTION
 
@@ -367,3 +373,309 @@ def test_a_prompt_that_contradicts_the_shot_is_not_accepted(tmp_path):
 
     assert result.redraw
     assert result.consistent is False
+
+
+def _kiln_state(tmp_path, source: str, names: tuple[str, ...] = ("Iona",)) -> AgentState:
+    state = AgentState(out_dir=str(tmp_path), source_text=source)
+    state.characters = [
+        CharacterAsset(name=name, role="keeper", l1_prompt="a keeper") for name in names
+    ]
+    state.bible = {
+        name: BibleCharacter(
+            name=name,
+            gender="female",
+            role="keeper",
+            stage_faces={"adult": "a square jaw", "child": "a round face"},
+        )
+        for name in names
+    }
+    return state
+
+
+def test_a_quotation_is_not_the_drawn_action(tmp_path):
+    spoken = 'Iona said, "The kiln is still hot".'
+    later = "The next year she buys a ticket and sits in the tram."
+    state = _kiln_state(tmp_path, spoken + " " + later)
+    spec = PagePanelSpec(
+        panel_id="kiln",
+        timeline="past",
+        characters=["Iona"],
+        action=later,
+        source_beat=spoken,
+        caption=spoken,
+    )
+    state.pages = _page(spec)
+    poisoned = {"Iona": _person("Iona", timeline="past", stage="adult")}
+
+    facts, prompt = _same_decision(state, spec, poisoned)
+    action = facts[4]
+
+    assert "said" in action
+    assert "kiln" not in action
+    assert "hot" not in action
+    assert "tram" not in action
+    assert "ticket" not in action
+    assert "kiln" not in prompt.lower()
+    assert "tram" not in prompt.lower()
+    assert spec.action == later
+    assert spec.caption == spoken
+
+
+def test_a_paraphrase_of_the_quoted_moment_stays(tmp_path):
+    spoken = 'Iona said, "The kiln is still hot".'
+    later = "The next year she buys a ticket and sits in the tram."
+    planned = "Her palm turns the damper on the kiln door."
+    state = _kiln_state(tmp_path, spoken + " " + later)
+    spec = PagePanelSpec(
+        panel_id="damper",
+        timeline="past",
+        characters=["Iona"],
+        action=planned,
+        source_beat=spoken,
+        caption=spoken,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
+
+    assert facts[4] == planned
+    assert "damper" in prompt.lower()
+    assert "tram" not in facts[4]
+    assert "hot" not in facts[4]
+
+
+def test_an_age_sentence_is_not_the_drawn_action(tmp_path):
+    beat = "Iona is 11 years old on the stair."
+    source = (
+        beat + " She wears a tarred coat. "
+        "The next year Iona has a lined face and wears a silk gown in the map room."
+    )
+    planned = "Iona climbs the stone stair."
+    state = _kiln_state(tmp_path, source)
+    state.bible["Iona"].stage_outfits = {"child": "a tarred coat", "adult": "a silk gown"}
+    state.bible["Iona"].stage_faces["adult"] = "a lined face"
+    state.bible["Iona"].stage_evidence = {
+        "outfit": {"child": "wears a tarred coat", "adult": "a silk gown"},
+        "face": {"adult": "a lined face"},
+    }
+    spec = PagePanelSpec(
+        panel_id="stair",
+        timeline="past",
+        characters=["Iona"],
+        action=planned,
+        source_beat=beat,
+        caption=beat,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona", age=40, stage="adult")})
+    person = facts[5]["Iona"]
+
+    assert facts[4] == planned
+    assert "years old" not in facts[4]
+    assert person[0] == "child"
+    assert person[1] == 11
+    assert "lined" not in (person[2] or "").lower()
+    assert "silk" not in (person[4] or "").lower()
+    assert "gown" not in prompt.lower()
+    assert "climbs" in prompt.lower()
+
+
+def test_a_feeling_sentence_is_not_the_drawn_action(tmp_path):
+    beat = "She felt the old fear return."
+    later = "Then she climbs the stone stair."
+    state = _kiln_state(tmp_path, beat + " " + later)
+    spec = PagePanelSpec(
+        panel_id="fear",
+        timeline="past",
+        characters=["Iona"],
+        action=later,
+        source_beat=beat,
+        caption=beat,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
+
+    assert "fear" not in facts[4]
+    assert "felt" not in facts[4]
+    assert "climbs" not in facts[4]
+    assert "stair" not in facts[4]
+    assert "fear" not in prompt.lower()
+    assert "climbs" not in prompt.lower()
+    assert spec.action == later
+    assert spec.caption == beat
+
+
+def test_a_cross_language_paraphrase_with_no_shared_words_stays(tmp_path):
+    moment = "黎明时她在窑边添了一铲煤。"
+    later = "后来她在图室里摊开海图。"
+    planned = "At dawn she feeds the kiln."
+    state = _kiln_state(tmp_path, moment + later)
+    spec = PagePanelSpec(
+        panel_id="dawn",
+        timeline="past",
+        characters=["Iona"],
+        action=planned,
+        source_beat=moment,
+        caption=moment,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
+
+    assert facts[4] == planned
+    assert "海图" not in facts[4]
+    assert "图室" not in facts[4]
+    assert moment not in facts[4]
+    assert "kiln" in prompt.lower()
+    assert spec.caption == moment
+
+
+def test_an_explicit_beat_of_another_moment_yields_to_the_actions_sentence(tmp_path):
+    kiln = "Iona feeds the kiln at dawn."
+    chart = "The next year she unrolls a chart in the map room."
+    state = _kiln_state(tmp_path, kiln + " " + chart)
+    spec = PagePanelSpec(
+        panel_id="chart",
+        timeline="past",
+        characters=["Iona"],
+        action=chart,
+        source_beat=kiln,
+    )
+    state.pages = _page(spec)
+
+    facts, _prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
+
+    assert facts[4] == chart
+    assert facts[2] == chart
+    assert "kiln" not in facts[4]
+    assert spec.action == chart
+
+
+def test_an_action_clause_is_not_stored_as_hair_or_outfit(tmp_path):
+    source = "Iona wears a tarred coat on the stair. She is holding a hat at the kiln door."
+    state = _kiln_state(tmp_path, source)
+    state.bible["Iona"].stage_hair = {"adult": "holding a hat"}
+    state.bible["Iona"].stage_outfits = {"adult": "she grips the iron rail"}
+    state.bible["Iona"].stage_evidence = {
+        "hair": {"adult": "holding a hat"},
+        "outfit": {"adult": "grips the iron rail"},
+    }
+    spec = PagePanelSpec(
+        panel_id="stair",
+        timeline="present",
+        characters=["Iona"],
+        action="Iona stands on the stair.",
+        source_beat="Iona wears a tarred coat on the stair.",
+    )
+    state.pages = _page(spec)
+
+    facts, _prompt = _same_decision(state, spec, {"Iona": _person("Iona", hair="holding a hat")})
+    _stage, _age, _face, hair, outfit = facts[5]["Iona"]
+
+    assert "holding" not in (hair or "").lower()
+    assert "hat" not in (hair or "").lower()
+    assert "grip" not in (outfit or "").lower()
+    assert "rail" not in (outfit or "").lower()
+    assert "tarred" in (outfit or "").lower()
+    assert "coat" in (outfit or "").lower()
+
+
+def test_another_persons_garment_is_not_this_persons_outfit(tmp_path):
+    source = "Iona wears a tarred coat on the stair. Bram wears a yellow oilskin by the winch."
+    state = _kiln_state(tmp_path, source, ("Iona", "Bram"))
+    state.bible["Bram"].gender = "male"
+    spec = PagePanelSpec(
+        panel_id="stair",
+        timeline="present",
+        characters=["Iona"],
+        action="Iona stands on the stair.",
+        source_beat="Iona wears a tarred coat on the stair.",
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(
+        state, spec, {"Iona": _person("Iona", outfit="a yellow oilskin")}
+    )
+
+    outfit = (facts[5]["Iona"][4] or "").lower()
+    assert "tarred" in outfit
+    assert "oilskin" not in outfit
+    assert "oilskin" not in prompt.lower()
+
+
+def test_a_person_the_moment_names_stays_when_the_shot_focuses_elsewhere(tmp_path):
+    beat = "Tess stands on the stair beside her."
+    state = _kiln_state(tmp_path, beat, ("Iona", "Tess"))
+    spec = PagePanelSpec(
+        panel_id="hands",
+        timeline="past",
+        characters=["Iona", "Tess"],
+        action="Close on Iona's hands on the lamp.",
+        source_beat=beat,
+        caption=beat,
+    )
+    state.pages = _page(spec)
+    poisoned = {"Iona": _person("Iona")}
+
+    facts, prompt = _same_decision(state, spec, poisoned)
+
+    assert "Iona" in facts[5]
+    assert "Tess" in facts[5]
+    assert "Tess" in prompt
+    assert "Iona" in prompt
+
+
+def test_a_broken_redraw_note_is_not_copied_into_the_prompt(tmp_path):
+    state = _kiln_state(tmp_path, "Iona waits by the kiln door.")
+    spec = PagePanelSpec(
+        panel_id="door",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona waits by the kiln door.",
+        source_beat="Iona waits by the kiln door.",
+    )
+    state.pages = _page(spec)
+
+    prompt = panel_prompt(state, spec, note='redraw: "The kiln is still hot." ,')
+
+    assert "hot" not in prompt.lower()
+    assert "redraw" not in prompt.lower()
+    assert spec.shot_decision.action == "Iona waits by the kiln door."
+
+
+def test_a_keep_flag_does_not_accept_another_moments_action(tmp_path):
+    spoken = 'Iona said, "The kiln is still hot".'
+    later = "The next year she buys a ticket and sits in the tram."
+    state = _kiln_state(tmp_path, spoken + " " + later)
+    spec = PagePanelSpec(
+        panel_id="kiln",
+        timeline="past",
+        characters=["Iona"],
+        action=later,
+        source_beat=spoken,
+        caption=spoken,
+    )
+    state.pages = _page(spec)
+    prompt = panel_prompt(state, spec)
+    missing = PanelReview(consistent=True, redraw=False, note="matches")
+    other = PanelReview(
+        consistent=True,
+        redraw=False,
+        note="matches",
+        visible_action=later,
+        visible_people=[
+            {
+                "name": "Iona",
+                "apparent_stage": "adult",
+                "apparent_age": 40,
+                "action": later,
+            }
+        ],
+    )
+
+    for review in (missing, other):
+        result = _enforce_locked_verdicts(review, state, spec, prompt)
+        assert result.redraw
+        assert result.consistent is False
