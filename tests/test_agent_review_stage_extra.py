@@ -244,9 +244,22 @@ def test_negated_extra_and_missing_notes_do_not_force_a_redraw(tmp_path):
     art = _art(tmp_path)
     state.panels = [art]
     chat = ReviewChat(
+        visible_action=(
+            "The 13-year-old girl stands at the doorway while a grey-haired butler dusts."
+        ),
         visible_people=[
-            {"name": "女写信人", "apparent_stage": "child"},
-            {"name": "约翰", "apparent_stage": "elder"},
+            {
+                "name": "女写信人",
+                "apparent_stage": "child",
+                "outfit": "a patched grey pinafore",
+                "action": "stands at the doorway",
+            },
+            {
+                "name": "约翰",
+                "apparent_stage": "elder",
+                "outfit": "a butler coat",
+                "action": "dusts",
+            },
         ],
         note=(
             "No extra person, no missing cast, no Latin-handwriting issue. "
@@ -269,7 +282,15 @@ def test_negated_latin_note_does_not_force_a_redraw(tmp_path):
     art = _art(tmp_path)
     state.panels = [art]
     chat = ReviewChat(
-        visible_people=[{"name": "女写信人", "apparent_stage": "child"}],
+        visible_action="Close-up of the letter, Chinese handwriting.",
+        visible_people=[
+            {
+                "name": "女写信人",
+                "apparent_stage": "child",
+                "outfit": "a patched grey pinafore",
+                "action": "Close-up of the letter, Chinese handwriting.",
+            }
+        ],
         note="The visible handwriting shows Chinese-style strokes, not Latin cursive.",
     )
 

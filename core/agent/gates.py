@@ -392,6 +392,7 @@ def _rewrite_plan_names(state: AgentState, alias: str, canonical: str) -> None:
                 if normalize_name(name) == alias_key:
                     spec.characters[index] = canonical + separator + stage
                     spec.resolved_cast = None
+                    spec.shot_decision = None
 
 
 _ROLE_LOOKUP_MARKERS: dict[str, tuple[str, ...]] = {

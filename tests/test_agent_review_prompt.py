@@ -163,7 +163,15 @@ class HairRedrawChat(ChatProvider):
             "redraw": True,
             "issues": ["the hair is light blond"],
             "note": "hair color mismatch",
-            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
+            "visible_action": "action for p1",
+            "visible_people": [
+                {
+                    "name": "R",
+                    "apparent_stage": "adult",
+                    "outfit": "a grey coat",
+                    "action": "action for p1",
+                }
+            ],
         }
 
 
@@ -209,7 +217,15 @@ class GenderAgeReviewChat(ChatProvider):
             "redraw": False,
             "issues": [],
             "note": "The named character matches.",
-            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
+            "visible_action": "action for p1",
+            "visible_people": [
+                {
+                    "name": "R",
+                    "apparent_stage": "adult",
+                    "outfit": "a grey coat",
+                    "action": "action for p1",
+                }
+            ],
             "gender_consistent": self.gender_consistent,
             "age_consistent": self.age_consistent,
         }
@@ -256,7 +272,15 @@ class HairPlusNonDefectChat(ChatProvider):
             "redraw": True,
             "issues": self.issues,
             "note": "otherwise the pose is consistent",
-            "visible_people": [{"name": "R", "apparent_stage": "adult"}],
+            "visible_action": "action for p1",
+            "visible_people": [
+                {
+                    "name": "R",
+                    "apparent_stage": "adult",
+                    "outfit": "a grey coat",
+                    "action": "action for p1",
+                }
+            ],
         }
 
 
@@ -356,6 +380,7 @@ def test_the_review_inventory_is_stored_with_the_panel(tmp_path):
             "apparent_stage": "adult",
             "apparent_age": "late thirties",
             "action": "sitting at the desk",
+            "outfit": "",
         }
     ]
     assert art.review_visible_action == "sitting at the desk"
@@ -551,7 +576,15 @@ def test_a_keep_note_about_a_stated_age_is_not_second_guessed_by_book_words(tmp_
                 "redraw": False,
                 "issues": [],
                 "note": "The visible adult face matches the stated age.",
-                "visible_people": [{"name": "R", "apparent_stage": "adult"}],
+                "visible_action": "action for p1",
+                "visible_people": [
+                    {
+                        "name": "R",
+                        "apparent_stage": "adult",
+                        "outfit": "a grey coat",
+                        "action": "action for p1",
+                    }
+                ],
                 "gender_consistent": True,
                 "age_consistent": True,
             }
@@ -583,7 +616,15 @@ def test_absent_silver_temples_are_not_required_unless_the_source_states_them(tm
                 "issues": [],
                 "note": "matches",
                 "visible_silver_temples": False,
-                "visible_people": [{"name": "R", "apparent_stage": "adult"}],
+                "visible_action": "action for p1",
+                "visible_people": [
+                    {
+                        "name": "R",
+                        "apparent_stage": "adult",
+                        "outfit": "a grey coat",
+                        "action": "action for p1",
+                    }
+                ],
             }
 
     state = _state(tmp_path, "p1")

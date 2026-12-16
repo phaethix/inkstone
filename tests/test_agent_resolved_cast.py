@@ -83,11 +83,18 @@ def test_stages_are_bound_per_subject(tmp_path, action, stage):
     for detail in ("heavy lids", "copper curls", "silk shawl", "52", "N/A"):
         assert detail not in prompt
     assert prompt.count("identity:") == 2
+    drawn = spec.shot_decision.action
     review = PanelReview(
         consistent=True,
+        visible_action=drawn,
         visible_people=[
-            {"name": "Lina", "apparent_stage": stage},
-            {"name": "Jory", "apparent_stage": "adult"},
+            {
+                "name": name,
+                "apparent_stage": spec.resolved_cast[name].stage,
+                "outfit": spec.resolved_cast[name].outfit,
+                "action": drawn,
+            }
+            for name in ("Lina", "Jory")
         ],
     )
     assert _enforce_locked_verdicts(review, state, spec, prompt).consistent
@@ -118,8 +125,6 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
     state = AgentState.model_validate_json(state.model_dump_json())
     spec = state.pages.pages[0].panels[0]
     assert spec.resolved_cast["Lina"].timeline == "past"
-    spec.action = "Lina lifts a kite."
-    state.bible["Lina"].stage_faces.clear()
     image = FakeImage()
     asyncio.run(_render(state, image, "kite", "", redraw=False))
     art = state.panel("kite")
@@ -184,13 +189,30 @@ def test_independent_age_stage_and_inventory_checks(tmp_path):
     ):
         keep = PanelReview(consistent=True, visible_people=people)
         assert _enforce_locked_verdicts(keep, state, spec).redraw
-    keep = PanelReview(consistent=True, note="The girl and the man match. No extra person.")
+    drawn = spec.shot_decision.action
+    keep = PanelReview(
+        consistent=True,
+        note="The girl and the man match. No extra person.",
+        visible_action=drawn,
+        visible_people=[
+            {
+                "name": name,
+                "apparent_stage": spec.resolved_cast[name].stage,
+                "outfit": spec.resolved_cast[name].outfit,
+                "action": drawn,
+            }
+            for name in ("Lina", "Jory")
+        ],
+    )
     assert _enforce_locked_verdicts(keep, state, spec, panel_prompt(state, spec)).consistent
     now = PagePanelSpec(panel_id="hill", timeline="present", characters=["Jory"])
     prompt = panel_prompt(state, now)
     assert "52 years old" in prompt and "riding cape" not in prompt
     for age, expected in [(29, True), ("early 30s", True), ("early 50s", False)]:
-        keep = PanelReview(consistent=True, visible_people=[{"name": "Jory", "apparent_age": age}])
+        keep = PanelReview(
+            consistent=True,
+            visible_people=[{"name": "Jory", "apparent_stage": "adult", "apparent_age": age}],
+        )
         assert _enforce_locked_verdicts(keep, state, now, prompt).redraw == expected
 
 
@@ -253,12 +275,19 @@ def test_only_deferred_lettering_can_supply_text(tmp_path):
     for why in ({"readable_text": ["Quiet hills"]}, {"note": "A readable sentence is visible."}):
         keep = PanelReview(consistent=True, **why)
         assert _enforce_locked_verdicts(keep, state, spec, prompt).redraw
+    drawn = "A kite rises"
     marks = PanelReview(
         consistent=True,
         note="Lina and Jory are adults. Decorative marks only, no readable words.",
+        visible_action=drawn,
         visible_people=[
-            {"name": "Lina", "apparent_stage": "adult"},
-            {"name": "Jory", "apparent_stage": "adult"},
+            {
+                "name": name,
+                "apparent_stage": spec.resolved_cast[name].stage,
+                "outfit": spec.resolved_cast[name].outfit,
+                "action": drawn,
+            }
+            for name in ("Lina", "Jory")
         ],
     )
     assert not _enforce_locked_verdicts(marks, state, spec, prompt).redraw

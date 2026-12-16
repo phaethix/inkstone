@@ -87,7 +87,18 @@ class ScriptedChat(ChatProvider):
             }
         if name == "review_panel":
             if not self.reviews:
-                return {"consistent": True, "note": "叶文洁 appears as an adult."}
+                return {
+                    "consistent": True,
+                    "note": "叶文洁 appears as an adult.",
+                    "visible_action": "she looks at the antenna",
+                    "visible_people": [
+                        {
+                            "name": "叶文洁",
+                            "apparent_stage": "adult",
+                            "action": "she looks at the antenna",
+                        }
+                    ],
+                }
             return self.reviews.pop(0)
         raise AssertionError(f"unexpected tool {name}")
 
@@ -149,7 +160,18 @@ def test_redraw_follows_a_failed_review(tmp_path):
         ],
         reviews=[
             {"consistent": False, "redraw": True, "issues": ["hair"], "note": "wrong hair"},
-            {"consistent": True, "note": "叶文洁 appears as an adult."},
+            {
+                "consistent": True,
+                "note": "叶文洁 appears as an adult.",
+                "visible_action": "she looks at the antenna",
+                "visible_people": [
+                    {
+                        "name": "叶文洁",
+                        "apparent_stage": "adult",
+                        "action": "she looks at the antenna",
+                    }
+                ],
+            },
         ],
     )
     state, image = _run(tmp_path, chat)

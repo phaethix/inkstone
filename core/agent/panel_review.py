@@ -16,6 +16,7 @@ class VisiblePerson(BaseModel):
     apparent_stage: str | None = None
     apparent_age: int | str | None = None
     action: str = ""
+    outfit: str = ""
 
 
 _NEGATED = re.compile(r"(?i)\b(?:no|not|without|never|neither)\b|没有|并非|无|不是")

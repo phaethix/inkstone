@@ -66,7 +66,20 @@ def _stage_payload(name: str) -> dict:
             ],
         }
     if name == "review_panel":
-        return {"consistent": True, "note": "叶文洁 appears as an adult."}
+        # This panel stores no outfit. The observation still has to show the
+        # decided person, the adult stage, and the stored action.
+        return {
+            "consistent": True,
+            "note": "叶文洁 appears as an adult.",
+            "visible_action": "she looks at the antenna",
+            "visible_people": [
+                {
+                    "name": "叶文洁",
+                    "apparent_stage": "adult",
+                    "action": "she looks at the antenna",
+                }
+            ],
+        }
     if name == "reconcile_visual_bible":
         return {"merges": [], "stages": [], "keeps": [], "style_guide": "", "era": ""}
     raise AssertionError(f"unexpected stage tool {name}")

@@ -1,10 +1,10 @@
-"""Which words of an action a source sentence in the other script accounts for.
+"""Which words of an action a source sentence in the other script says.
 
-The drawing decision is the same count used inside one language: how many of
-the action's own content words a sentence says. A place is not a separate
-class, and a word this table does not know does not by itself keep or drop
-the action. The table is a short-gloss extract of a general dictionary, not a
-list of rooms from one book.
+This table is a short-gloss extract of a general dictionary, not a list of
+rooms from one book. A caller may use it as a hint that a sentence says a
+word. The hint is membership, not a score: how many words match is not the
+decision of which moment a panel shows. A word this table does not know does
+not by itself keep or drop an action.
 """
 
 from __future__ import annotations
@@ -130,11 +130,11 @@ def _segment(sentence: str) -> list[str]:
 
 
 def accounted(words: set[str], sentence: str) -> set[str]:
-    """Content words of an English action that this Chinese sentence says.
+    """English action words this Chinese sentence says.
 
-    A word with no gloss is not counted. It does not vote to keep the action,
-    and it does not vote to drop it. The caller compares how many words the
-    beat accounts for with how many a later sentence accounts for.
+    A word with no gloss is absent. It does not vote to keep the action, and
+    it does not vote to drop it. The result is a set of words, not a score
+    the caller should compare.
     """
     if not words or not sentence or _CJK.search(sentence) is None:
         return set()

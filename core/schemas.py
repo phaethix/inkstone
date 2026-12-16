@@ -867,6 +867,31 @@ class PanelPerson(BaseModel):
     focus: str = ""
 
 
+class ShotDecision(BaseModel):
+    """The one decision of who a panel depicts and which moment it shows.
+
+    Computed from the panel plan and the source. Later steps read this record.
+    They do not decide the person, the stage, the moment, or the action again.
+    ``inputs`` is the fingerprint of the plan and the source. A saved cast is
+    a cache of ``people``, not a second authority.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    inputs: str = ""
+    timeline: Literal["present", "past", "liminal", ""] = ""
+    source_beat: str = ""
+    caption: str = ""
+    action: str = ""
+    people: dict[str, PanelPerson] = Field(default_factory=dict)
+    staged_roles: list[str] = Field(default_factory=list)
+    # Source quote for face, hair, and outfit, or the explicit value
+    # "unspecified". The appearance fields themselves stay empty when the
+    # source gives no look. They do not store the word "unspecified".
+    evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
+    complete: bool = False
+
+
 class PagePanelSpec(BaseModel):
     """A single panel slot within a finished-page plan."""
 
@@ -891,6 +916,10 @@ class PagePanelSpec(BaseModel):
     speaker: str = ""
     timeline: Literal["present", "past", "liminal", ""] = ""
     resolved_cast: SkipJsonSchema[dict[str, PanelPerson] | None] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The one decision for this panel. The camera string stays on ``shot``.
+    shot_decision: SkipJsonSchema[ShotDecision | None] = Field(
         default=None, exclude_if=lambda value: value is None
     )
     staged_roles: SkipJsonSchema[list[str]] = Field(

@@ -230,7 +230,14 @@ def test_missing_inventory_gets_one_retry(tmp_path, confirmed):
             if self.calls == 2 and confirmed:
                 return {
                     "consistent": True,
-                    "visible_people": [{"name": "Niko", "apparent_stage": "child"}],
+                    "visible_action": "Moonlight crosses a sleeping face.",
+                    "visible_people": [
+                        {
+                            "name": "Niko",
+                            "apparent_stage": "child",
+                            "action": "Moonlight crosses a sleeping face.",
+                        }
+                    ],
                 }
             return {"consistent": True}
 
@@ -519,7 +526,10 @@ def test_an_age_in_a_name_is_not_used_as_the_visual_label(tmp_path):
     prompt = panel_prompt(state, spec)
     review = PanelReview(
         consistent=True,
-        visible_people=[{"name": "Apprentice", "apparent_stage": "teen"}],
+        visible_action="She waits at the gate.",
+        visible_people=[
+            {"name": "Apprentice", "apparent_stage": "teen", "action": "She waits at the gate."}
+        ],
     )
 
     assert "13-Year-Old" not in prompt

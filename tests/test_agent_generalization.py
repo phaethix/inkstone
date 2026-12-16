@@ -309,7 +309,15 @@ class _PastAgeReview(ChatProvider):
             "issues": [],
             "note": "matches",
             "age_consistent": False,
-            "visible_people": [{"name": "M", "apparent_stage": "adult"}],
+            "visible_action": "the young man waits",
+            "visible_people": [
+                {
+                    "name": "M",
+                    "apparent_stage": "adult",
+                    "outfit": "a suit",
+                    "action": "the young man waits",
+                }
+            ],
         }
 
 

@@ -150,6 +150,7 @@ class _ReviewChat(ChatProvider):
             "redraw": False,
             "issues": [],
             "note": "kept",
+            "visible_action": "other",
         }
 
 

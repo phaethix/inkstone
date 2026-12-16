@@ -222,7 +222,15 @@ def test_earlier_clothing_does_not_return_through_action_or_erase_current_outfit
         PanelReview(
             consistent=True,
             note="Mara is wearing a grey coat.",
-            visible_people=[{"name": "Mara", "apparent_stage": "adult"}],
+            visible_action="Mara waits at the station.",
+            visible_people=[
+                {
+                    "name": "Mara",
+                    "apparent_stage": "adult",
+                    "outfit": "a grey coat",
+                    "action": "Mara waits at the station.",
+                }
+            ],
         ),
         state,
         spec,
@@ -449,7 +457,8 @@ def test_paraphrased_clothing_from_another_scene_is_not_kept_when_the_outfit_is_
         PanelReview(
             consistent=True,
             note="Mara stands at the station.",
-            visible_people=[{"name": "Mara", "apparent_stage": "adult"}],
+            visible_action="Mara stands at the station.",
+            visible_people=[{"name": "Mara", "apparent_stage": "adult", "action": "stands at the station"}],
         ),
         state,
         spec,
@@ -2395,7 +2404,15 @@ def test_a_redraw_note_cannot_replace_the_resolved_age_or_outfit(tmp_path):
         PanelReview(
             consistent=True,
             note="Nia looks adult rather than about 13 to 15.",
-            visible_people=[{"name": "Nia", "apparent_stage": "adult", "apparent_age": "40"}],
+            visible_action="Nia sits at the desk and writes.",
+            visible_people=[
+                {
+                    "name": "Nia",
+                    "apparent_stage": "adult",
+                    "apparent_age": "40",
+                    "action": "Nia sits at the desk and writes.",
+                }
+            ],
         ),
         state,
         spec,

@@ -118,7 +118,21 @@ class ScriptedChat(ChatProvider):
             return self.page
         if name == "review_panel":
             if not self.reviews:
-                return {"consistent": True, "note": "祥子 appears as an adult."}
+                # The observation has to name the stored action and outfit.
+                # The model's keep flag is not what accepts the picture.
+                return {
+                    "consistent": True,
+                    "note": "祥子 appears as an adult.",
+                    "visible_action": "he looks at the camel",
+                    "visible_people": [
+                        {
+                            "name": "祥子",
+                            "apparent_stage": "adult",
+                            "outfit": "a brown cardigan over a cream shirt with grey trousers",
+                            "action": "he looks at the camel",
+                        }
+                    ],
+                }
             return self.reviews.pop(0)
         raise AssertionError(f"unexpected tool {name}")
 
