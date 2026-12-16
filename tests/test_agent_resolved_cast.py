@@ -107,8 +107,13 @@ def test_ambiguous_cue_does_not_restore_later_locks_and_suffix_wins(tmp_path):
     assert "heavy lids" not in prompt and "square chin" not in prompt
     explicit = _panel("The 12-year-old girl holds a kite.")
     explicit.characters = ["Lina@teen", "Jory"]
-    assert "wide eyes" in panel_prompt(state, explicit)
-    assert explicit.resolved_cast["Lina"].stage == "teen"
+    drawn = panel_prompt(state, explicit)
+    # The action states 12. The @teen label does not outrank it, and the
+    # teen face on the card is not in the source.
+    assert "wide eyes" not in drawn
+    assert "heavy lids" not in drawn
+    assert explicit.resolved_cast["Lina"].stage == "child"
+    assert explicit.resolved_cast["Lina"].age == 12
 
 
 def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
@@ -139,7 +144,9 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
     asyncio.run(_review(state, Keep(), "kite"))
     assert art.redraw_requested and not art.consistent
     asyncio.run(_render(state, image, "kite", "", redraw=True))
-    assert "stage: child" in art.prompt and "freckles" in art.prompt
+    assert "stage: child" in art.prompt
+    # Freckles are the child card, not a sentence of this moment.
+    assert "freckles" not in art.prompt
     assert image.calls == 2
 
 
@@ -154,7 +161,7 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
 )
 def test_keep_cannot_override_prompt_contradiction(tmp_path, correct, wrong):
     state, spec = _book(tmp_path), _panel()
-    state.chapters[0].text += " Years ago Lina wore a smock."
+    state.chapters[0].text += " Years ago Lina had freckles. Years ago Lina wore a smock."
     assert correct in panel_prompt(state, spec)
     prompt = panel_prompt(state, spec).replace(correct, wrong)
     keep = PanelReview(

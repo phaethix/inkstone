@@ -114,7 +114,8 @@ def test_placeholder_stage_does_not_turn_a_mother_into_a_child():
     assert "stage: adult" in prompt.split("identity: girl")[0]
     assert "stage: child" in prompt.split("identity: girl")[1]
     assert "n/a" not in prompt
-    assert "hair: dark hair" in prompt
+    # The card's hair is not in the source, so it is not this moment's look.
+    assert "hair: dark hair" not in prompt
 
 
 def test_a_real_child_stage_on_an_adult_parent_does_not_own_a_girl_cue():
@@ -161,7 +162,8 @@ def test_a_child_stage_does_not_use_the_later_life_face_or_hair():
     }
     prompt = panel_prompt(state, _panel("the girl by the window", ["W"], timeline="past"))
     assert "stage: child" in prompt
-    assert "braids" in prompt
+    # The dress is in the source. The braids are only on the card.
+    assert "braids" not in prompt
     assert "a school dress" in prompt
     assert "gaunt" not in prompt
     assert "sick-looking" not in prompt
@@ -203,7 +205,8 @@ def test_past_age_wording_is_removed_without_removing_a_young_look():
     prompt = panel_prompt(state, _panel("the man waits", ["M"], timeline="past"))
     assert "41" not in prompt
     assert "for" not in prompt.lower().replace("before", "")
-    assert "young man" in prompt.lower()
+    # The source does not state this face, so the age-laden lock is not stored.
+    assert "young man" not in prompt.lower()
 
 
 def test_a_missing_hair_lock_is_not_replaced_with_silver_temples():

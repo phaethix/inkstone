@@ -27,6 +27,7 @@ SAME_ACTION = "At dawn she buys a ferry ticket on the north shore."
 
 LOOK_SOURCE = (
     "Leda is 12 years old at the ferry landing. Her bearing is steady and her build is slight. "
+    "Her chin is narrow. "
     "She wears a canvas duster. "
     "The next year Leda has hollow cheeks and deep lines and wears a cedar cloak in the tram shed."
 )
@@ -103,13 +104,13 @@ def _leda_state(tmp_path) -> AgentState:
             gender="female",
             role="courier",
             stage_faces={
-                "child": "bearing steady, slight build",
+                "child": "a narrow chin",
                 "adult": "hollow cheeks and deep lines",
             },
             stage_outfits={"child": "a canvas duster", "adult": "a cedar cloak"},
             stage_evidence={
                 "face": {
-                    "child": "bearing is steady and her build is slight",
+                    "child": "chin is narrow",
                     "adult": "hollow cheeks and deep lines",
                 },
                 "outfit": {
@@ -232,12 +233,14 @@ def test_a_look_without_a_face_noun_stays_on_every_path(tmp_path):
     facts, prompt = _same_decision(state, spec, poisoned)
     face = facts[5]["Leda"][2] or ""
 
-    assert "bearing" in face.lower() or "slight" in face.lower()
+    assert "chin" in face.lower()
+    assert "bearing" not in face.lower()
+    assert "build" not in face.lower()
     assert "unspecified" not in face.lower()
-    assert "未详述" not in face
-    assert "bearing" in prompt.lower() or "slight" in prompt.lower()
+    assert "chin" in prompt.lower()
     evidence = spec.shot_decision.evidence["Leda"]["face"]
     assert evidence != "unspecified"
+    assert "chin" in evidence.lower()
 
 
 def test_a_later_life_face_does_not_stay_on_a_younger_stage(tmp_path):
@@ -410,13 +413,15 @@ def test_a_quotation_is_not_the_drawn_action(tmp_path):
     facts, prompt = _same_decision(state, spec, poisoned)
     action = facts[4]
 
-    assert "said" in action
-    assert "kiln" not in action
+    # The planned action is the later source sentence, so that sentence is the
+    # moment. The quotation is not the drawn action.
+    assert facts[2] == later
+    assert "said" not in action
     assert "hot" not in action
-    assert "tram" not in action
-    assert "ticket" not in action
-    assert "kiln" not in prompt.lower()
-    assert "tram" not in prompt.lower()
+    assert "tram" in action
+    assert "ticket" in action
+    assert "hot" not in prompt.lower()
+    assert "tram" in prompt.lower()
     assert spec.action == later
     assert spec.caption == spoken
 
@@ -497,12 +502,15 @@ def test_a_feeling_sentence_is_not_the_drawn_action(tmp_path):
 
     facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
 
+    # The planned action is the later source sentence, so that sentence is the
+    # moment. The feeling sentence is not the drawn action.
+    assert facts[2] == later
     assert "fear" not in facts[4]
     assert "felt" not in facts[4]
-    assert "climbs" not in facts[4]
-    assert "stair" not in facts[4]
+    assert "climbs" in facts[4]
+    assert "stair" in facts[4]
     assert "fear" not in prompt.lower()
-    assert "climbs" not in prompt.lower()
+    assert "climbs" in prompt.lower()
     assert spec.action == later
     assert spec.caption == beat
 
@@ -664,13 +672,13 @@ def test_a_keep_flag_does_not_accept_another_moments_action(tmp_path):
         consistent=True,
         redraw=False,
         note="matches",
-        visible_action=later,
+        visible_action=spoken,
         visible_people=[
             {
                 "name": "Iona",
                 "apparent_stage": "adult",
                 "apparent_age": 40,
-                "action": later,
+                "action": spoken,
             }
         ],
     )

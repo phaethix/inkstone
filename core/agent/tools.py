@@ -55,6 +55,7 @@ from core.agent.panel_review import (
 )
 from core.agent.scene_evidence import (
     local_scene_look,
+    look_statement,
     main_clause,
     narrative_moment,
     possessed_by_other,
@@ -676,10 +677,17 @@ def _appearance_key(text: str) -> str:
 def _values_match(left: str, right: str) -> bool:
     """True when two stored looks are the same text, or one contains the other.
 
-    A comma versus a semicolon is not a different outfit. A short shared word
-    is not enough to treat two descriptions as the same one.
+    A comma versus a semicolon is not a different outfit. A leading article is
+    not a different look. A short shared word is not enough to treat two
+    descriptions as the same one.
     """
-    a, b = _appearance_key(left), _appearance_key(right)
+
+    def folded(text: str) -> str:
+        key = _appearance_key(text)
+        key = re.sub(r"(?i)\b(?:a|an|the)\b", " ", key)
+        return re.sub(r"\s+", " ", key).strip()
+
+    a, b = folded(left), folded(right)
     if not a or not b:
         return False
     if a == b:
@@ -1891,11 +1899,16 @@ def _visible_outfit_contradicts(
     if not expected:
         return False
     for clause in re.split(r"[.;。；\n]", review_text or ""):
-        if not clause.strip() or not _has_unnegated_match(_GARMENT_WORD, clause):
+        if not clause.strip() or not _observation_describes_garment(clause):
             continue
         visible = _outfit_content_words(clause)
-        if visible and not (visible & expected):
-            return True
+        if not visible or visible & expected:
+            continue
+        # Another script with no shared words can still be this garment.
+        # A different garment in the same script cannot.
+        if _has_cjk(clause) != _has_cjk(person.outfit):
+            continue
+        return True
     return False
 
 
@@ -2029,6 +2042,21 @@ def _field_described(field: str, sentence: str, quote: str) -> bool:
     return True
 
 
+def _states_other_age(sentence: str, person: PanelPerson) -> bool:
+    """A sentence that states another age of this person is another moment.
+
+    The same scene window is not enough. No scene-jump marker is required.
+    A sentence that states no age can still be this stage.
+    """
+    age = _age_from_text(main_clause(sentence))
+    if age is None:
+        return False
+    if person.age is not None and age != person.age:
+        return True
+    stage = _stage_for_age(age)
+    return bool(person.stage and stage and stage != person.stage)
+
+
 def _hit_supports_panel(
     state: AgentState,
     source: str,
@@ -2053,6 +2081,8 @@ def _hit_supports_panel(
     if possessed_by_other(sentence, quote, subject.gender):
         return False
     if _about_someone_else(state, name, subject, sentence):
+        return False
+    if _states_other_age(sentence, person):
         return False
     if not _field_described(field, sentence, quote):
         return False
@@ -2478,6 +2508,9 @@ def _source_stated_clothing(
         if _wearer_is_someone_else(state, name, subject, sentence):
             continue
         for phrase in _stated_garment_phrases(sentence):
+            phrase = look_statement("outfit", phrase, subject.gender)
+            if not phrase:
+                continue
             if not _hit_supports_panel(
                 state,
                 source,
@@ -2580,7 +2613,7 @@ def _choose_scene_field(
         best = current
     if field == "outfit":
         best = _trim_unsupported_outfit(state, spec, row, best, person, source, name, subject)
-    return best
+    return look_statement(field, best, subject.gender)
 
 
 def _scene_rejects_current(
@@ -2767,10 +2800,71 @@ def _resolve_person(
         if not look.outfit:
             outfit = _filter_forbidden_outfit(state, outfit, scene)
         person.outfit = _identity_text(outfit, keep_outfit=True)
-    person.face = _stored_look("face", person.face)
-    person.hair = _stored_look("hair", person.hair)
-    person.outfit = _stored_look("outfit", person.outfit)
+    if not person.face:
+        person.face = _source_stated_feature(state, spec, person, source, name, subject, "face")
+    if not person.hair:
+        person.hair = _source_stated_feature(state, spec, person, source, name, subject, "hair")
+    person.face = look_statement("face", person.face, person.gender)
+    person.hair = look_statement("hair", person.hair, person.gender)
+    person.outfit = look_statement("outfit", person.outfit, person.gender)
     return person
+
+
+_FACE_FEATURE = re.compile(
+    r"(?i)\b(?:face|eyes|freckles|cheeks|jaw|nose|chin|scar)\b|脸|面庞|眼睛|雀斑|下巴|疤"
+)
+_HAIR_FEATURE = re.compile(
+    r"(?i)\b(?:hair|braids?|curls?|bun|ponytail|bangs|fringe)\b"
+    r"|头发|发丝|短发|长发|卷发|辫子|发髻|鬓"
+)
+
+
+def _source_stated_feature(
+    state: AgentState,
+    spec: PagePanelSpec,
+    person: PanelPerson,
+    source: str,
+    name: str,
+    subject: Subject,
+    field: str,
+) -> str:
+    """A face or hair the source states for this person in this moment.
+
+    A bible lock is not required. Build, an action, and another age are not
+    this statement. The closest sentence this moment still accepts wins.
+    """
+    if not source:
+        return ""
+    origin = _depicted_origin(source, spec)
+    feature = _FACE_FEATURE if field == "face" else _HAIR_FEATURE
+    ranked: list[tuple[int, str]] = []
+    for match in _SOURCE_SENTENCE.finditer(source):
+        sentence = match.group(0)
+        if _wearer_is_someone_else(state, name, subject, sentence):
+            continue
+        detail = look_statement(field, sentence, subject.gender)
+        if not detail or not feature.search(detail):
+            continue
+        if not _hit_supports_panel(
+            state,
+            source,
+            origin,
+            match.start(),
+            sentence,
+            detail,
+            name,
+            subject,
+            person,
+            field,
+            spec,
+        ):
+            continue
+        gap = abs(match.start() - origin) if origin >= 0 else 0
+        ranked.append((gap, detail))
+    if not ranked:
+        return ""
+    ranked.sort()
+    return ranked[0][1]
 
 
 def _held_object(text: str) -> bool:
@@ -2786,12 +2880,14 @@ def _held_object(text: str) -> bool:
 
 
 def _cjk_action_clause(text: str) -> bool:
-    """A Chinese event clause, not a condition and not a look."""
+    """A Chinese event clause, not a condition.
+
+    A face, hair, or clothing word in the same clause does not cancel the
+    event. The event is still an action.
+    """
     if not text or not _has_cjk(text):
         return False
     if _CJK_DEGREE.search(text) or "已经" in text:
-        return False
-    if _FACE_CUE.search(text) or _HAIR_CUE.search(text) or _outfit_described(text):
         return False
     return bool(_CJK_EVENT.search(text))
 
@@ -3042,10 +3138,10 @@ def _appearance_evidence(
 ) -> dict[str, str]:
     """A source sentence of this moment for each look, or ``unspecified``.
 
-    The field stays empty when the only statement is another moment, or when
-    the moment itself is not located. A silent lock the source never states
-    stays, and its evidence is ``unspecified``. The field does not store that
-    word. A paraphrase stays when the quote that grounded it is in this moment.
+    The field stays empty when the source does not state that look for this
+    person at this stage in this moment. A look is not stored while its
+    evidence is ``unspecified``. Evidence from another moment is not stored.
+    The field does not store the word ``unspecified``.
     """
     row = bible_row(state, name)
     locks = {
@@ -3056,15 +3152,12 @@ def _appearance_evidence(
     quotes = row.stage_evidence if row is not None else {}
     recorded: dict[str, str] = {}
     for field in ("face", "hair", "outfit"):
-        value = (getattr(person, field) or "").strip()
-        if _is_placeholder_lock(value):
-            setattr(person, field, "")
-            recorded[field] = "unspecified"
-            continue
+        value = look_statement(field, getattr(person, field) or "", person.gender)
+        setattr(person, field, value)
         if not value:
             recorded[field] = "unspecified"
             continue
-        sentence, outside = _quote_in_moment(state, source, spec, value, name, person, field)
+        sentence, _outside = _quote_in_moment(state, source, spec, value, name, person, field)
         if not sentence:
             mapping = locks.get(field) or {}
             for key, quote in (quotes.get(field) or {}).items():
@@ -3072,20 +3165,16 @@ def _appearance_evidence(
                 quote = (quote or "").strip()
                 if not quote or not stored or not _values_match(stored, value):
                     continue
-                found, quote_outside = _quote_in_moment(
+                found, _quote_outside = _quote_in_moment(
                     state, source, spec, quote, name, person, field
                 )
-                outside = outside or quote_outside
                 if found:
                     sentence = found
                     break
         if sentence:
             recorded[field] = sentence
             continue
-        if outside:
-            setattr(person, field, "")
-            recorded[field] = "unspecified"
-            continue
+        setattr(person, field, "")
         recorded[field] = "unspecified"
     return recorded
 
@@ -3892,23 +3981,129 @@ def _action_findings(
     return "", ""
 
 
+def _observation_text(review: PanelReview) -> str:
+    """What the review says it saw. Issue text is not an observation."""
+    parts = [review.note, review.visible_action]
+    for person in review.visible_people:
+        parts.extend(
+            part
+            for part in (
+                person.action,
+                person.outfit,
+                person.apparent_stage or "",
+                "" if person.apparent_age is None else str(person.apparent_age),
+            )
+            if part
+        )
+    return "; ".join(parts)
+
+
+_OBSERVED_GARMENT_RE = re.compile(
+    r"衬衫|衣裳|衣服|裙子|罩裙|罩衫|校服|大衣|外套|礼服|背心|长袍|制服|罩衣"
+)
+
+
+def _observation_describes_garment(observation: str) -> bool:
+    if _has_unnegated_match(_GARMENT_WORD, observation or ""):
+        return True
+    return bool(_OBSERVED_GARMENT_RE.search(observation or ""))
+
+
+def _observation_matches_stage(observation: str, person: PanelPerson) -> bool:
+    """The observation names this person's stage or age, and not a different one.
+
+    Saying nothing about the stage is not a match.
+    """
+    text = observation or ""
+    stages = {item.lower() for item in re.findall(r"(?i)\b(child|teen|adult|elder)\b", text)}
+    ages = [int(number) for number in re.findall(r"\b(\d{1,3})\b", text)]
+    if person.stage and stages and person.stage not in stages:
+        return False
+    if person.age is not None:
+        other = [age for age in ages if 0 < age < 120 and age != person.age]
+        if other and person.age not in ages:
+            return False
+    named_stage = bool(person.stage and person.stage in stages)
+    named_age = person.age is not None and person.age in ages
+    if person.stage or person.age is not None:
+        return named_stage or named_age
+    return True
+
+
+def _observation_matches_outfit(observation: str, person: PanelPerson) -> bool:
+    """The observation describes this outfit.
+
+    Shared words are enough when the scripts match. A garment described in the
+    other script is not rejected for having no shared words. A different
+    garment in the same script does not match.
+    """
+    if not person.outfit:
+        return False
+    expected = _outfit_content_words(person.outfit)
+    if not expected:
+        return False
+    if expected & _outfit_content_words(observation):
+        return True
+    if not _observation_describes_garment(observation):
+        return False
+    return _has_cjk(observation) != _has_cjk(person.outfit)
+
+
+def _observation_shows_other_garment(observation: str, person: PanelPerson) -> bool:
+    """A same-script garment in the observation that is not the stored one."""
+    if not person.outfit:
+        return False
+    expected = _outfit_content_words(person.outfit)
+    if _has_cjk(observation) != _has_cjk(person.outfit):
+        return False
+    for clause in re.split(r"[.;。；\n]", observation or ""):
+        if not clause.strip() or not _observation_describes_garment(clause):
+            continue
+        visible = _outfit_content_words(clause)
+        if visible and expected and not (visible & expected):
+            return True
+    return False
+
+
+_CLOTHING_ISSUE_RE = re.compile(
+    r"(?i)clothing contradicts the clothing|visible clothing contradicts"
+)
+
+
+def _drop_false_clothing_issues(
+    review: PanelReview, observation: str, cast: dict[str, PanelPerson]
+) -> None:
+    """An issue that calls the clothing wrong does not outrank the observation.
+
+    The issue is dropped only when the observation already describes the stored
+    clothing and stage, and the observation itself does not show another garment.
+    A readable-text defect is not this issue.
+    """
+    dressed = [person for person in cast.values() if person.outfit]
+    if not dressed:
+        return
+    if any(_observation_shows_other_garment(observation, person) for person in dressed):
+        return
+    if not all(
+        _observation_matches_outfit(observation, person)
+        and _observation_matches_stage(observation, person)
+        for person in dressed
+    ):
+        return
+    review.issues = [issue for issue in review.issues if not _CLOTHING_ISSUE_RE.search(issue or "")]
+
+
 def _outfit_gaps(review: PanelReview, cast: dict[str, PanelPerson], action: str) -> list[str]:
     """Clothing the shot states, and the picture can show, has to be observed."""
     if not _stage_visible(action):
         return []
-    blob = " ".join(
-        part
-        for part in (
-            review.note,
-            review.visible_action,
-            *(f"{person.outfit} {person.action}" for person in review.visible_people),
-        )
-        if part
-    )
+    blob = _observation_text(review)
     seen = _outfit_content_words(blob)
     gaps = []
     for name, person in cast.items():
         if not person.outfit or person.focus:
+            continue
+        if _observation_matches_outfit(blob, person):
             continue
         expected = _outfit_content_words(person.outfit)
         if expected and not (expected & seen):
@@ -3928,8 +4123,11 @@ def _enforce_locked_verdicts(
     person, stage, outfit, or action is not confirmation.
     """
     forced: list[str] = []
-    review_text = "; ".join([review.note, review.visible_action, *review.issues])
     cast = _resolve_cast(state, spec) if spec else {}
+    observation = _observation_text(review)
+    if cast:
+        _drop_false_clothing_issues(review, observation, cast)
+    review_text = "; ".join([review.note, review.visible_action, *review.issues])
     drawn = _shot_action(spec)
     aliases = {}
     for name in cast:
@@ -3978,7 +4176,13 @@ def _enforce_locked_verdicts(
         forced.append("the review reports a wrong age or stage")
     if review.stage_consistent is False:
         forced.append("a named person is drawn at the wrong stage for this panel: child/teen stage")
-    if review.appearance_consistent is False:
+    observation_agrees = bool(cast) and all(
+        (not person.outfit or _observation_matches_outfit(observation, person))
+        and _observation_matches_stage(observation, person)
+        and not _observation_shows_other_garment(observation, person)
+        for person in cast.values()
+    )
+    if review.appearance_consistent is False and not observation_agrees:
         forced.append("the visible appearance contradicts the appearance stated for this time")
     if spec is not None and cast:
         forbidden_outfits = _with_ungrounded_clothing(
@@ -3989,7 +4193,7 @@ def _enforce_locked_verdicts(
                 forced.append("visible clothing belongs to another time")
                 break
         for name, person in cast.items():
-            if _visible_outfit_contradicts(review_text, person, forbidden_outfits):
+            if _visible_outfit_contradicts(observation, person, forbidden_outfits):
                 forced.append(
                     f"{name}: visible clothing contradicts the clothing decided for this time"
                 )

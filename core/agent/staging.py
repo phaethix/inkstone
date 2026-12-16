@@ -327,7 +327,13 @@ def _adjacent(subject: Subject, before: str, after: str) -> bool:
 
 
 def _candidates(
-    subjects: dict[str, Subject], noun: str, stage: str, before: str, after: str
+    subjects: dict[str, Subject],
+    noun: str,
+    stage: str,
+    before: str,
+    after: str,
+    *,
+    age_stated: bool = False,
 ) -> list[str]:
     named = [key for key, person in subjects.items() if _adjacent(person, before, after)]
     if named:
@@ -337,7 +343,10 @@ def _candidates(
         key: person
         for key, person in subjects.items()
         if (not gender or person.gender in {gender, "unknown"})
-        and (not person.explicit or person.explicit == stage)
+        # A plan label does not outrank an age this moment states. A bare
+        # role noun still must not pull an explicitly labeled person off
+        # that label.
+        and (age_stated or not person.explicit or person.explicit == stage)
         and not (stage in YOUNG and _ADULT_ROLE.search(person.role))
     }
     roles = [key for key, person in matching.items() if noun and noun in person.role.casefold()]
@@ -415,14 +424,16 @@ def bind_stages(
                 stage = "child" if young_role(noun) else "adult"
         role = young_role(noun)
         owners = [name for name, (token, _) in (depicted or {}).items() if role and token == role]
-        candidates = owners or _candidates(subjects, noun, stage, before, after)
+        candidates = owners or _candidates(
+            subjects, noun, stage, before, after, age_stated=age is not None
+        )
         if len(candidates) != 1:
             if stage in YOUNG:
                 uncertain.update(candidates)
             continue
         key = candidates[0]
         explicit = subjects[key].explicit
-        if explicit and explicit != stage:
+        if explicit and explicit != stage and age is None:
             continue
         if key not in assigned or age is not None:
             assigned[key] = (stage, age)

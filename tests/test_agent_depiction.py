@@ -76,7 +76,8 @@ def test_depicted_owner_replaces_listed_adult(tmp_path, notes):
     assert set(spec.resolved_cast) == {"Niko"}
     assert spec.resolved_cast["Niko"].stage == "child"
     assert spec.resolved_cast["Niko"].focus
-    assert "round cheeks" in prompt
+    # The child face on the card is not in this sentence, so it is not stored.
+    assert "round cheeks" not in prompt
     assert not any(token in prompt for token in ("Uma", "her serene", "hide the boy", "beard"))
     assert not spec.staged_roles
 
@@ -112,7 +113,8 @@ def test_missing_person_resolved_even_when_partially_visible(tmp_path, detail):
     assert spec.resolved_cast["Sela"].age == 11
     assert spec.resolved_cast["Uma"].stage == "adult"
     assert not spec.staged_roles
-    assert "twin braids" in prompt and "cropped curls" not in prompt
+    # Neither braid lock is stated for this moment. The later hair stays out.
+    assert "twin braids" not in prompt and "cropped curls" not in prompt
 
 
 def test_past_appearance_uses_source_instead_of_later_locks(tmp_path):
@@ -346,18 +348,21 @@ def _locked_appearance_state(tmp_path, *, source: str = "Mira waits by the windo
     return state
 
 
-def test_bible_locks_survive_when_the_source_has_no_matching_quote(tmp_path):
+def test_a_lock_with_no_source_sentence_is_not_stored(tmp_path):
     state = _locked_appearance_state(tmp_path)
     spec = state.pages.pages[0].panels[0]
 
     prompt = panel_prompt(state, spec)
+    person = spec.resolved_cast["Mira"]
+    evidence = spec.shot_decision.evidence["Mira"]
 
-    assert spec.resolved_cast["Mira"].face == "hazel eyes and a sharp chin"
-    assert spec.resolved_cast["Mira"].hair == "black hair in a bun"
-    assert spec.resolved_cast["Mira"].outfit == "a green coat"
-    assert "hazel eyes and a sharp chin" in prompt
-    assert "black hair in a bun" in prompt
-    assert "a green coat" in prompt
+    assert person.face == ""
+    assert person.hair == ""
+    assert person.outfit == ""
+    assert evidence == {"face": "unspecified", "hair": "unspecified", "outfit": "unspecified"}
+    assert "hazel eyes" not in prompt
+    assert "black hair" not in prompt
+    assert "green coat" not in prompt
 
 
 def test_a_lock_whose_source_quote_is_only_past_is_not_used_now(tmp_path):

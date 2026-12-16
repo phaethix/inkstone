@@ -17,14 +17,54 @@ _WEARING = re.compile(
 )
 _WORN_TAIL = re.compile(r"(?i)\s+\b(?:in|on|at|with|by|beside|near)\b.*$")
 # The garment ends where the next posture or action begins. "wore a thin shift
-# and lay on the floor" stores the shift, not the lying down.
+# and lay on the floor" stores the shift, not the lying down. An action glued
+# on after the garment ("and she climbs") is the same kind of tail.
 _WORN_ACTION = re.compile(
-    r"(?i)\s+(?:and\s+)?(?:lay|lies|lying|sat|sits|sitting|stood|stands|standing|"
-    r"leaned|leans|leaning|waited|waits|waiting|knelt|kneels|kneeling)\b.*"
+    r"(?i)\s+(?:and\s+)?(?:(?:she|he|they)\s+)?(?:lay|lies|lying|sat|sits|sitting|"
+    r"stood|stands|standing|leaned|leans|leaning|waited|waits|waiting|"
+    r"knelt|kneels|kneeling|climbs?|climbing|runs?|running|walks?|walking|"
+    r"grips?|gripping|holds?|holding)\b.*"
     r"|[躺趴跪蹲].*"
     r"|(?:坐|站|靠)[在着到].*"
+    r"|上楼梯.*"
+    r"|两级一步.*"
 )
-_HAIR = re.compile(r"(?i)\bhair\b|头发|发丝|短发|长发|卷发|辫子|发髻")
+_PLACEHOLDER_BIT = re.compile(
+    r"(?i)\b(?:n\s*/?\s*a|none|null|nil|unknown|unspecified|not\s+stated)\b"
+    r"|留空|未详述|待定|未知|不详|暂无|不适用"
+)
+_BUILD_WORD = re.compile(r"(?i)\b(?:build|stature|bearing|physique)\b|身材|颀长|体态|身形|体格")
+_MOVE_WORD = re.compile(
+    r"(?i)\b(?:agile|nimble|unsteady|gasps?|gasping|breathing|movements?)\b|动作|灵巧|气喘"
+)
+_DEMEANOR_WORD = re.compile(r"(?i)\b(?:manner|demeanor|demeanour)\b|神态|举止|腼腆|妩媚")
+_HELD_WORD = re.compile(
+    r"(?i)\b(?:hold(?:ing|s)?|grip(?:ping|s|ped)?|lift(?:ing|s|ed)?|"
+    r"clutch(?:ing|es|ed)?|carry(?:ing|ies|ied)?)\b"
+)
+_ACTION_WORD = re.compile(
+    r"(?i)\b(?:climbs?|climbing|runs?|running|walks?|walking|grips?|gripping|"
+    r"opens?|opened|sits?|sitting|stands?|stood|steps?|stepping)\b"
+)
+_IMAGINED_WORD = re.compile(r"(?i)\b(?:imagined|imaginary|imagination)\b|以为|假想|并非")
+_PROP_WORD = re.compile(
+    r"(?i)\b(?:candle|candles|bed|chair|door|lamp|table|stairs?|stairway)\b"
+    r"|蜡烛|床铺|椅子|灯|桌子|楼梯"
+)
+_AGE_CLAUSE = re.compile(
+    r"(?i)\b\d{1,3}\s*[- ]?(?:years?\s+old|year-old)\b|\byears?\s+old\b|\d{1,3}\s*岁"
+)
+_GARMENT_NOUN = re.compile(
+    r"(?i)\b(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|vest|"
+    r"tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|hat|"
+    r"boots|shoes|uniform|pinafore|oilskin)\b"
+    r"|衬衫|衣裳|衣服|裙子|罩裙|罩衣|制服|外套|大衣|礼服|背心|长袍|短衫|校服|罩衫"
+)
+_LOOK_SPLIT = re.compile(r"[,;，；]")
+_HAIR = re.compile(
+    r"(?i)\b(?:hair|braids?|curls?|bun|ponytail|bangs|fringe)\b"
+    r"|头发|发丝|短发|长发|卷发|辫子|发髻|鬓"
+)
 _FACE = re.compile(
     r"(?i)\b(?:face|eyes|freckles|cheeks|jaw|nose|chin|scar)\b|脸|面庞|眼睛|雀斑|下巴|疤"
 )
@@ -321,6 +361,106 @@ class SceneLook:
     outfit: str = ""
 
 
+def _placeholder_clause(text: str) -> bool:
+    """A placeholder counts even when other words are joined to it."""
+    return bool(_PLACEHOLDER_BIT.search(text or ""))
+
+
+def _other_persons_garment(text: str, gender: str) -> bool:
+    """``his coat`` is not her outfit, and ``her coat`` is not his."""
+    if gender == "female" and re.search(r"(?i)\bhis\b|他的", text or ""):
+        return True
+    if gender == "male" and re.search(r"(?i)\bher\b|她的", text or ""):
+        return True
+    return False
+
+
+def _outfit_only_action(text: str) -> bool:
+    """An action with no garment noun is not clothing."""
+    if not text or worn_phrase(text) or _GARMENT_NOUN.search(text):
+        return False
+    if _HELD_WORD.search(text) or _ACTION_WORD.search(text):
+        return True
+    return bool(re.search(r"上楼梯|两级一步|走进|推开|拿着|提着", text))
+
+
+def _outfit_statement(clause: str, gender: str) -> str:
+    """The garment this clause states, without an action glued to it."""
+    if _placeholder_clause(clause) or _other_persons_garment(clause, gender):
+        return ""
+    if _HELD_WORD.search(clause) and not worn_phrase(clause):
+        return ""
+    clothing = worn_phrase(clause) or _WORN_ACTION.sub("", clause)
+    clothing = clothing.strip(" ,;，；")
+    if not clothing or _placeholder_clause(clothing) or _outfit_only_action(clothing):
+        return ""
+    return clothing
+
+
+def _face_statement(clause: str) -> str:
+    """A face. Build, movement, demeanor, an action, a prop, or a place is not one."""
+    if not clause or _placeholder_clause(clause):
+        return ""
+    facial = bool(_FACE.search(clause))
+    if _AGE_CLAUSE.search(clause) and not facial:
+        return ""
+    if _HELD_WORD.search(clause) and not facial:
+        return ""
+    if _PROP_WORD.search(clause) and not facial:
+        return ""
+    if (
+        _BUILD_WORD.search(clause) or _MOVE_WORD.search(clause) or _DEMEANOR_WORD.search(clause)
+    ) and not facial:
+        return ""
+    if _ACTION_WORD.search(clause) and not facial:
+        return ""
+    if _GARMENT_NOUN.search(clause) and not facial:
+        return ""
+    if _IMAGINED_WORD.search(clause) and not facial:
+        return ""
+    return clause
+
+
+def _hair_statement(clause: str, gender: str = "") -> str:
+    """Hair. An action, a held object, a prop, or another person's hair is not."""
+    if not clause or _placeholder_clause(clause) or not _HAIR.search(clause):
+        return ""
+    if _other_persons_garment(clause, gender) or _IMAGINED_WORD.search(clause):
+        return ""
+    if _HELD_WORD.search(clause):
+        return ""
+    if _ACTION_WORD.search(clause):
+        return ""
+    return _WORN_ACTION.sub("", clause).strip(" ,;，；")
+
+
+def look_statement(field: str, text: str, gender: str = "") -> str:
+    """The part of ``text`` that is this field for one person.
+
+    Appearance is a statement about the face, the hair, or the clothing.
+    Build, movement, demeanor, an action, a held object, a prop, a place,
+    another person's garment, and a placeholder joined to other words are not
+    that statement. A cue word is not what keeps a clause.
+    """
+    kept: list[str] = []
+    seen: set[str] = set()
+    for clause in _LOOK_SPLIT.split(text or ""):
+        clause = clause.strip(" ,;，；")
+        if not clause:
+            continue
+        if field == "outfit":
+            piece = _outfit_statement(clause, gender)
+        elif field == "hair":
+            piece = _hair_statement(clause, gender)
+        else:
+            piece = _face_statement(clause)
+        key = re.sub(r"\s+", " ", piece).casefold()
+        if piece and key not in seen:
+            seen.add(key)
+            kept.append(piece)
+    return ", ".join(kept)
+
+
 def worn_phrase(text: str) -> str:
     """The clothing a sentence says someone wears, without a trailing place.
 
@@ -399,8 +539,9 @@ def scene_look(
             for key, quote in entries.items():
                 if key.split("@")[0] not in {stage, "default"} or not quote_in_text(quote, clause):
                     continue
-                if locks[field].get(key) and priority + 1 > ranked.get(field, 0):
-                    setattr(look, field, locks[field][key])
+                stated = look_statement(field, locks[field].get(key) or "", subject.gender)
+                if stated and priority + 1 > ranked.get(field, 0):
+                    setattr(look, field, stated)
                     ranked[field] = priority + 1
         if owner != name:
             continue
@@ -416,9 +557,12 @@ def scene_look(
             field, detail = "face", _description(clause, subject)
         else:
             continue
+        detail = look_statement(field, detail.strip(), subject.gender)
+        if not detail:
+            continue
         if priority > ranked.get(field, 0):
             ranked[field] = priority
-            setattr(look, field, detail.strip())
+            setattr(look, field, detail)
     return look
 
 
@@ -472,7 +616,7 @@ def local_scene_look(
             hint = scene_time_at(source, start + sentence_at)
             if not timeline_accepts(spec.timeline, hint):
                 continue
-            value = (locks.get(field) or {}).get(key, "")
+            value = look_statement(field, (locks.get(field) or {}).get(key, ""))
             if value:
                 setattr(look, field, value)
     return look

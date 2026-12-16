@@ -1,12 +1,13 @@
 """One shot decision: the moment this panel depicts, then its drawable action.
 
-The moment is the panel's source beat and caption. A planned action belongs to
-another moment only when its physical clauses are the wording of one other
-source sentence. Word overlap, a glossary hit, and a larger shared vocabulary
-are not the decision. A paraphrase stays even when the words do not overlap,
-including a paraphrase in another script. A quotation, an age sentence, and a
-feeling sentence are not the drawn action. The replacement is this moment's
-own drawable action, never the other sentence and never the raw quotation.
+The moment is decided before person, stage, or appearance. The planned action,
+the caption, and the source are read together. A stored beat is not that
+moment merely because it is verbatim source text. When the planned action is
+itself a different source sentence, that sentence is the moment, and later
+readers use it. A paraphrase of the caption's moment stays, including a
+paraphrase in another script with no shared words. Word overlap, a glossary
+hit, and a cue list are not the decision. A quotation, an age sentence, and a
+feeling sentence are not the drawn action.
 """
 
 from __future__ import annotations
@@ -187,22 +188,45 @@ def _pinned(beat: str, caption: str, focal: str) -> bool:
     return caption in focal or focal in caption
 
 
+def _named_sentence(source: str, text: str) -> str:
+    """The source sentence ``text`` is, when ``text`` is that whole sentence.
+
+    Equality of the sentence is the depicted span. A shared word, a glossary
+    hit, or one sentence's wording sitting inside a longer sentence is not
+    this match.
+    """
+    target = _span(text)
+    if len(target) < 8:
+        return ""
+    found = ""
+    for sentence in _sentences(source):
+        if _span(sentence) != target:
+            continue
+        if found:
+            return ""
+        found = sentence.strip()
+    return found
+
+
 def settle_moment(source: str, beat: str, caption: str, planned: str) -> tuple[str, str]:
     """The source span this panel shows, and the drawable action of that span.
 
-    The caption names the moment when it is that span. An action that is
-    another sentence's wording keeps that sentence as the span only when the
-    caption does not pin a different moment. Shared words do not fill an
-    omitted beat. The drawn action is never the other sentence pasted over a
-    pinned moment, and it is never a quotation, an age, or a feeling.
+    The planned action is the moment when it is a different source sentence,
+    even if a stored beat or a caption names another sentence. A paraphrase
+    that is not itself a source sentence stays beside the caption's moment,
+    including across scripts. Shared words do not fill an omitted beat. The
+    drawn action is never a quotation, an age, or a feeling.
     """
     planned = (planned or "").strip()
     beat = (beat or "").strip()
     caption = (caption or "").strip()
     focal = (action_of_moment(beat, caption) or beat or caption).strip()
+    named = _named_sentence(source, planned)
+    drawn_planned = _drawable(planned)
+    if named and not _in_moment(named, focal):
+        return named, drawn_planned or _drawable(named)
     pinned = _pinned(beat, caption, focal)
     other = _other_sentence(source, focal, planned)
-    drawn_planned = _drawable(planned)
     if other and pinned:
         return focal, _drawable(focal)
     if other:

@@ -1981,7 +1981,7 @@ def test_an_outfit_lock_with_empty_stage_outfits_drops_other_time_evidence(tmp_p
     assert "vest" not in prompt.lower()
 
 
-def test_a_silent_lock_with_no_other_scene_evidence_stays(tmp_path):
+def test_a_lock_the_source_does_not_state_is_not_stored(tmp_path):
     source = "Nils opens the door."
     state = AgentState(out_dir=str(tmp_path), source_text=source)
     state.characters = [CharacterAsset(name="Nils", role="servant", l1_prompt="a servant")]
@@ -2014,13 +2014,15 @@ def test_a_silent_lock_with_no_other_scene_evidence_stays(tmp_path):
         )
     }
 
-    fresh, keep, prod, _prompt = _three_modes(state, spec, saved)
+    fresh, keep, prod, prompt = _three_modes(state, spec, saved)
 
     for cast in (fresh, keep, prod):
-        assert "jacket" in (cast["Nils"].outfit or "").lower()
+        assert not cast["Nils"].outfit
+    assert "jacket" not in prompt.lower()
+    assert spec.shot_decision.evidence["Nils"]["outfit"] == "unspecified"
 
 
-def test_a_face_supported_by_demeanor_or_build_is_not_cleared(tmp_path):
+def test_build_and_demeanor_are_not_stored_as_the_face(tmp_path):
     source = "The short attendant stood in the doorway, manner grave, and opened the latch."
     state = AgentState(out_dir=str(tmp_path), source_text=source)
     state.characters = [CharacterAsset(name="Nils", role="servant", l1_prompt="a servant")]
@@ -2059,12 +2061,12 @@ def test_a_face_supported_by_demeanor_or_build_is_not_cleared(tmp_path):
     fresh, keep, prod, prompt = _three_modes(state, spec, saved)
 
     for cast in (fresh, keep, prod):
-        assert "grave" in (cast["Nils"].face or "").lower()
-        assert (
-            "stature" in (cast["Nils"].face or "").lower()
-            or "short" in (cast["Nils"].face or "").lower()
-        )
-    assert "grave" in prompt.lower()
+        face = (cast["Nils"].face or "").lower()
+        assert "grave" not in face
+        assert "stature" not in face
+        assert "manner" not in face
+    assert "grave" not in prompt.lower()
+    assert spec.shot_decision.evidence["Nils"]["face"] == "unspecified"
 
 
 def test_hair_in_another_paragraph_of_the_same_scene_is_kept(tmp_path):
@@ -2618,7 +2620,7 @@ def test_a_later_place_follows_the_beat_when_only_that_place_is_accounted_for(tm
     assert spec.shot_decision.source_beat == beat
 
 
-def test_a_saved_face_stated_as_a_condition_is_not_cleared(tmp_path):
+def test_movement_is_not_stored_as_the_face(tmp_path):
     source = "他说话慢，气喘得厉害。\n\n他推开院门走进来。"
     state = AgentState(out_dir=str(tmp_path), source_text=source)
     state.characters = [CharacterAsset(name="Ren", role="courier", l1_prompt="a courier")]
@@ -2656,8 +2658,11 @@ def test_a_saved_face_stated_as_a_condition_is_not_cleared(tmp_path):
     fresh, keep, prod, prompt = _three_modes(state, spec, saved)
 
     for cast in (fresh, keep, prod):
-        assert "gasps" in (cast["Ren"].face or "").lower()
-    assert "gasps" in prompt.lower()
+        face = (cast["Ren"].face or "").lower()
+        assert "gasps" not in face
+        assert "unsteady" not in face
+    assert "gasps" not in prompt.lower()
+    assert spec.shot_decision.evidence["Ren"]["face"] == "unspecified"
 
 
 def test_hair_stated_in_another_paragraph_of_this_scene_is_kept(tmp_path):

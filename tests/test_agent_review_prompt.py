@@ -195,6 +195,8 @@ def test_a_stated_hair_color_can_still_be_a_redraw_reason(tmp_path):
     from core.agent.tools import _review
 
     state = _state(tmp_path, "p1")
+    # The color is stated by this moment's source, not by the card alone.
+    state.source_text += " R has dark hair."
     state.bible["R"].hair_lock = "dark hair"
     art = PanelArt(panel_id="p1", page_id="page1", path=str(tmp_path / "p1.png"))
     Path(art.path).write_bytes(_png_bytes())

@@ -63,8 +63,9 @@ def test_station_panel_does_not_also_demand_the_card_parlor() -> None:
     assert "parlor" not in lowered
     assert "sportswear" not in lowered
     assert "white shirt" not in lowered
-    # The identity card appears once, not once as l1 and once as face lock.
-    assert lowered.count("glossy hair") == 1
+    # Glossy hair is on the card, not in the source, so it is not copied in
+    # once as the card and again as a lock.
+    assert lowered.count("glossy hair") == 0
 
 
 def test_handwritten_letter_panel_keeps_diegetic_letters() -> None:
@@ -277,14 +278,15 @@ def test_an_old_checkpoint_row_is_corrected_at_prompt_time() -> None:
     assert "grey high-collar shirt" not in lowered
 
 
-def test_bible_outfit_wins_over_the_l1_outfit_it_replaced() -> None:
+def test_an_unstated_outfit_is_not_taken_from_the_card() -> None:
     state = _state()
     prompt = panel_prompt(state, _spec("R waits on the platform", "Vienna train station"))
     lowered = prompt.lower()
 
     assert "plain grey high-collar shirt" not in lowered  # belongs to the son
     assert "stylish sportswear" not in lowered
-    assert "outfit: a grey coat" in lowered
+    # The grey coat is only the card. This moment does not state it.
+    assert "outfit: a grey coat" not in lowered
 
 
 def test_curly_apostrophe_setting_does_not_make_an_adult_a_child() -> None:
@@ -355,7 +357,7 @@ def test_chinese_letter_close_up_does_not_ask_for_legible_english() -> None:
     assert "no letters" not in lowered
 
 
-def test_reconciled_stage_outfit_beats_the_derived_cardigan() -> None:
+def test_an_unstated_stage_outfit_is_not_taken_from_the_card() -> None:
     state = _related_state()
     woman = state.bible["陌生女人"]
     woman.outfit_lock = "a brown cardigan over a cream dress"
@@ -382,9 +384,10 @@ def test_reconciled_stage_outfit_beats_the_derived_cardigan() -> None:
         ),
     )
 
-    assert "a plain modest mourning dress" in adult
+    # Neither stage outfit is in the source. The generic cardigan is not a fallback.
+    assert "a plain modest mourning dress" not in adult
     assert "a brown cardigan" not in adult
-    assert "a school dress" in child
+    assert "a school dress" not in child
     assert "a brown cardigan" not in child
 
 
