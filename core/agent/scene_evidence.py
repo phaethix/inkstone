@@ -6,12 +6,11 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from core.agent.staging import BODY, Subject, time_hint, young_role
+from core.agent.staging import Subject, time_hint
 from core.comic.visual_bible import _age_from_text, _stage_for_age
 from core.schemas import PagePanelSpec
 
 _SENTENCES = re.compile(r"[^。！？.!?;；\n]+[。！？.!?;；]?")
-_WORD = re.compile(r"[a-z]{4,}|[\u3400-\u9fff]{2}", re.I)
 _WEARING = re.compile(
     r"(?i)\b(?:wears?|wore|wearing|dressed in|clad in)\s+([^,;.?!]+)|"
     r"(?:身穿|穿着|穿了|穿上|披着|身着|戴着)([^，。；！？]+)"
@@ -262,36 +261,56 @@ def possessed_by_other(sentence: str, quote: str, gender: str) -> bool:
     return False
 
 
+def _sentence_at(source: str, index: int) -> str:
+    """The source sentence that contains ``index``."""
+    for match in _SENTENCES.finditer(source or ""):
+        if match.start() <= index < match.end():
+            return match.group(0)
+    return ""
+
+
+def scene_start(source: str, origin: int) -> int:
+    """Where the scene that contains ``origin`` opens.
+
+    A scene jump closes the previous scene. Character distance does not.
+    """
+    if not source or origin <= 0:
+        return 0
+    start = 0
+    for jump in _SCENE_JUMP.finditer(source[:origin]):
+        start = jump.end()
+    return start
+
+
 def source_beat(source: str, spec: PagePanelSpec) -> str:
-    if spec.source_beat.strip() and spec.source_beat in source:
-        at = source.find(spec.source_beat)
-        when = scene_time_at(source, at)
-        # Keep the beat when it is the moment this panel depicts. A liminal
-        # page still shows one past or present moment; replacing that beat
-        # would drop the age stated in it.
+    """The panel's own source span, when the plan already names one.
+
+    A verbatim beat is that span. A caption or a line of dialogue that is one
+    source sentence is that sentence. Shared words between the planned action
+    and the book do not choose a sentence.
+    """
+    stored = (spec.source_beat or "").strip()
+    if stored and stored in (source or ""):
+        at = source.find(stored)
+        # The sentence's own time word can reject it. An inherited frame
+        # cannot: the plan named this span, and a following sentence does not
+        # become another time only because an earlier sentence was.
+        own = _time_cue(_sentence_at(source, at))
+        when = own if own in {"past", "present"} else ""
         if timeline_accepts(spec.timeline, when):
-            return spec.source_beat
-    words = set(_WORD.findall(spec.action.lower())) - {"with", "from", "into", "that", "this"}
-    body = BODY.search(spec.action)
-    scored = []
-    for match in _SENTENCES.finditer(source):
-        sentence = match[0].strip()
-        if scene_time_at(source, match.start()) not in {"", spec.timeline}:
+            return stored
+    for line in (spec.caption, spec.dialogue):
+        text = (line or "").strip()
+        if not text or not source:
             continue
-        if any(line and line.strip() in sentence for line in (spec.caption, spec.dialogue)):
+        for match in _SENTENCES.finditer(source):
+            sentence = match.group(0).strip()
+            if text != sentence and text not in sentence:
+                continue
+            if scene_time_at(source, match.start()) not in {"", spec.timeline}:
+                continue
             return sentence
-        score = len(words.intersection(_WORD.findall(sentence.lower())))
-        if body and BODY.search(sentence) and young_role(sentence):
-            if young_role(spec.action) or young_role(spec.lettering_notes):
-                score += 2
-            elif score:
-                score += 1
-        if score >= 2:
-            scored.append((score, sentence))
-    if not scored:
-        return ""
-    scored.sort(reverse=True)
-    return scored[0][1] if len(scored) == 1 or scored[0][0] > scored[1][0] else ""
+    return ""
 
 
 @dataclass

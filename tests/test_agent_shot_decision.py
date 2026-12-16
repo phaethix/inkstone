@@ -679,3 +679,205 @@ def test_a_keep_flag_does_not_accept_another_moments_action(tmp_path):
         result = _enforce_locked_verdicts(review, state, spec, prompt)
         assert result.redraw
         assert result.consistent is False
+
+
+def test_a_named_teen_stage_is_not_an_earlier_scenes_age(tmp_path):
+    """An earlier scene's age does not replace the stage this panel names."""
+    source = "When I was 11 years old, I stood on the stair. The next year she waits by the kiln."
+    state = _kiln_state(tmp_path, source)
+    spec = PagePanelSpec(
+        panel_id="kiln",
+        timeline="past",
+        characters=["Iona@teen"],
+        action="Iona waits by the kiln.",
+        source_beat="she waits by the kiln.",
+    )
+    state.pages = _page(spec)
+
+    facts, _prompt = _same_decision(state, spec, {"Iona": _person("Iona", stage="child", age=11)})
+
+    assert facts[5]["Iona"][0] == "teen"
+    assert facts[5]["Iona"][1] != 11
+
+
+def test_an_age_this_moment_states_sets_child_or_teen(tmp_path):
+    child = "Iona is 13 years old beside the kiln."
+    teen = "The next year Iona is 14 years old beside the kiln."
+    state = _kiln_state(tmp_path, child + " " + teen)
+    younger = PagePanelSpec(
+        panel_id="thirteen",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona stands beside the kiln.",
+        source_beat=child,
+    )
+    older = PagePanelSpec(
+        panel_id="fourteen",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona stands beside the kiln.",
+        source_beat=teen,
+    )
+    state.pages = _page(younger, older)
+
+    young_facts, _young_prompt = _same_decision(
+        state, younger, {"Iona": _person("Iona", stage="teen", age=14)}
+    )
+    older_facts, _older_prompt = _same_decision(
+        state, older, {"Iona": _person("Iona", stage="child", age=13)}
+    )
+
+    assert young_facts[5]["Iona"][0] == "child"
+    assert young_facts[5]["Iona"][1] == 13
+    assert older_facts[5]["Iona"][0] == "teen"
+    assert older_facts[5]["Iona"][1] == 14
+
+
+def test_shared_words_do_not_take_another_sentences_face(tmp_path):
+    """An empty beat is not filled by words the action shares with a sentence."""
+    room = "Iona has a lined face in the map room."
+    later = "The next year she waits by the kiln door."
+    state = _kiln_state(tmp_path, room + " " + later)
+    state.bible["Iona"].stage_faces["adult"] = "a lined face"
+    state.bible["Iona"].stage_evidence = {"face": {"adult": "a lined face"}}
+    spec = PagePanelSpec(
+        panel_id="kiln",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona has lined shelves in the map room.",
+        source_beat="",
+    )
+    state.pages = _page(spec)
+
+    facts, _prompt = _same_decision(state, spec, {"Iona": _person("Iona", face="a lined face")})
+
+    assert "lined" not in (facts[5]["Iona"][2] or "").lower()
+    assert facts[2] == ""
+
+
+def test_a_caption_that_is_the_source_sentence_keeps_that_face(tmp_path):
+    room = "Iona has a lined face in the map room."
+    state = _kiln_state(tmp_path, room)
+    state.bible["Iona"].stage_faces["adult"] = "a lined face"
+    state.bible["Iona"].stage_evidence = {"face": {"adult": "a lined face"}}
+    spec = PagePanelSpec(
+        panel_id="room",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona stands in the map room.",
+        source_beat="",
+        caption=room,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona", face="")})
+
+    assert "lined" in (facts[5]["Iona"][2] or "").lower()
+    assert "lined" in prompt.lower()
+    assert facts[2] == room
+
+
+def test_a_place_a_held_object_and_a_placeholder_are_not_looks(tmp_path):
+    source = "Iona wears a tarred coat on the stair."
+    state = _kiln_state(tmp_path, source)
+    state.bible["Iona"].stage_outfits = {"adult": "a tarred coat"}
+    state.bible["Iona"].stage_evidence = {"outfit": {"adult": "wears a tarred coat"}}
+    spec = PagePanelSpec(
+        panel_id="stair",
+        timeline="present",
+        characters=["Iona"],
+        action="Iona stands on the stair.",
+        source_beat=source,
+    )
+    state.pages = _page(spec)
+    poisoned = {
+        "Iona": _person(
+            "Iona",
+            face="holding a lamp, the chair beside the kiln door",
+            hair="—",
+            outfit="running the length of the corridor",
+        )
+    }
+
+    facts, prompt = _same_decision(state, spec, poisoned)
+    _stage, _age, face, hair, outfit = facts[5]["Iona"]
+
+    assert "chair" not in (face or "").lower()
+    assert "door" not in (face or "").lower()
+    assert not hair
+    assert "corridor" not in (outfit or "").lower()
+    assert "running" not in (outfit or "").lower()
+    assert "tarred" in (outfit or "").lower()
+    assert "coat" in (outfit or "").lower()
+    assert "corridor" not in prompt.lower()
+
+
+def test_a_look_stated_only_across_a_scene_jump_is_not_this_moment(tmp_path):
+    room = "Iona has a lined face in the map room."
+    later = "The next year she waits by the kiln door."
+    state = _kiln_state(tmp_path, room + " " + later)
+    state.bible["Iona"].stage_faces["adult"] = "a lined face"
+    state.bible["Iona"].stage_evidence = {"face": {"adult": "a lined face"}}
+    spec = PagePanelSpec(
+        panel_id="kiln",
+        timeline="past",
+        characters=["Iona"],
+        action="Iona waits by the kiln door.",
+        source_beat=later,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona", face="a lined face")})
+
+    assert "lined" not in (facts[5]["Iona"][2] or "").lower()
+    assert "lined" not in prompt.lower()
+
+
+def test_a_listed_person_stays_when_the_action_names_no_one(tmp_path):
+    beat = "她把灯放在窑边。"
+    state = _kiln_state(tmp_path, beat)
+    spec = PagePanelSpec(
+        panel_id="hands",
+        timeline="past",
+        characters=["Iona"],
+        action="Close on the hands on the lamp.",
+        source_beat=beat,
+        caption=beat,
+    )
+    state.pages = _page(spec)
+
+    facts, prompt = _same_decision(state, spec, {"Iona": _person("Iona")})
+
+    assert "Iona" in facts[5]
+    assert "Iona" in prompt
+
+
+def test_an_acceptance_note_does_not_confirm_a_missing_observation(tmp_path):
+    state = _leda_state(tmp_path)
+    spec = _leda_panel()
+    state.pages = _page(spec)
+    prompt = panel_prompt(state, spec)
+    missing = PanelReview(consistent=True, redraw=False, note="no redraw is needed")
+    contradicting = PanelReview(
+        consistent=True,
+        redraw=False,
+        note="matches",
+        visible_action="Leda waits at the ferry landing.",
+        visible_people=[
+            {
+                "name": "Leda",
+                "apparent_stage": "adult",
+                "apparent_age": 40,
+                "outfit": "a cedar cloak",
+                "action": "Leda waits at the ferry landing.",
+            }
+        ],
+    )
+
+    missing_result = _enforce_locked_verdicts(missing, state, spec, prompt)
+    contradicting_result = _enforce_locked_verdicts(contradicting, state, spec, prompt)
+
+    assert missing_result.redraw
+    assert contradicting_result.redraw
+    assert "no redraw" not in missing_result.note.lower()
+    assert "matches" not in contradicting_result.note.lower()

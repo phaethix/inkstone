@@ -192,11 +192,9 @@ def settle_moment(source: str, beat: str, caption: str, planned: str) -> tuple[s
 
     The caption names the moment when it is that span. An action that is
     another sentence's wording keeps that sentence as the span only when the
-    caption does not pin a different moment. An omitted beat that a word score
-    filled in is the same kind of span: the action's own sentence replaces it
-    when the caption does not pin. The drawn action is never the other
-    sentence pasted over a pinned moment, and it is never a quotation, an age,
-    or a feeling.
+    caption does not pin a different moment. Shared words do not fill an
+    omitted beat. The drawn action is never the other sentence pasted over a
+    pinned moment, and it is never a quotation, an age, or a feeling.
     """
     planned = (planned or "").strip()
     beat = (beat or "").strip()

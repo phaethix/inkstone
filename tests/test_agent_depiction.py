@@ -67,6 +67,12 @@ def test_depicted_owner_replaces_listed_adult(tmp_path, notes):
     if not notes:
         spec.lettering_notes = ""
     prompt = panel_prompt(state, spec, "her serene face, hide the boy")
+    if not notes:
+        # The action paraphrases the source sentence and shares words with it.
+        # Those words do not choose Niko or replace the listed person.
+        assert set(spec.resolved_cast) == {"Uma"}
+        assert "Niko" not in prompt
+        return
     assert set(spec.resolved_cast) == {"Niko"}
     assert spec.resolved_cast["Niko"].stage == "child"
     assert spec.resolved_cast["Niko"].focus

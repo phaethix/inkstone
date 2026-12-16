@@ -62,6 +62,7 @@ from core.agent.scene_evidence import (
     scene_jump_between,
     scene_look,
     scene_passages,
+    scene_start,
     scene_time_at,
     source_beat,
     timeline_accepts,
@@ -1165,7 +1166,9 @@ def _source_young_stage(
         young.append(name)
     if len(young) != 1:
         return None
-    start = max(0, position - 2000)
+    # The age has to be in this scene. A scene jump closes the previous one.
+    # Character distance does not, and neither does a 2,000-character window.
+    start = scene_start(source, position)
     beat_offset = position - start
     window = source[start : position + len(beat)]
     candidates: list[tuple[int, int]] = []
@@ -1357,60 +1360,11 @@ def _panel_scene_origin(source: str, spec: PagePanelSpec) -> int:
     return source.find(beat)
 
 
-_CONTENT_STOPWORDS = frozenset(
-    {
-        "with",
-        "from",
-        "that",
-        "this",
-        "into",
-        "onto",
-        "when",
-        "then",
-        "were",
-        "have",
-        "been",
-        "while",
-    }
-)
-
-
-def _content_words(text: str) -> set[str]:
-    """Words that can identify a scene. Short function words do not."""
-    words = {word.casefold() for word in re.findall(r"[A-Za-z]{4,}", text or "")}
-    words.update(re.findall(r"[\u3400-\u9fff]{2}", text or ""))
-    return {word for word in words if word not in _CONTENT_STOPWORDS}
-
-
 def _depicted_origin(source: str, spec: PagePanelSpec | None) -> int:
-    """Where this panel's moment sits in the source.
-
-    The beat is that moment when it is present. An empty beat is not a reason
-    to treat every unlabeled sentence as this scene: the caption, the action,
-    and the setting still have to land on a source sentence. A shared name
-    alone does not.
-    """
+    """Where the settled source span sits. Shared words do not choose a sentence."""
     if spec is None:
         return -1
-    origin = _panel_scene_origin(source, spec)
-    if origin >= 0:
-        return origin
-    if not source:
-        return -1
-    blob = " ".join(
-        part for part in (spec.caption, spec.action, spec.setting_ref, spec.source_beat) if part
-    )
-    words = _content_words(blob)
-    if len(words) < 2:
-        return -1
-    best_at = -1
-    best_score = 1
-    for match in _SOURCE_SENTENCE.finditer(source):
-        score = len(words & _content_words(match.group(0)))
-        if score > best_score:
-            best_score = score
-            best_at = match.start()
-    return best_at
+    return _panel_scene_origin(source, spec)
 
 
 def _same_paragraph(source: str, origin: int, start: int) -> bool:
@@ -2858,31 +2812,53 @@ def _narrated_action(text: str) -> bool:
     )
 
 
-def _stored_look(field: str, value: str) -> str:
-    """Keep a look. Drop a fragment or an action stored in its place.
+def _scene_only_clause(text: str) -> bool:
+    """A place or a prop, not a face, a head of hair, or a garment."""
+    raw = (text or "").strip()
+    if not raw or not _SCENE_PLACE_RE.search(raw):
+        return False
+    if worn_phrase(raw) or _garment_tokens(raw) or _GARMENT_PHRASE_RE.search(raw):
+        return False
+    if _IDENTITY_MARKER_RE.search(raw) or _HAIR_PHRASE_RE.search(raw):
+        return False
+    return True
 
-    A garment phrase stays on outfit. A face or hair noun stays on that field.
-    A condition with no finite verb stays, including a noun phrase the source
-    stated for hair. An action clause does not become the look.
+
+def _kept_look_clause(field: str, clause: str) -> str:
+    """One clause that is this field, not an action, a held object, or a place."""
+    clause = (clause or "").strip(" ,;，；")
+    if not clause or _look_fragment(clause) or _scene_only_clause(clause):
+        return ""
+    action = _narrated_action(clause) or _held_object(clause) or _cjk_action_clause(clause)
+    if field == "outfit":
+        clothing = worn_phrase(clause)
+        if not clothing and (_garment_tokens(clause) or _GARMENT_PHRASE_RE.search(clause)):
+            clothing = _clothing_clause(clause)
+        if clothing:
+            return clothing
+        if action:
+            return ""
+        return clause
+    if action:
+        return ""
+    return clause
+
+
+def _stored_look(field: str, value: str) -> str:
+    """Keep a look. Drop a fragment, an action, a held object, or a place.
+
+    A garment phrase stays on outfit. A condition with no finite verb stays.
+    A cue word does not turn an action or a place into a face, hair, or outfit.
     """
     value = (value or "").strip()
     if not value or _look_fragment(value):
         return ""
-    action = _narrated_action(value) or _held_object(value) or _cjk_action_clause(value)
-    if not action:
-        return value
-    if field == "outfit" and (
-        worn_phrase(value)
-        or _garment_tokens(value)
-        or _GARMENT_PHRASE_RE.search(value)
-        or _OUTFIT_CUE.search(value)
-    ):
-        return value
-    if field == "face" and _FACE_CUE.search(value):
-        return value
-    if field == "hair" and _HAIR_CUE.search(value):
-        return value
-    return ""
+    kept = []
+    for clause in _split_clauses(value):
+        piece = _kept_look_clause(field, clause)
+        if piece:
+            kept.append(piece)
+    return ", ".join(kept)
 
 
 def _panel_subjects(state: AgentState, spec: PagePanelSpec):
@@ -3032,25 +3008,45 @@ def _shot_digest(state: AgentState, spec: PagePanelSpec) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _sentence_for_quote(source: str, quote: str) -> str:
-    """The source sentence that contains this look, when the source states it."""
-    hits = _quote_hits(source, quote)
-    if not hits:
-        return ""
-    return hits[0][1].strip()
+def _quote_in_moment(
+    state: AgentState,
+    source: str,
+    spec: PagePanelSpec,
+    quote: str,
+    name: str,
+    person: PanelPerson,
+    field: str,
+) -> tuple[str, bool]:
+    """The sentence of this moment that states ``quote``, and whether it is elsewhere.
+
+    The moment is the settled source span. The same scene test that chose the
+    look decides whether the quote belongs to it. Shared words do not locate
+    the span. A face or hair the source says did not change can be stated earlier.
+    """
+    origin = _depicted_origin(source, spec)
+    subject = _subject(state, name, [name])
+    inside = ""
+    outside = False
+    for start, sentence in _quote_hits(source, quote):
+        if _hit_supports_panel(
+            state, source, origin, start, sentence, quote, name, subject, person, field, spec
+        ):
+            inside = inside or sentence.strip()
+        else:
+            outside = True
+    return inside, outside
 
 
 def _appearance_evidence(
     state: AgentState, source: str, spec: PagePanelSpec, name: str, person: PanelPerson
 ) -> dict[str, str]:
-    """A source sentence for each look, or ``unspecified``.
+    """A source sentence of this moment for each look, or ``unspecified``.
 
-    The appearance fields stay empty when the source gives no look. They do
-    not store the word ``unspecified`` or ``未详述``. A paraphrase is evidence
-    when the quote that grounded it is in a source sentence. The stored field
-    stays the clothing or the look, not that sentence.
+    The field stays empty when the only statement is another moment, or when
+    the moment itself is not located. A silent lock the source never states
+    stays, and its evidence is ``unspecified``. The field does not store that
+    word. A paraphrase stays when the quote that grounded it is in this moment.
     """
-    del spec
     row = bible_row(state, name)
     locks = {
         "face": row.stage_faces if row is not None else {},
@@ -3068,7 +3064,7 @@ def _appearance_evidence(
         if not value:
             recorded[field] = "unspecified"
             continue
-        sentence = _sentence_for_quote(source, value)
+        sentence, outside = _quote_in_moment(state, source, spec, value, name, person, field)
         if not sentence:
             mapping = locks.get(field) or {}
             for key, quote in (quotes.get(field) or {}).items():
@@ -3076,10 +3072,21 @@ def _appearance_evidence(
                 quote = (quote or "").strip()
                 if not quote or not stored or not _values_match(stored, value):
                     continue
-                sentence = _sentence_for_quote(source, quote)
-                if sentence:
+                found, quote_outside = _quote_in_moment(
+                    state, source, spec, quote, name, person, field
+                )
+                outside = outside or quote_outside
+                if found:
+                    sentence = found
                     break
-        recorded[field] = sentence or "unspecified"
+        if sentence:
+            recorded[field] = sentence
+            continue
+        if outside:
+            setattr(person, field, "")
+            recorded[field] = "unspecified"
+            continue
+        recorded[field] = "unspecified"
     return recorded
 
 
@@ -4069,6 +4076,10 @@ def _enforce_locked_verdicts(
     for issue in forced:
         if issue.casefold() not in existing:
             review.issues.append(issue)
+    # A keep sentence is not confirmation. The note must not still say the
+    # picture was accepted once the observation is missing or contradicts.
+    if _acceptance_note(review.note):
+        review.note = "; ".join(review.issues) or "the observation does not confirm the shot"
     return review
 
 
@@ -4084,6 +4095,16 @@ def _is_hair_complaint(text: str) -> bool:
 def _is_non_defect(text: str) -> bool:
     """A positive/neutral reviewer sentence, not a defect."""
     return bool(_NON_DEFECT_RE.search(text or "")) and not _REAL_DEFECT_RE.search(text or "")
+
+
+def _acceptance_note(note: str) -> bool:
+    """True when the note claims the picture may be kept and names no defect."""
+    text = (note or "").strip()
+    if not text or _REAL_DEFECT_RE.search(text):
+        return False
+    if _NON_DEFECT_RE.search(text):
+        return True
+    return bool(re.search(r"(?i)\bno redraw\b|无需重绘|不需要重绘|不用重绘", text))
 
 
 def _note_is_only_hair(note: str) -> bool:

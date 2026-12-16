@@ -134,16 +134,20 @@ _EXPLICIT_STAGE = re.compile(
 
 
 def _stage_visible(action: str) -> bool:
-    """Whether the planned shot can itself show a person's apparent age."""
+    """Whether the planned shot can itself show a person's apparent age.
+
+    A shot of only a hand or a foot cannot show an age. A wider action still
+    can, even when one of its clauses also names a hand or a foot.
+    """
     text = action or ""
     if _STAGE_VISIBLE.search(text) or _EXPLICIT_STAGE.search(text):
         return True
     if _age_from_text(text) is not None:
         return True
-    # A body-part detail with no face/head and no age/stage cue does not make
-    # an apparent age available. An ordinary full action with no BODY mention
-    # (for example "he looks at the camel") still shows the person.
-    return not bool(BODY.search(text))
+    clauses = [part.strip() for part in re.split(r"[,;，；。.]|\band\b|和", text) if part.strip()]
+    if clauses and all(BODY.search(clause) for clause in clauses):
+        return False
+    return True
 
 
 def _stage_word(text: str) -> str:

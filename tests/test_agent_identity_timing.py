@@ -2087,7 +2087,7 @@ def test_hair_in_another_paragraph_of_the_same_scene_is_kept(tmp_path):
             timeline="present",
             characters=["Nils"],
             action="Nils opens the latch.",
-            source_beat="He opened the latch.",
+            source_beat="Nils opened the latch.",
         )
     )
     spec = state.pages.pages[0].panels[0]
