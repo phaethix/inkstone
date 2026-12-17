@@ -71,6 +71,12 @@ class RateLimitChat(ChatProvider):
                     }
                 ],
             }
+        if name == "review_panel":
+            return {
+                "consistent": True,
+                "visible_action": "looking at the antenna",
+                "visible_people": [{"name": "叶文洁", "apparent_stage": "adult"}],
+            }
         return shot_response(name, "叶文洁", sentence=2)
 
 
@@ -118,6 +124,7 @@ def test_rate_limit_pauses_and_a_plain_cli_rerun_resumes(tmp_path, monkeypatch):
     assert paused.error == ""
     assert paused.pages is not None
     assert paused.panels[0].path
+    assert paused.panels[0].reviewed_shot
     assert image.calls == 1
 
     trace = [

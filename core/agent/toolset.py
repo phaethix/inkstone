@@ -161,18 +161,18 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "render_panel",
         RenderPanelArgs,
-        "Draw one planned panel. Costs one image call.",
+        "Draw one panel and auto-review it when affordable (one image, two chat calls).",
     ),
     ToolSpec(
         "review_panel",
         ReviewPanelArgs,
-        "Inventory and inspect the rendered panel against its shot. Normally two chat calls.",
+        "Inspect an unreviewed panel. Two chat calls; unchanged reviews are reused.",
     ),
     ToolSpec(
         "redraw_panel",
         RedrawPanelArgs,
         "Draw a panel again when its review requested a redraw, or when note "
-        "says why. Costs one image call.",
+        "says why. Auto-review the replacement when affordable (one image, two chat calls).",
     ),
     ToolSpec(
         "resolve_alias",

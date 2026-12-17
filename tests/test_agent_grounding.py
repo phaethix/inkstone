@@ -106,6 +106,7 @@ class Flights:
                         "last": self.moment,
                         "context": [2, 4, 5, 6, 7],
                         "timeline": "present",
+                        "binding": {"subjects": [{"name": "沐禾"}, {"name": "领航员"}]},
                     }
                 ]
             }
@@ -141,17 +142,41 @@ class Flights:
                             {
                                 "owner": "沐禾",
                                 "field": "outfit",
+                                "category": "worn_garment",
                                 "at": 2,
                                 "phrase": "橙色滑翔连体服",
                             },
-                            {"owner": "沐禾", "field": "hair", "at": 6, "phrase": "卷曲"},
-                            {"owner": "沐禾", "field": "face", "at": 6, "phrase": "下巴有一颗痣"},
-                            {"owner": "沐禾", "field": "outfit", "at": 8, "phrase": "银色竞速装"},
-                            {"owner": "沐禾", "field": "face", "at": 4, "phrase": LINES[3]},
-                            {"owner": "沐禾", "field": "face", "at": 5, "phrase": LINES[4]},
+                            dict(
+                                owner="沐禾",
+                                field="hair",
+                                category="scalp_hair",
+                                at=6,
+                                phrase="卷曲",
+                            ),
+                            dict(
+                                owner="沐禾",
+                                field="face",
+                                category="facial_feature",
+                                at=6,
+                                phrase="下巴有一颗痣",
+                            ),
+                            dict(
+                                owner="沐禾",
+                                field="outfit",
+                                category="worn_garment",
+                                at=8,
+                                phrase="银色竞速装",
+                            ),
+                            dict(
+                                owner="沐禾", field="face", category="action", at=4, phrase=LINES[3]
+                            ),
+                            dict(
+                                owner="沐禾", field="face", category="speech", at=5, phrase=LINES[4]
+                            ),
                             {
                                 "owner": "领航员",
                                 "field": "outfit",
+                                "category": "action",
                                 "at": 7,
                                 "phrase": "将双手按在护膝上",
                             },
@@ -226,6 +251,7 @@ def test_pixel_comparison_overrules_clothing_issue_and_expires_on_redraw(tmp_pat
         async def generate_single_image(self, prompt, **kwargs):
             return Image.new("RGB", (20, 30), (56, 34, 12))
 
+    state.chat_budget = 1  # cannot afford both checks on the replacement
     asyncio.run(
         tools.execute(
             state,
@@ -259,7 +285,9 @@ def test_review_can_repair_cast_without_reselecting_the_moment(tmp_path, monkeyp
     state, spec, art = reviewed(tmp_path, monkeypatch, chat)
     assert set(spec.shot_decision.people) == {"沐禾", "领航员"}
     assert chat.calls.count("locate_shots") == 1
-    assert chat.calls.count("stage_shots") == chat.calls.count("inspect_panel") == 2
+    # First resolve the omitted subject before drawing, then repair the pixel dispute.
+    assert chat.calls.count("stage_shots") == 3
+    assert chat.calls.count("inspect_panel") == 2
     assert state.image_calls == 0
     if has_text:
         assert art.redraw_requested and any("readable" in issue for issue in art.issues)
@@ -317,7 +345,7 @@ def test_supported_feature_requires_an_observation(tmp_path, monkeypatch):
             result = await super().chat_function_call(messages, tools, tool_choice)
             if tool_choice["function"]["name"] == "describe_shots":
                 result["shots"][0]["facts"].append(
-                    {"owner": "领航员", "field": "hair", "at": 6, "phrase": "卷曲"}
+                    dict(owner="领航员", field="hair", category="scalp_hair", at=6, phrase="卷曲")
                 )
             return result
 

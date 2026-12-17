@@ -867,6 +867,28 @@ class PanelPerson(BaseModel):
     focus: str = ""
 
 
+class ActionSubject(BaseModel):
+    """Visible referent in the action, resolved against the full source."""
+
+    name: str
+    reference: Literal["narrator", "addressee", "other"] = "other"
+    gender: Literal["male", "female", "unknown"] = "unknown"
+    age: int | None = Field(default=None, ge=0)
+    age_at: int | None = None
+    stage: Literal["child", "teen", "adult", "elder", ""] = ""
+    stage_at: int | None = None
+
+
+class ShotBinding(BaseModel):
+    """Source anchors, not a second drawable cast. The viewpoint can be offscreen."""
+
+    narrator: str = ""
+    narrator_at: int | None = None
+    addressee: str = ""
+    addressee_at: int | None = None
+    subjects: list[ActionSubject]
+
+
 class ShotDecision(BaseModel):
     """The one decision of who a panel depicts and which moment it shows.
 
@@ -884,6 +906,7 @@ class ShotDecision(BaseModel):
     grounded: bool = False
     source_ids: list[int] = Field(default_factory=list)
     context_ids: list[int] = Field(default_factory=list)
+    binding: ShotBinding | None = None
     person_evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
     setting: str = ""
     blank_paper: bool = False

@@ -3,7 +3,12 @@
 
 def shot_response(tool, person, *, panel_id="p1", sentence=1, stage="adult", timeline="present"):
     if tool == "locate_shots":
-        row = {"first": sentence, "last": sentence, "timeline": timeline}
+        row = {
+            "first": sentence,
+            "last": sentence,
+            "timeline": timeline,
+            "binding": {"subjects": [{"name": person}]},
+        }
     elif tool == "stage_shots":
         row = {"people": [{"name": person, "seen": sentence, "stage": stage}]}
     elif tool == "describe_shots":

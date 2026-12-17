@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from core.agent.budget import ChatBudgetExceeded
 from core.agent.staging import BODY, YOUNG, mentions
+from core.agent.state import AgentState
+from core.api import ToolArgumentsError, ToolCallMissing
 from core.comic.visual_bible import _age_from_text, _stage_for_age
 from core.schemas import PanelPerson, ShotDecision, to_tool_schema
 
@@ -33,7 +37,75 @@ class PixelInspection(BaseModel):
     readable_text: list[str]
 
 
-async def inspect_panel(chat, image: str, shot: ShotDecision, inventory: dict) -> PixelInspection:
+class ReviewFailure(RuntimeError):
+    """Only a stage name and safe diagnostic may reach the checkpoint."""
+
+
+def _diagnostic(exc: Exception) -> tuple[str, bool]:
+    """Never echo model input, provider bodies, request URLs or credentials."""
+    if isinstance(exc, ValidationError):
+        errors = exc.errors(include_input=False, include_context=False, include_url=False)
+        fields = [f"{'.'.join(map(str, e['loc'])) or 'response'}: {e['type']}" for e in errors[:3]]
+        return "; ".join(fields)[:180], True
+    if isinstance(exc, (ToolCallMissing, ToolArgumentsError, json.JSONDecodeError)):
+        return "missing or invalid tool arguments", True
+    # Forced-call providers also expose decoder errors as plain RuntimeError.
+    message = str(exc).lower()
+    for problem in (
+        "no choices returned",
+        "tool call has no function name",
+        "no tool call",
+        "tool arguments missing",
+        "tool arguments must be a json object",
+        "tool arguments not valid json",
+    ):
+        if problem in message:
+            return problem, True
+    status = re.search(r"\b(?:http|status)\s*[:=]?\s*([45]\d\d)\b", message)
+    if status:
+        return f"provider HTTP {status[1]}", False
+    for problem in ("timed out", "timeout", "connection refused", "unavailable", "rate limit"):
+        if problem in message:
+            return f"provider {problem}", False
+    return "provider request failed (details withheld)", False
+
+
+_Report = TypeVar("_Report", bound=BaseModel)
+
+
+async def review_call(
+    chat,
+    state: AgentState | None,
+    messages: list[dict],
+    tool: dict,
+    choice: dict,
+    schema: type[_Report],
+    *,
+    reserve: int = 0,
+) -> _Report:
+    """Retry just the malformed inspection, retaining the image and remaining budget."""
+    name = choice["function"]["name"]
+    for attempt in range(2):
+        try:
+            raw = await chat.chat_function_call(messages, [tool], choice)
+            return schema.model_validate(raw)
+        except ChatBudgetExceeded:
+            raise
+        except Exception as exc:
+            detail, malformed = _diagnostic(exc)
+            remaining = state.remaining_chats() if state else None
+            if attempt or not malformed or (remaining is not None and remaining <= reserve):
+                raise ReviewFailure(f"{name}: {type(exc).__name__}: {detail}") from None
+            prompt = messages[0]["content"] + (
+                f"\nPrevious {name} output was invalid ({detail}). Inspect the same image "
+                "again and return one complete tool call with all required fields."
+            )
+            messages = [{"role": "system", "content": prompt}, *messages[1:]]
+
+
+async def inspect_panel(
+    chat, image: str, shot: ShotDecision, inventory: dict, *, state: AgentState | None = None
+) -> PixelInspection:
     name = "inspect_panel"
     tool = to_tool_schema(PixelInspection, name, "Check a comic image against a grounded shot")
     instructions = """Inspect the actual image. First check cast_supported from the source
@@ -47,7 +119,7 @@ does not require an unseen face. Missing evidence is not a match. List real defe
 only. Report a clothing conflict only when the image shows a different garment.
 Transcribe every readable string; lettering comes later. Check unmarked surfaces
 and report inappropriate script even if illegible. Never assume the prompt was drawn."""
-    facts = shot.model_dump(exclude={"inputs", "caption"})
+    facts = shot.model_dump(exclude={"inputs", "caption", "binding"})
     messages = [
         {"role": "system", "content": instructions},
         {
@@ -63,10 +135,8 @@ and report inappropriate script even if illegible. Never assume the prompt was d
             ],
         },
     ]
-    raw = await chat.chat_function_call(
-        messages, [tool], {"type": "function", "function": {"name": name}}
-    )
-    return PixelInspection.model_validate(raw)
+    choice = {"type": "function", "function": {"name": name}}
+    return await review_call(chat, state, messages, tool, choice, PixelInspection)
 
 
 def inventory_issues(

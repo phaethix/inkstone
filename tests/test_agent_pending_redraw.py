@@ -148,7 +148,12 @@ class _ReviewChat(ChatProvider):
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
         tool = tool_choice["function"]["name"]
         if tool == "locate_shots":
-            return {"shots": [{"panel_id": key, "first": 1, "last": 1} for key in ("p1", "p2")]}
+            return {
+                "shots": [
+                    dict(panel_id=key, first=1, last=1, binding={"subjects": []})
+                    for key in ("p1", "p2")
+                ]
+            }
         if tool == "stage_shots":
             return {"shots": [{"panel_id": key, "people": []} for key in ("p1", "p2")]}
         if tool == "inspect_panel":

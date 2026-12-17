@@ -45,6 +45,7 @@ from core.agent.gates import (
 )
 from core.agent.panel_review import (
     LATER_FACE,
+    ReviewFailure,
     VisiblePerson,
     _stage_visible,
     appearance_conflict,
@@ -54,6 +55,7 @@ from core.agent.panel_review import (
     inventory_issues,
     observed_people,
     prompt_conflicts,
+    review_call,
     subject_issues,
 )
 from core.agent.scene_evidence import (
@@ -320,7 +322,10 @@ Actions:
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
-  Review each image, including every replacement, before lettering or exporting.
+  New drawings and replacements automatically run both checks when budget permits.
+  Only call review_panel for an unreviewed image. Never repeat a current verdict.
+  Review an unreviewed replacement before drawing anything else. Finish the other
+  planned panels before a second redraw. Replan unresolved subjects before drawing.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -4523,8 +4528,15 @@ async def _review_image(
             "in visible_people with their name, apparent_stage and apparent_age. If a person "
             "cannot be confirmed, report that explicitly and request a redraw."
         )
-    raw = await chat.chat_function_call(messages, [REVIEW_TOOL], REVIEW_CHOICE)
-    return PanelReview.model_validate(raw)
+    return await review_call(
+        chat,
+        state,
+        messages,
+        REVIEW_TOOL,
+        REVIEW_CHOICE,
+        PanelReview,
+        reserve=1 if shot and shot.grounded else 0,
+    )
 
 
 async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str) -> str:
@@ -5028,7 +5040,9 @@ def _keep_existing_plans(state: AgentState, pages: ComicPagePlanSet) -> None:
     state.structure = None
 
 
-async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw: bool) -> str:
+async def _render(
+    state: AgentState, image, panel_id: str, note: str, *, redraw: bool, chat=None
+) -> str:
     if not panel_id:
         panel_id = _pending_panel_id(state) if not redraw else ""
     if not panel_id:
@@ -5070,21 +5084,28 @@ async def _render(state: AgentState, image, panel_id: str, note: str, *, redraw:
     elif art.path:
         return f"{panel_id} is already drawn; review it or redraw it"
     message = await _draw(state, image, spec, art, note)
-    if redraw and message.startswith("drew "):
+    if not message.startswith("drew "):
+        return message
+    if redraw:
         art.redraws += 1
-        message += "; it is unreviewed until review_panel runs on it"
-    return message
+    remaining = state.remaining_chats()
+    if chat is not None and (remaining is None or remaining >= 2):
+        return f"{message}; {await _review(state, chat, panel_id)}"
+    return message + "; it is unreviewed until review_panel runs on it"
 
 
-async def _compare_art(state: AgentState, chat, spec: PagePanelSpec, art: PanelArt) -> PanelReview:
+async def _compare_art(
+    state: AgentState, chat, spec: PagePanelSpec, art: PanelArt, image: str
+) -> PanelReview:
     """Both inspections see the same pixels. Neither a keep nor issue prose is proof."""
-    image = _png_data_url(Path(art.path))
     text_issues = []
     for attempt in range(2):
         shot = ensure_shot(state, spec)
+        if not shot.complete:
+            raise ReviewFailure("source subjects unresolved; replan before inspection")
         report = await _review_image(chat, state, art, image=image)
         inventory = report.model_dump(include={"visible_people", "visible_action"})
-        inspection = await inspect_panel(chat, image, shot, inventory)
+        inspection = await inspect_panel(chat, image, shot, inventory, state=state)
         # Restaging cannot erase a text defect in these same pixels.
         prose = "; ".join([report.note, *report.issues, *inspection.defects])
         if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
@@ -5094,7 +5115,7 @@ async def _compare_art(state: AgentState, chat, spec: PagePanelSpec, art: PanelA
         if inspection.cast_supported:
             break
         if attempt:
-            raise ValueError("depicted cast unresolved; replan before judging the art")
+            raise ReviewFailure("depicted cast unresolved; replan before judging the art")
         # The picture may expose a bad decision but must never supply its cast.
         await grounding.ground_shots(state, [spec], chat, repair_cast=True)
         state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
@@ -5126,10 +5147,23 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
     found = _find_spec(state, art.panel_id)
     spec = found[1] if found else None
     grounded = spec and spec.shot_decision and spec.shot_decision.grounded
-    art.reviewed_shot = ""
     try:
         if grounded:
-            review = await _compare_art(state, chat, spec, art)
+            shot = ensure_shot(state, spec)
+            image = _png_data_url(Path(art.path))
+            if (
+                shot.complete
+                and not art.review_failed
+                and art.consistent is not None
+                and art.redraw_requested == (not art.consistent)
+                and art.reviewed_shot == _review_key(shot, image)
+            ):
+                flag = "keep" if art.consistent else "redraw"
+                return f"{panel_id}: {flag} (current review). {art.review_note}"
+            if art.reviewed_shot:
+                state.lettering = [p for p in state.lettering if p.page_id != art.page_id]
+                state.structure = None
+            review = await _compare_art(state, chat, spec, art, image)
         else:
             review = await _review_image(chat, state, art)
     except Exception as exc:  # noqa: BLE001 — a failed look must not kill the run
@@ -5137,12 +5171,14 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         # Keeping the panel unreviewed lets the director retry the look and
         # keeps the review-coverage gate honest.
         art.consistent = None
+        art.reviewed_shot = ""
         art.issues = []
         art.review_visible_people = []
         art.review_visible_action = ""
         art.review_checks = {}
         art.review_failed = True
-        art.review_note = f"review failed: {type(exc).__name__}"
+        detail = str(exc) if isinstance(exc, ReviewFailure) else type(exc).__name__
+        art.review_note = f"review failed: {detail}"
         if isinstance(exc, ChatBudgetExceeded):
             raise
         return art.review_note
@@ -6029,7 +6065,7 @@ async def _redraw_with_prerequisite_reviews(
             if pending is None or not pending.path or pending.consistent is not None:
                 continue
             reviewed.append(f"{pending_id}: {await _review(state, chat, pending_id)}")
-    result = await _render(state, image, panel_id, note, redraw=True)
+    result = await _render(state, image, panel_id, note, redraw=True, chat=chat)
     if reviewed:
         return "reviewed postponed panels first: " + "; ".join(reviewed) + "; " + result
     return result
@@ -6075,7 +6111,9 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         if found and not found[1].shot_decision.complete:
             return f"{target}: no supported source moment; replan before drawing or review"
     if action == "render_panel":
-        return await _render(state, image, decision.panel_id, decision.note, redraw=False)
+        return await _render(
+            state, image, decision.panel_id, decision.note, redraw=False, chat=chat
+        )
     if action == "review_panel":
         return await _review(state, chat, decision.panel_id)
     if action == "redraw_panel":

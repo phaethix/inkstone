@@ -269,7 +269,10 @@ def test_review_gate_refuses_export_until_every_panel_is_reviewed(tmp_path):
             {"action": "review_panel", "panel_id": "p1"},
             {"action": "export"},
             {"action": "finish", "summary": "reviewed"},
-        ]
+        ],
+        # Neither the automatic inventory nor its retry returned a verdict.
+        # The explicit review after the refused export can then succeed.
+        reviews=[{}, {}],
     )
     state, _image = _run(tmp_path, chat, require_review=True)
     refusals = [line for line in state.observations if "export refused:" in line]
