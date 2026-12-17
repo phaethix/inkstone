@@ -20,6 +20,7 @@ from typing import Any
 
 import requests
 
+from core.api.provider_error import ProviderHTTPError, provider_detail
 from core.config import error_log_name
 
 logger = logging.getLogger(__name__)
@@ -66,17 +67,8 @@ def _extract_http_error(exc: Exception):
     if isinstance(exc, requests.exceptions.HTTPError):
         resp = getattr(exc, "response", None)
         if resp is not None:
-            body = resp.text or ""
-            msg = str(exc)
-            try:
-                data = json.loads(body)
-                err = data.get("error", {})
-                api_msg = err.get("message", "") if isinstance(err, dict) else ""
-                if api_msg:
-                    msg = f"{api_msg} (HTTP {resp.status_code})"
-            except (json.JSONDecodeError, ValueError):
-                pass
-            return resp.status_code, body, msg
+            detail = exc.detail if isinstance(exc, ProviderHTTPError) else provider_detail(resp)
+            return resp.status_code, "", f"HTTP {resp.status_code}: {detail}"
     return None, "", str(exc)
 
 

@@ -19,8 +19,8 @@ from core.agent.artifacts import AgentArtifacts
 from core.agent.budget import (
     ChatBudgetExceeded,
     CountingChat,
-    is_rate_limit_error,
-    rate_limit_stop,
+    StopDecision,
+    provider_stop,
     record_stop,
     stop_before_turn,
 )
@@ -109,8 +109,7 @@ def _operator_stop(state: AgentState):
     return stop_before_turn(state, stop_file=stop_file)
 
 
-def _pause_rate_limit(state: AgentState) -> OperatorResult:
-    stop = rate_limit_stop()
+def _pause_provider(state: AgentState, stop: StopDecision) -> OperatorResult:
     record_stop(state, stop)
     state.save(Path(state.out_dir) / STATE_NAME)
     return OperatorResult(False, stop.detail)
@@ -145,8 +144,8 @@ def run_plan(
         state.save(Path(state.out_dir) / STATE_NAME)
         return OperatorResult(False, str(exc))
     except Exception as exc:  # noqa: BLE001 — the caller gets a readable failure
-        if is_rate_limit_error(exc):
-            return _pause_rate_limit(state)
+        if stop := provider_stop(exc):
+            return _pause_provider(state, stop)
         state.save(Path(state.out_dir) / STATE_NAME)
         return OperatorResult(False, f"plan failed: {type(exc).__name__}: {exc}")
     state.save(Path(state.out_dir) / STATE_NAME)
@@ -187,8 +186,8 @@ def run_draw(
             )
         )
     except Exception as exc:  # noqa: BLE001 — the caller gets a readable failure
-        if is_rate_limit_error(exc):
-            return _pause_rate_limit(state)
+        if stop := provider_stop(exc):
+            return _pause_provider(state, stop)
         return OperatorResult(False, f"draw failed: {type(exc).__name__}: {exc}")
     state.save(Path(state.out_dir) / STATE_NAME)
     AgentArtifacts(state).finish()

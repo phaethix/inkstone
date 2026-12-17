@@ -162,6 +162,7 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
         "plan_pages",
         PlanPagesArgs,
         "Plan readable pages (panels and lettering) from the cast and read text. "
+        "For mixed plans, render ready panels first; retry only incomplete shots once. "
         "Allow four chat calls, plus one for proposed looks and one for disputed staging.",
     ),
     ToolSpec(

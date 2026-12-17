@@ -237,6 +237,7 @@ def test_verifier_cannot_borrow_another_sentence_or_another_field(tmp_path):
     chat = Ceramics(["Tavi wears a red apron.", "Tavi trims a rim."])
     chat.context = [2]
     chat.person["support"] = [1, 2]
+    chat.person["life"].append(dict(citation(2), same_scene=True))
     chat.facts = [
         dict(owner="Tavi", at=2, phrase="red apron", field="outfit", category="worn_garment"),
         dict(owner="Tavi", at=1, phrase="red apron", field="hair", category="scalp_hair"),

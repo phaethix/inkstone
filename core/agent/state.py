@@ -55,6 +55,7 @@ STOP_REASONS = (
     "operator_stop",
     "human_gate",
     "rate_limit",
+    "provider_error",
     "error",
 )
 
@@ -353,6 +354,7 @@ class AgentState(BaseModel):
     alias_decisions: list[AliasDecision] = Field(default_factory=list)
     pages: ComicPagePlanSet | None = None
     pending_plan: PendingPlan | None = None
+    partial_repair_used: bool = False
     panels: list[PanelArt] = Field(default_factory=list)
     lettering: list[PageLettering] = Field(default_factory=list)
     structure: StructureEvidence | None = None
@@ -537,7 +539,7 @@ class AgentState(BaseModel):
                             "action": shot.action if shot else spec.action,
                             "characters": list(shot.people) if shot else spec.characters,
                             "source_beat": shot.source_beat if shot else spec.source_beat,
-                            "needs_replan": bool(shot and shot.grounded and not shot.complete),
+                            "incomplete": bool(shot and shot.grounded and not shot.complete),
                             "has_lettering": bool(spec.dialogue or spec.caption or spec.sfx),
                             "rendered": bool(art and art.path),
                             "reviewed": art.consistent is not None if art else False,
@@ -600,6 +602,7 @@ class AgentState(BaseModel):
             "bible_rows_total": len(self.bible),
             "pages_total": len(self.pages.pages) if self.pages is not None else 0,
             "plan_awaiting_grounding": self.pending_plan is not None,
+            "partial_repair_used": self.partial_repair_used,
             "alias_pending": [
                 {"alias": item.alias, "canonical": item.canonical, "reason": item.reason}
                 for item in self.pending_alias_candidates()

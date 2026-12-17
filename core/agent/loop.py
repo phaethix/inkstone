@@ -18,13 +18,13 @@ from core.agent.budget import (
     ChatBudgetExceeded,
     CountingChat,
     StopDecision,
-    rate_limit_stop,
+    provider_stop,
     record_stop,
     resolve_stop_file,
     stop_before_turn,
     touch_started,
 )
-from core.agent.budget import is_rate_limit_error as _is_rate_limit_error
+from core.agent.budget import is_rate_limit_error as _is_rate_limit_error  # noqa: F401
 from core.agent.gates import refresh_gates
 from core.agent.roles import ROLE_NAMES, role_catalog_text, role_spec
 from core.agent.state import AgentState, ChapterRef, bounded_arguments, now_iso
@@ -180,8 +180,8 @@ async def run_comic_agent(
             )
             break
         except Exception as exc:  # noqa: BLE001 — surface provider failures on the state
-            if _is_rate_limit_error(exc):
-                _finish_stop(state, rate_limit_stop(), state_path)
+            if stop := provider_stop(exc):
+                _finish_stop(state, stop, state_path)
             else:
                 _finish_error(state, exc, state_path)
             break
@@ -211,10 +211,14 @@ async def run_comic_agent(
                     _finish_stop(state, StopDecision("chat_budget", str(exc)), state_path)
                     break
                 except Exception as exc:  # noqa: BLE001 — a tool bug must not drop the checkpoint
-                    if _is_rate_limit_error(exc):
-                        _finish_stop(state, rate_limit_stop(), state_path)
-                        break
-                    observation = f"error: {type(exc).__name__}: {exc}"
+                    if stop := provider_stop(exc):
+                        if stop.reason == "rate_limit":
+                            _finish_stop(state, stop, state_path)
+                            break
+                        observation = f"{action} failed: {stop.detail}"
+                        worker_stop = stop
+                    else:
+                        observation = f"error: {type(exc).__name__}: {exc}"
         state.observations.append(f"{action}: {observation}")
         state.turns += 1
         refresh_gates(state)

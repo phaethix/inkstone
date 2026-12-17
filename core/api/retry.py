@@ -15,6 +15,8 @@ import random
 
 import requests
 
+from core.api.provider_error import ProviderHTTPError, provider_detail
+
 logger = logging.getLogger(__name__)
 
 # Exponential backoff, capped at 30s, with full jitter.
@@ -112,7 +114,7 @@ def collect_provider_error(
     if exc is not None:
         collect_error_from_exception(
             model_type,
-            "generate_single_image",
+            "generate_single_image" if model_type == "image" else "chat",
             exc,
             prompt=prompt,
             retry_count=attempt + 1,
@@ -130,7 +132,7 @@ def collect_provider_error(
         error_message=f"HTTP {status_code}"
         + (": max retries exceeded" if final else ": retryable error"),
         status_code=status_code,
-        response_body=response.text if response is not None else "",
+        response_body=provider_detail(response) if response is not None else "",
         retry_count=attempt + 1,
     )
 
@@ -229,15 +231,17 @@ async def retryable_post(
         try:
             resp.raise_for_status()
         except requests.HTTPError:
+            error = ProviderHTTPError(resp, headers)
             if collect is not None:
                 await asyncio.to_thread(
                     collect,
                     status_code=resp.status_code,
                     response=resp,
                     attempt=attempt,
+                    exc=error,
                     final=True,
                 )
-            raise
+            raise error from None
         return resp
 
     # Only reachable on an edge case (e.g. max_retries <= 1 with a retryable

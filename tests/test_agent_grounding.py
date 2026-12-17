@@ -127,7 +127,13 @@ class Flights:
                                 "age_at": 2,
                                 "stage": "teen",
                                 "life": [
-                                    dict(at=2, timeline="present", period="depicted", age=11),
+                                    dict(
+                                        at=2,
+                                        timeline="present",
+                                        period="depicted",
+                                        age=11,
+                                        same_scene=True,
+                                    ),
                                     dict(at=3, timeline="present", period="depicted", age=None),
                                 ],
                                 "support": [2],
@@ -137,7 +143,16 @@ class Flights:
                                 seen=3,
                                 stage="adult",
                                 support=[6],
-                                life=[dict(at=3, timeline="present", period="depicted", age=None)],
+                                life=[
+                                    dict(at=3, timeline="present", period="depicted", age=None),
+                                    dict(
+                                        at=6,
+                                        timeline="present",
+                                        period="depicted",
+                                        age=None,
+                                        same_scene=True,
+                                    ),
+                                ],
                             ),
                             {"name": "芮岚", "seen": 1, "support": [1], "life": []},
                         ],

@@ -884,8 +884,10 @@ class ShotBinding(BaseModel):
 
     narrator: str = ""
     narrator_at: int | None = None
+    narrator_span: str = ""
     addressee: str = ""
     addressee_at: int | None = None
+    addressee_span: str = ""
     subjects: list[ActionSubject]
 
 

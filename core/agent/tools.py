@@ -27,10 +27,11 @@ from typing import Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from requests import HTTPError
 
 from core.agent import grounding
 from core.agent.artifacts import AgentArtifacts
-from core.agent.budget import ChatBudgetExceeded, charge_image, is_rate_limit_error
+from core.agent.budget import ChatBudgetExceeded, charge_image, provider_stop
 from core.agent.gates import (
     alias_is_blocked,
     apply_merge,
@@ -101,6 +102,7 @@ from core.agent.state import (
     StructureEvidence,
     now_iso,
 )
+from core.api.provider_error import ProviderHTTPError
 from core.comic.export import ExportEngine
 from core.comic.interventions import append_intervention
 from core.comic.lettering_lang import (
@@ -324,13 +326,16 @@ Actions:
   Verifying proposed looks costs one more call for the batch, as does disputed staging.
   If plan_awaiting_grounding, call plan_pages to retry the saved draft. Set replan=true
   only to replace it with a fresh plan. A draft is not drawable.
+  For a mixed plan, render the ready panels first. Then plan_pages can retry only
+  the incomplete panels once. Never discard ready panels. If partial_repair_used
+  and gaps remain, ask the user for guidance rather than repeating plan_pages.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
   New drawings and replacements automatically run both checks when budget permits.
   Only call review_panel for an unreviewed image. Never repeat a current verdict.
   Review an unreviewed replacement before drawing anything else. Finish the other
-  planned panels before a second redraw. Replan unresolved subjects before drawing.
+  ready panels before a second redraw. Never draw an incomplete panel.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -408,13 +413,18 @@ def _find_spec(state: AgentState, panel_id: str) -> tuple[ComicPagePlan, PagePan
     return None
 
 
+def _incomplete(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    return bool(shot and shot.grounded and not shot.complete)
+
+
 def _pending_panel_id(state: AgentState) -> str:
     if state.pages is None:
         return ""
     for page in state.pages.pages:
         for spec in page.panels:
             art = state.panel(spec.panel_id)
-            if art is None or not art.path:
+            if not _incomplete(spec) and (art is None or not art.path):
                 return spec.panel_id
     return ""
 
@@ -489,6 +499,8 @@ def _blocked_redraws(state: AgentState) -> tuple[list[str], str]:
         return unreviewed, "was redrawn but has no review verdict yet"
     for page in state.pages.pages if state.pages else ():
         for spec in page.panels:
+            if _incomplete(spec):
+                return [spec.panel_id], "has an incomplete source shot"
             art = state.panel(spec.panel_id)
             if not art or not art.path:
                 continue
@@ -526,7 +538,7 @@ def _pending_other_panel_ids(state: AgentState, panel_id: str) -> list[str]:
     if state.pages is not None:
         for page in state.pages.pages:
             for spec in page.panels:
-                if spec.panel_id == panel_id or spec.panel_id in pending:
+                if spec.panel_id == panel_id or spec.panel_id in pending or _incomplete(spec):
                     continue
                 art = state.panel(spec.panel_id)
                 if art is None or not art.path:
@@ -4566,13 +4578,17 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
     try:
         output = await image.generate_single_image(prompt, size=size)
     except Exception as exc:  # noqa: BLE001 — the director must see a failed draw
+        error = exc
+        if isinstance(exc, HTTPError) and not isinstance(exc, ProviderHTTPError):
+            if exc.response is not None:
+                error = ProviderHTTPError(exc.response, getattr(image, "headers", None))
         try:
-            image_failure(Path(state.out_dir), stage="render", key=spec.panel_id, error=exc)
+            image_failure(Path(state.out_dir), stage="render", key=spec.panel_id, error=error)
         except OSError:
             pass
-        if is_rate_limit_error(exc):
-            raise
-        return f"render failed: {type(exc).__name__}: {exc}"
+        if provider_stop(error):
+            raise error from None
+        return f"render failed: {type(error).__name__}: {error}"
     try:
         image_result(
             Path(state.out_dir),
@@ -4916,7 +4932,7 @@ async def _build_bible(state: AgentState, chat) -> str:
             chat=chat,
         )
     except Exception as exc:  # noqa: BLE001 — the director must see a failed stage
-        if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
+        if isinstance(exc, ChatBudgetExceeded) or provider_stop(exc):
             raise
         return f"bible stage failed: {type(exc).__name__}: {exc}"
 
@@ -4991,7 +5007,52 @@ def _low_confidence_candidate(merge) -> AliasCandidate:
     )
 
 
+def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
+    ready = [s.panel_id for s in specs if not _incomplete(s)]
+    gaps = [s.panel_id for s in specs if _incomplete(s)]
+    if not ready:
+        return "no supported source moments; replan before drawing: " + ", ".join(gaps)
+    result = "planned panels: " + ", ".join(ready)
+    if next_id := _pending_panel_id(state):
+        result += f"; render_panel {next_id}"
+    if gaps:
+        result += "; incomplete (blocked): " + ", ".join(gaps)
+        if state.partial_repair_used:
+            result += "; repair exhausted; finish ready art then ask_user"
+        else:
+            result += "; render ready panels first, then plan_pages can repair only the gaps once"
+    return result
+
+
+async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpec]) -> str:
+    """Re-ground only the missing shots. Do not replace the page layout or other art."""
+    if state.partial_repair_used:
+        return _plan_status(state, specs)
+    gaps = [s for s in specs if _incomplete(s)]
+    try:
+        await grounding.ground_shots(state, gaps, chat)
+    except grounding.GroundingFailure as exc:
+        state.partial_repair_used = True
+        return f"partial repair failed: {exc}; " + _plan_status(state, specs)
+    state.partial_repair_used = True
+    for spec in gaps:
+        if art := state.panel(spec.panel_id):
+            art.consistent = None
+            art.reviewed_shot = ""
+            state.lettering = [p for p in state.lettering if p.page_id != art.page_id]
+    state.structure = None
+    AgentArtifacts(state).record_plan("page_plan", state.pages.model_dump(mode="json"))
+    return _plan_status(state, specs)
+
+
 async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
+    if state.pages and not state.pending_plan:
+        published = [s for page in state.pages.pages for s in page.panels]
+        if published and all(grounding.current(state, s) for s in published):
+            if 0 < sum(map(_incomplete, published)) < len(published):
+                return await _repair_partial_plan(state, chat, published)
+            if state.partial_repair_used and not replan:
+                return _plan_status(state, published)
     if not state.characters and not state.settings:
         return "extract the cast before planning pages"
     text = state.read_text()
@@ -5040,11 +5101,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     _keep_existing_plans(state, pages)
     state.pending_plan = None
     AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
-    ids = [spec.panel_id for page in pages.pages for spec in page.panels]
-    plan = "planned panels: " + ", ".join(ids)
-    unresolved = [s.panel_id for s in specs if not s.shot_decision.complete]
-    if unresolved:
-        plan += "; no supported moment, replan before drawing: " + ", ".join(unresolved)
+    plan = _plan_status(state, specs)
     if state.knowledge_refs:
         titles = ", ".join(ref.title for ref in state.knowledge_refs)
         plan += f" (scene knowledge injected: {titles})"
@@ -5055,6 +5112,7 @@ def _keep_existing_plans(state: AgentState, pages: ComicPagePlanSet) -> None:
     """Keep the art already drawn for panels that survived the new plan."""
     known = {spec.panel_id for page in pages.pages for spec in page.panels}
     state.pages = pages
+    state.partial_repair_used = False
     state.panels = [art for art in state.panels if art.panel_id in known]
     for art in state.panels:
         if not art.redraw_requested:
@@ -5076,6 +5134,8 @@ async def _render(
     if found is None:
         return f"unknown panel {panel_id}"
     page, spec = found
+    if _incomplete(spec):
+        return f"{panel_id}: incomplete source shot; render only ready panels"
     unreviewed_redraws = _unreviewed_redraws(state)
     if unreviewed_redraws:
         return (
@@ -5204,7 +5264,7 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         art.review_failed = True
         detail = str(exc) if isinstance(exc, ReviewFailure) else type(exc).__name__
         art.review_note = f"review failed: {detail}"
-        if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
+        if isinstance(exc, ChatBudgetExceeded) or provider_stop(exc):
             raise
         return art.review_note
     if not grounded:
@@ -5214,7 +5274,7 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         try:
             second = await _review_image(chat, state, art, require_inventory=True)
         except Exception as exc:
-            if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
+            if isinstance(exc, ChatBudgetExceeded) or provider_stop(exc):
                 raise
             review.issues.append(f"inventory retry failed: {type(exc).__name__}")
         else:
@@ -6136,7 +6196,7 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         )
         found = _find_spec(state, target)
         if found and not found[1].shot_decision.complete:
-            return f"{target}: no supported source moment; replan before drawing or review"
+            return _plan_status(state, [s for page in state.pages.pages for s in page.panels])
     if action == "render_panel":
         return await _render(
             state, image, decision.panel_id, decision.note, redraw=False, chat=chat

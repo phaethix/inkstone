@@ -23,6 +23,7 @@ from abc import ABC, abstractmethod
 
 from requests import Response
 
+from core.api.provider_error import provider_detail
 from core.api.retry import collect_provider_error, retryable_post
 from utils.image import download_image, resolve_image_ref
 
@@ -189,15 +190,13 @@ class OpenAICompatProvider(ImageProvider):
             size=size,
             collect=_collect,
         )
-        return self._parse_response(resp)
+        return self._parse_response(resp, self.headers)
 
     @staticmethod
-    def _parse_response(resp: Response) -> ImageOutput:
+    def _parse_response(resp: Response, headers=None) -> ImageOutput:
         result = resp.json()
         if "error" in result:
-            raise RuntimeError(
-                f"OpenAICompat image error: {result['error'].get('message', result['error'])}"
-            )
+            raise RuntimeError(f"OpenAICompat image error: {provider_detail(resp, headers)}")
         data_list = result.get("data", [])
         if not data_list:
             raise RuntimeError("OpenAICompat image: no data returned")

@@ -30,6 +30,7 @@ from typing import NamedTuple
 
 from requests import Response
 
+from core.api.provider_error import provider_detail
 from core.api.retry import collect_provider_error, retryable_post
 from core.config import agnes_base_url
 from core.schemas import decode_tool_arguments
@@ -503,8 +504,7 @@ class AgnesChatAPI(ChatProvider):
         result = resp.json()
 
         if "error" in result:
-            err = result["error"]
-            raise RuntimeError(f"Agnes chat error: {err.get('message', err)}")
+            raise RuntimeError(f"Agnes chat error: {provider_detail(resp)}")
 
         choices = result.get("choices", [])
         if not choices:
@@ -536,8 +536,7 @@ class AgnesChatAPI(ChatProvider):
         result = resp.json()
 
         if "error" in result:
-            err = result["error"]
-            raise RuntimeError(f"Agnes chat error: {err.get('message', err)}")
+            raise RuntimeError(f"Agnes chat error: {provider_detail(resp)}")
 
         choices = result.get("choices", [])
         if not choices:

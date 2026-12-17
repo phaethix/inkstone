@@ -8,10 +8,11 @@ from typing import TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
-from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
+from core.agent.budget import ChatBudgetExceeded, provider_stop
 from core.agent.staging import BODY, YOUNG, mentions
 from core.agent.state import AgentState
 from core.api import ToolArgumentsError, ToolCallMissing
+from core.api.provider_error import ProviderHTTPError
 from core.comic.visual_bible import _age_from_text, _stage_for_age
 from core.schemas import PanelPerson, ShotDecision, to_tool_schema
 
@@ -43,6 +44,8 @@ class ReviewFailure(RuntimeError):
 
 def _diagnostic(exc: Exception) -> tuple[str, bool]:
     """Never echo model input, provider bodies, request URLs or credentials."""
+    if isinstance(exc, ProviderHTTPError):
+        return str(exc), False
     if isinstance(exc, ValidationError):
         errors = exc.errors(include_input=False, include_context=False, include_url=False)
         fields = [f"{'.'.join(map(str, e['loc'])) or 'response'}: {e['type']}" for e in errors[:3]]
@@ -92,7 +95,7 @@ async def review_call(
         except ChatBudgetExceeded:
             raise
         except Exception as exc:
-            if is_rate_limit_error(exc):
+            if provider_stop(exc):
                 raise
             detail, malformed = _diagnostic(exc)
             remaining = state.remaining_chats() if state else None

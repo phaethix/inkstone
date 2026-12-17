@@ -28,6 +28,7 @@ from pathlib import Path
 
 from core.agent.state import AgentState, now_iso
 from core.api import ChatProvider, supports_tool_selection
+from core.api.provider_error import ProviderHTTPError
 
 IMAGE_ACTIONS = frozenset({"render_panel", "redraw_panel"})
 CHAT_ACTIONS = frozenset({"extract_cast", "build_bible", "plan_pages", "review_panel"})
@@ -58,6 +59,17 @@ def is_rate_limit_error(exc: Exception) -> bool:
 
 def rate_limit_stop() -> StopDecision:
     return StopDecision("rate_limit", "provider rate limit exhausted retries (HTTP 429)")
+
+
+def provider_stop(exc: Exception) -> StopDecision | None:
+    if isinstance(exc, ProviderHTTPError):
+        if exc.terminal:
+            return StopDecision(
+                "provider_error",
+                f"{exc}; correct provider access or model settings before resuming",
+            )
+        return None
+    return rate_limit_stop() if is_rate_limit_error(exc) else None
 
 
 def _stop(reason: str, detail: str, status: str = "paused") -> StopDecision:

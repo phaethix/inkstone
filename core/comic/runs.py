@@ -5,8 +5,9 @@ that it failed before any bytes were stored, and that a human or a budget
 stopped the run. It is never replayed. A resume decides from manifests and
 ``state.json``, then writes a new line only when it actually calls again.
 
-The prompt and the error text stay out of the file. The log keeps a hash of
-the prompt and the exception class. Image calls record themselves at the
+Raw prompts and exceptions stay out of the file. The log keeps a hash of
+the prompt, the exception class and sanitized provider HTTP diagnostics.
+Image calls record themselves at the
 pipeline. Chat calls record themselves only while a scope is bound, so a
 provider used outside a run writes nothing.
 """
@@ -20,6 +21,8 @@ import os
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
+
+from core.api.provider_error import ProviderHTTPError
 
 # (output_dir, stage, key). Unset means this chat call is not part of a run.
 _scope: ContextVar[tuple[Path, str, str] | None] = ContextVar("inkstone_audit_scope", default=None)
@@ -57,6 +60,9 @@ def image_intent(output_dir: Path, *, stage: str, key: str, prompt: str, size: s
 
 def image_failure(output_dir: Path, *, stage: str, key: str, error: BaseException) -> None:
     """Record that the call failed before bytes were stored."""
+    diagnostic = {}
+    if isinstance(error, ProviderHTTPError):
+        diagnostic = {"status_code": error.status_code, "detail": error.detail}
     append_run(
         output_dir,
         {
@@ -64,6 +70,7 @@ def image_failure(output_dir: Path, *, stage: str, key: str, error: BaseExceptio
             "key": key,
             "stage": stage,
             "error": type(error).__name__,
+            **diagnostic,
             "ts": _now_iso(),
         },
     )

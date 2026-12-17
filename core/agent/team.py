@@ -21,8 +21,7 @@ from pathlib import Path
 from core.agent.budget import (
     ChatBudgetExceeded,
     StopDecision,
-    is_rate_limit_error,
-    rate_limit_stop,
+    provider_stop,
     stop_before_worker_turn,
 )
 from core.agent.roles import ROLE_NAMES, role_spec
@@ -317,8 +316,7 @@ async def run_worker(
             handoff.stop_reason = "tool_call_missing"
             break
         except Exception as exc:  # noqa: BLE001 — a worker failure is an observation
-            if is_rate_limit_error(exc):
-                stop = rate_limit_stop()
+            if stop := provider_stop(exc):
                 handoff.status = "stopped"
                 handoff.reason, handoff.stop_reason = stop.detail, stop.reason
                 break
@@ -414,8 +412,7 @@ async def run_worker(
             handoff.stop_reason = "chat_budget"
             break
         except Exception as exc:  # noqa: BLE001 — a tool bug is a worker observation
-            if is_rate_limit_error(exc):
-                stop = rate_limit_stop()
+            if stop := provider_stop(exc):
                 handoff.status = "stopped"
                 handoff.reason, handoff.stop_reason = stop.detail, stop.reason
                 break

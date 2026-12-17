@@ -7,6 +7,7 @@ from requests import Response
 
 from core.api.error_collector import collect_error
 from core.api.image_provider import ImageOutput, ImageProvider
+from core.api.provider_error import provider_detail
 from core.api.retry import collect_provider_error, retryable_post
 from core.config import agnes_base_url
 from utils.image import resolve_image_ref_async
@@ -122,8 +123,7 @@ class AgnesImageAPI(ImageProvider):
         result = resp.json()
 
         if "error" in result:
-            err = result["error"]
-            error_msg = f"Agnes image error: {err.get('message', err)}"
+            error_msg = f"Agnes image error: {provider_detail(resp, self.headers)}"
             await asyncio.to_thread(
                 collect_error,
                 "image",
@@ -131,7 +131,6 @@ class AgnesImageAPI(ImageProvider):
                 prompt=prompt,
                 error_type="APIError",
                 error_message=error_msg,
-                response_body=resp.text,
                 retry_count=0,
             )
             raise RuntimeError(error_msg)

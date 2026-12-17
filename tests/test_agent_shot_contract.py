@@ -28,6 +28,7 @@ class Relay:
         self.life = [
             dict(at=7, timeline="present", period="depicted", age=None),
             dict(at=2, timeline="present", period="depicted", age=age),
+            dict(at=6, timeline="present", period="depicted", age=None, same_scene=True),
         ]
         self.mismatches = mismatches
         self.calls = []
@@ -67,13 +68,20 @@ class Relay:
                 age_at=2,
             )
             binding = dict(
-                narrator="Pax", narrator_at=1, addressee="Orin", addressee_at=1, subjects=[subject]
+                narrator="Pax",
+                narrator_at=1,
+                narrator_span="vi" if self.reverse else "Activé",
+                addressee="Orin",
+                addressee_at=1,
+                addressee_span="Te" if self.reverse else "guiarte",
+                subjects=[subject],
             )
             row = dict(first=7, last=7, timeline="present", context=[6], binding=binding)
         elif key == "stage_shots":
             self.staging.append(json.loads(messages[1]["content"])["panels"][0])
             wrong = len(self.staging) <= self.mismatches
             row = {
+                "voice": "mixed",
                 "people": [
                     dict(
                         name=self.other if wrong else self.name,
@@ -83,7 +91,7 @@ class Relay:
                         stage="teen",
                         life=[] if wrong else self.life,
                     )
-                ]
+                ],
             }
         elif key == "describe_shots":
             row = {
