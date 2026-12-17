@@ -70,6 +70,12 @@ class EmptyArgs(_Args):
     """A production action that takes no arguments."""
 
 
+class PlanPagesArgs(_Args):
+    replan: bool = Field(
+        False, description="Discard a pending draft instead of retrying grounding."
+    )
+
+
 class RenderPanelArgs(_Args):
     panel_id: str = Field("", description="Panel id from the current page plan.")
     note: str = Field("", description="Optional reason or drawing note.")
@@ -154,7 +160,7 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "plan_pages",
-        EmptyArgs,
+        PlanPagesArgs,
         "Plan readable pages (panels and lettering) from the cast and read text. "
         "Allow four chat calls, plus one for proposed looks and one for disputed staging.",
     ),

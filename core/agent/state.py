@@ -301,6 +301,13 @@ def bounded_arguments(arguments: dict | None) -> dict:
     return bounded if isinstance(bounded, dict) else {}
 
 
+class PendingPlan(BaseModel):
+    """A paid planner response awaiting grounding. Never a renderable page set."""
+
+    inputs: str
+    pages: ComicPagePlanSet
+
+
 class AgentState(BaseModel):
     """Everything a resumed director needs, apart from the providers."""
 
@@ -345,6 +352,7 @@ class AgentState(BaseModel):
     alias_candidates: list[AliasCandidate] = Field(default_factory=list)
     alias_decisions: list[AliasDecision] = Field(default_factory=list)
     pages: ComicPagePlanSet | None = None
+    pending_plan: PendingPlan | None = None
     panels: list[PanelArt] = Field(default_factory=list)
     lettering: list[PageLettering] = Field(default_factory=list)
     structure: StructureEvidence | None = None
@@ -591,6 +599,7 @@ class AgentState(BaseModel):
             ],
             "bible_rows_total": len(self.bible),
             "pages_total": len(self.pages.pages) if self.pages is not None else 0,
+            "plan_awaiting_grounding": self.pending_plan is not None,
             "alias_pending": [
                 {"alias": item.alias, "canonical": item.canonical, "reason": item.reason}
                 for item in self.pending_alias_candidates()

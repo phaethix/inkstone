@@ -50,6 +50,16 @@ class StopDecision:
     status: str = "paused"
 
 
+def is_rate_limit_error(exc: Exception) -> bool:
+    """Only match exhausted transport retries, not a bare status or a tool refusal."""
+    text = str(exc).lower()
+    return "last status 429" in text or ("max retries" in text and "http 429" in text)
+
+
+def rate_limit_stop() -> StopDecision:
+    return StopDecision("rate_limit", "provider rate limit exhausted retries (HTTP 429)")
+
+
 def _stop(reason: str, detail: str, status: str = "paused") -> StopDecision:
     return StopDecision(reason=reason, detail=detail, status=status)
 

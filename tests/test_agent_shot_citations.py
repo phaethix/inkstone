@@ -259,7 +259,12 @@ def test_two_panels_share_one_verification_and_keep_proofs_separate(tmp_path):
                 key = panel["panel_id"]
                 at = 1 if key == "kiln" else 2
                 if name == "locate_shots":
-                    row = dict(first=at, last=at, binding=dict(subjects=[dict(name="Tavi")]))
+                    row = dict(
+                        first=at,
+                        last=at,
+                        timeline="present",
+                        binding=dict(subjects=[dict(name="Tavi")]),
+                    )
                 elif name == "stage_shots":
                     row = dict(
                         people=[dict(name="Tavi", seen=at, support=[at], life=[citation(at)])]

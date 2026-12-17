@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from core.agent import grounding
 from core.agent.artifacts import AgentArtifacts
-from core.agent.budget import ChatBudgetExceeded, charge_image
+from core.agent.budget import ChatBudgetExceeded, charge_image, is_rate_limit_error
 from core.agent.gates import (
     alias_is_blocked,
     apply_merge,
@@ -96,6 +96,7 @@ from core.agent.state import (
     KnowledgeRound,
     PageLettering,
     PanelArt,
+    PendingPlan,
     StructureCheck,
     StructureEvidence,
     now_iso,
@@ -170,6 +171,7 @@ class Decision(BaseModel):
 
     action: ActionName
     chapter_index: int = 0
+    replan: bool = False
     panel_id: str = ""
     note: str = ""
     question: str = ""
@@ -320,6 +322,8 @@ Actions:
 - plan_pages: plan readable pages (panels and lettering) from the cast and read text.
   Allow four chat calls: plan, locate moments, stage people and extract appearance.
   Verifying proposed looks costs one more call for the batch, as does disputed staging.
+  If plan_awaiting_grounding, call plan_pages to retry the saved draft. Set replan=true
+  only to replace it with a fresh plan. A draft is not drawable.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
@@ -3265,6 +3269,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     if spec.shot_decision and spec.shot_decision.grounded:
         if not grounding.current(state, spec):
             raise ValueError(f"{spec.panel_id}: ground the changed shot before use")
+        if not spec.shot_decision.complete:
+            raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -4564,6 +4570,8 @@ async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, no
             image_failure(Path(state.out_dir), stage="render", key=spec.panel_id, error=exc)
         except OSError:
             pass
+        if is_rate_limit_error(exc):
+            raise
         return f"render failed: {type(exc).__name__}: {exc}"
     try:
         image_result(
@@ -4908,6 +4916,8 @@ async def _build_bible(state: AgentState, chat) -> str:
             chat=chat,
         )
     except Exception as exc:  # noqa: BLE001 — the director must see a failed stage
+        if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
+            raise
         return f"bible stage failed: {type(exc).__name__}: {exc}"
 
     # A pronoun points at whoever the current clause is about. Turning "he" or
@@ -4981,40 +4991,54 @@ def _low_confidence_candidate(merge) -> AliasCandidate:
     )
 
 
-async def _plan_pages(state: AgentState, chat) -> str:
+async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     if not state.characters and not state.settings:
         return "extract the cast before planning pages"
     text = state.read_text()
     if not text.strip():
         return "read a chapter before planning pages"
-    pages = await plan_comic_pages(
-        text,
-        _elements(state),
-        chat=chat,
-        lettering=True,
-        panel_budget=PANEL_BUDGET,
-        enforce_budget=True,
-        extra_user_note=(
-            "Set each panel timeline. Use Name@stage for explicit life stages. "
-            "Copy source_beat verbatim for each shot, including who owns any visible body part. "
-            "Describe only this scene's source-stated clothing in action; put all "
-            "lettering in caption/dialogue/sfx, never in action or setting.\n"
-            + state.knowledge_notes
-        ),
+    elements = _elements(state)
+    note = (
+        "Set each panel timeline. Use Name@stage for explicit life stages. "
+        "Copy source_beat verbatim for each shot, including who owns any visible body part. "
+        "Describe only this scene's source-stated clothing in action; put all "
+        "lettering in caption/dialogue/sfx, never in action or setting.\n" + state.knowledge_notes
     )
-    if not pages.pages or not any(page.panels for page in pages.pages):
-        return "planner returned no panels"
-    _normalize_plan_captions(pages, text)
-    _sanitize_plan_lettering_notes(pages)
-    specs = []
-    for page in pages.pages:
-        _normalize_page_lettering(page, text)
-        for spec in page.panels:
-            spec.resolved_cast = None
-            spec.shot_decision = None
-            specs.append(spec)
-    await grounding.ground_shots(state, specs, chat)
+    inputs = json.dumps(
+        [text, elements.model_dump(mode="json"), note, PANEL_BUDGET], sort_keys=True
+    )
+    digest = hashlib.sha256(inputs.encode()).hexdigest()
+    if not replan and state.pending_plan and state.pending_plan.inputs == digest:
+        pages = state.pending_plan.pages.model_copy(deep=True)
+    else:
+        state.pending_plan = None
+        pages = await plan_comic_pages(
+            text,
+            elements,
+            chat=chat,
+            lettering=True,
+            panel_budget=PANEL_BUDGET,
+            enforce_budget=True,
+            extra_user_note=note,
+        )
+        if not pages.pages or not any(page.panels for page in pages.pages):
+            return "planner returned no panels"
+        _normalize_plan_captions(pages, text)
+        _sanitize_plan_lettering_notes(pages)
+        for page in pages.pages:
+            _normalize_page_lettering(page, text)
+            for spec in page.panels:
+                spec.resolved_cast = None
+                spec.shot_decision = None
+                spec.staged_roles = []
+        state.pending_plan = PendingPlan(inputs=digest, pages=pages.model_copy(deep=True))
+    specs = [spec for page in pages.pages for spec in page.panels]
+    try:
+        await grounding.ground_shots(state, specs, chat)
+    except grounding.GroundingFailure as exc:
+        return f"grounding failed: {exc}; draft saved, retry plan_pages or use replan=true"
     _keep_existing_plans(state, pages)
+    state.pending_plan = None
     AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
     plan = "planned panels: " + ", ".join(ids)
@@ -5180,7 +5204,7 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         art.review_failed = True
         detail = str(exc) if isinstance(exc, ReviewFailure) else type(exc).__name__
         art.review_note = f"review failed: {detail}"
-        if isinstance(exc, ChatBudgetExceeded):
+        if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
             raise
         return art.review_note
     if not grounded:
@@ -5190,6 +5214,8 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
         try:
             second = await _review_image(chat, state, art, require_inventory=True)
         except Exception as exc:
+            if isinstance(exc, ChatBudgetExceeded) or is_rate_limit_error(exc):
+                raise
             review.issues.append(f"inventory retry failed: {type(exc).__name__}")
         else:
             review = _enforce_locked_verdicts(second, state, spec, art.prompt)
@@ -6083,7 +6109,7 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
     if action == "build_bible":
         return await _build_bible(state, chat)
     if action == "plan_pages":
-        return await _plan_pages(state, chat)
+        return await _plan_pages(state, chat, replan=decision.replan)
     if action in {"render_panel", "redraw_panel", "review_panel"} and state.pages:
         # Upgrade pre-grounding checkpoints before any production reader sees
         # them, including implicit prerequisite reviews during a redraw.

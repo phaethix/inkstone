@@ -18,7 +18,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.agent.budget import ChatBudgetExceeded, StopDecision, stop_before_worker_turn
+from core.agent.budget import (
+    ChatBudgetExceeded,
+    StopDecision,
+    is_rate_limit_error,
+    rate_limit_stop,
+    stop_before_worker_turn,
+)
 from core.agent.roles import ROLE_NAMES, role_spec
 from core.agent.state import AgentState, Handoff, bounded_arguments, now_iso
 from core.agent.tools import DECIDE_CHOICE, DECIDE_TOOL, execute
@@ -311,6 +317,11 @@ async def run_worker(
             handoff.stop_reason = "tool_call_missing"
             break
         except Exception as exc:  # noqa: BLE001 — a worker failure is an observation
+            if is_rate_limit_error(exc):
+                stop = rate_limit_stop()
+                handoff.status = "stopped"
+                handoff.reason, handoff.stop_reason = stop.detail, stop.reason
+                break
             handoff.status = "error"
             handoff.reason = f"{type(exc).__name__}: {exc}"
             break
@@ -403,6 +414,11 @@ async def run_worker(
             handoff.stop_reason = "chat_budget"
             break
         except Exception as exc:  # noqa: BLE001 — a tool bug is a worker observation
+            if is_rate_limit_error(exc):
+                stop = rate_limit_stop()
+                handoff.status = "stopped"
+                handoff.reason, handoff.stop_reason = stop.detail, stop.reason
+                break
             observation = f"worker tool failed: {type(exc).__name__}: {exc}"
             handoff.status = "error"
             handoff.reason = observation

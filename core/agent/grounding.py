@@ -10,13 +10,22 @@ import hashlib
 import json
 import re
 from collections import Counter
-from typing import Literal
+from typing import Literal, get_args, get_origin
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
+from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
+from core.agent.panel_review import _diagnostic
 from core.agent.state import AgentState
 from core.comic.visual_bible import _stage_for_age
-from core.schemas import PagePanelSpec, PanelPerson, ShotBinding, ShotDecision, to_tool_schema
+from core.schemas import (
+    ActionSubject,
+    PagePanelSpec,
+    PanelPerson,
+    ShotBinding,
+    ShotDecision,
+    to_tool_schema,
+)
 
 _BOUNDARY = re.compile(r"""[。！？!?]+[”’」』"']*|\.+[”’"']*(?=\s|$)|\n+""")
 
@@ -37,7 +46,7 @@ class Moment(BaseModel):
     first: int
     last: int
     context: list[int] = Field(default_factory=list)
-    timeline: Literal["present", "past", "liminal"] = "present"
+    timeline: Literal["present", "past", "liminal"]
     visual_action: str | None = None
     setting: str = ""
     blank_paper: bool = False
@@ -60,7 +69,7 @@ class LifeCitation(BaseModel):
 
 class Depiction(BaseModel):
     name: str
-    seen: int
+    seen: int = Field(gt=0)
     focus: str = ""
     gender: Literal["male", "female", "unknown"] = "unknown"
     stage: Literal["child", "teen", "adult", "elder", ""] = ""
@@ -219,20 +228,129 @@ itself must be that span. If unsure or unsupported, return unsupported and an
 empty span. Return one check per supplied index within each panel_id."""
 
 
-async def _pass(chat, name, schema, instructions, panels, **context):
+class GroundingFailure(ValueError):
+    """A pass could not be validated. Only safe diagnostics reach the director."""
+
+
+def _container(value, expected):
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (ValueError, RecursionError):
+            return value
+        if isinstance(decoded, expected):
+            return decoded
+    return value
+
+
+def _normalize(value, annotation):
+    """Decode only containers declared by the grounding schema, never prose."""
+    if annotation == ShotBinding | None:
+        annotation = ShotBinding
+    if get_origin(annotation) is list:
+        items = _container(value, list)
+        if not isinstance(items, list):
+            return value
+        (item_type,) = get_args(annotation)
+        normalized = []
+        for raw in items:
+            item = _normalize(raw, item_type)
+            if item_type in (Fact, LifeCitation):
+                try:
+                    item = item_type.model_validate(item, strict=True)
+                except ValidationError:
+                    if item_type is Fact or not isinstance(item, dict):
+                        continue
+                    at = item.get("at")
+                    if type(at) is not int or at <= 0:
+                        continue
+                    # Preserve the rejected address so _bind also removes it
+                    # from context and appearance support, without a new lookup.
+                    item = LifeCitation(at=at, timeline="unknown", period="unknown", age=None)
+            normalized.append(item)
+        return normalized
+    if not isinstance(annotation, type) or not issubclass(annotation, BaseModel):
+        return value
+    obj = _container(value, dict)
+    if not isinstance(obj, dict):
+        return value
+    result = {}
+    for key, field in annotation.model_fields.items():
+        if key not in obj:
+            continue
+        item = _normalize(obj[key], field.annotation)
+        if annotation in (ActionSubject, Depiction) and key in ("stage", "gender"):
+            if item not in get_args(field.annotation):
+                item = field.default
+        result[key] = item
+    return result
+
+
+class _InvalidBatch(ValueError):
+    """Batch diagnostics contain no model-provided strings."""
+
+
+def _validated_rows(schema, raw, panels, source):
+    rows = schema.model_validate(_normalize(raw, schema), strict=True).shots
+    expected = {panel["panel_id"] for panel in panels}
+    result = {}
+    for index, row in enumerate(rows):
+        if row.panel_id not in expected or row.panel_id in result:
+            raise _InvalidBatch(f"shots.{index}.panel_id: unknown_or_duplicate")
+        if isinstance(row, Moment):
+            if (row.first, row.last) != (0, 0):
+                if row.first not in source or row.last not in source or row.first > row.last:
+                    raise _InvalidBatch(f"shots.{index}.first/last: invalid_source_range")
+                if row.binding is None:
+                    raise _InvalidBatch(f"shots.{index}.binding: missing_identity_binding")
+            if row.binding and any(not person.name.strip() for person in row.binding.subjects):
+                raise _InvalidBatch(f"shots.{index}.binding.subjects.name: empty")
+        if isinstance(row, Cast):
+            for pos, person in enumerate(row.people):
+                if not person.name.strip():
+                    raise _InvalidBatch(f"shots.{index}.people.{pos}.name: empty")
+                if person.seen not in source:
+                    raise _InvalidBatch(f"shots.{index}.people.{pos}.seen: invalid_source_id")
+        result[row.panel_id] = row
+    for key in expected - result.keys():
+        if schema is Descriptions:
+            result[key] = Description(panel_id=key, facts=[])
+        elif schema is LookChecks:
+            result[key] = CheckedLooks(panel_id=key, checks=[])
+        else:
+            raise _InvalidBatch("shots.panel_id: missing_required_panel")
+    return result
+
+
+async def _pass(state, chat, name, schema, instructions, panels, *, source_ids=(), **context):
     tool = to_tool_schema(schema, name, instructions.split(".")[0])
     messages = [
         {"role": "system", "content": instructions},
         {"role": "user", "content": json.dumps({"panels": panels, **context}, ensure_ascii=False)},
     ]
-    raw = await chat.chat_function_call(
-        messages, [tool], {"type": "function", "function": {"name": name}}
-    )
-    rows = schema.model_validate(raw).shots
-    result = {row.panel_id: row for row in rows}
-    if len(rows) != len(result) or result.keys() != {p["panel_id"] for p in panels}:
-        raise ValueError(f"{name}: expected exactly one result per comic panel")
-    return result
+    choice = {"type": "function", "function": {"name": name}}
+    for attempt in range(2):
+        try:
+            raw = await chat.chat_function_call(messages, [tool], choice)
+            return _validated_rows(schema, raw, panels, context.get("source", source_ids))
+        except ChatBudgetExceeded:
+            raise
+        except _InvalidBatch as exc:
+            detail = str(exc)
+        except (ValidationError, RuntimeError, json.JSONDecodeError) as exc:
+            if isinstance(exc, RuntimeError) and is_rate_limit_error(exc):
+                raise
+            detail, malformed = _diagnostic(exc)
+            if not malformed:
+                raise GroundingFailure(f"{name}: {type(exc).__name__}: {detail}") from None
+        if attempt or state.remaining_chats() == 0:
+            raise GroundingFailure(f"{name}: {detail}")
+        feedback = {
+            "role": "system",
+            "content": instructions + f"\nPrevious {name} output was invalid ({detail}). "
+            "Return one complete row per requested panel_id using the same evidence.",
+        }
+        messages = [feedback, *messages[1:]]
 
 
 def fingerprint(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> str:
@@ -316,7 +434,7 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
     return "; ".join(missing)
 
 
-async def _stage_shots(chat, panels, decisions, directory, repair_cast):
+async def _stage_shots(state, chat, panels, decisions, directory, repair_cast, source_ids):
     """Only unresolved panels go back for a second staging; never re-locate them."""
     instructions = _STAGE
     if repair_cast:
@@ -334,7 +452,16 @@ async def _stage_shots(chat, panels, decisions, directory, repair_cast):
                 "\nResolve the stated disagreement and audit any omitted life citations. "
                 "Restage the visible people without changing the action or instant."
             )
-        casts = await _pass(chat, "stage_shots", Casts, instructions, panels, directory=directory)
+        casts = await _pass(
+            state,
+            chat,
+            "stage_shots",
+            Casts,
+            instructions,
+            panels,
+            source_ids=source_ids,
+            directory=directory,
+        )
         disputed = []
         for panel in panels:
             key = panel["panel_id"]
@@ -443,8 +570,8 @@ def _describe(shot: ShotDecision, facts: list[dict], checks: list[LookCheck]) ->
             shot.look_spans.setdefault(owner, {})[field] = span
 
 
-async def _ground_looks(chat, portraits, decisions):
-    looks = await _pass(chat, "describe_shots", Descriptions, _DESCRIBE, portraits)
+async def _ground_looks(state, chat, portraits, decisions):
+    looks = await _pass(state, chat, "describe_shots", Descriptions, _DESCRIBE, portraits)
     pending = []
     for panel in portraits:
         key = panel["panel_id"]
@@ -468,7 +595,7 @@ async def _ground_looks(chat, portraits, decisions):
                 )
             )
     if pending:
-        verified = await _pass(chat, "verify_looks", LookChecks, _VERIFY, pending)
+        verified = await _pass(state, chat, "verify_looks", LookChecks, _VERIFY, pending)
         for panel in pending:
             key = panel["panel_id"]
             _describe(decisions[key], panel["facts"], verified[key].checks)
@@ -501,7 +628,7 @@ async def ground_shots(
             for s in specs
         ]
         moments = await _pass(
-            chat, "locate_shots", Moments, _LOCATE, plans, source=sentences, directory=names
+            state, chat, "locate_shots", Moments, _LOCATE, plans, source=sentences, directory=names
         )
     decisions = {}
     panels = []
@@ -552,7 +679,9 @@ async def ground_shots(
             )
         )
     if panels:
-        casts = await _stage_shots(chat, panels, decisions, names, repair_cast)
+        casts = await _stage_shots(
+            state, chat, panels, decisions, names, repair_cast, sentences.keys()
+        )
         portraits = []
         for panel in panels:
             key = panel["panel_id"]
@@ -583,7 +712,7 @@ async def ground_shots(
                     )
                 )
         if portraits:
-            await _ground_looks(chat, portraits, decisions)
+            await _ground_looks(state, chat, portraits, decisions)
     for spec in specs:
         shot = decisions[spec.panel_id]
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

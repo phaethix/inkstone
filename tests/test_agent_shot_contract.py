@@ -69,7 +69,7 @@ class Relay:
             binding = dict(
                 narrator="Pax", narrator_at=1, addressee="Orin", addressee_at=1, subjects=[subject]
             )
-            row = dict(first=7, last=7, context=[6], binding=binding)
+            row = dict(first=7, last=7, timeline="present", context=[6], binding=binding)
         elif key == "stage_shots":
             self.staging.append(json.loads(messages[1]["content"])["panels"][0])
             wrong = len(self.staging) <= self.mismatches
@@ -191,7 +191,12 @@ def test_source_stage_without_a_number_beats_uncited_guess(tmp_path):
         {
             "shots": [
                 dict(
-                    panel_id="reef", first=7, last=7, context=[6], binding=dict(subjects=[subject])
+                    panel_id="reef",
+                    first=7,
+                    last=7,
+                    timeline="present",
+                    context=[6],
+                    binding=dict(subjects=[subject]),
                 )
             ]
         }
@@ -212,6 +217,7 @@ def test_staged_age_citation_is_not_an_appearance_support_id(tmp_path):
                     panel_id="reef",
                     first=7,
                     last=7,
+                    timeline="present",
                     context=[2, 6],
                     binding=dict(subjects=[subject]),
                 )
@@ -404,7 +410,7 @@ class Festival:
         return Image.new("RGB", (48, 64), (42, 24, self.calls["image"]))
 
 
-@pytest.mark.parametrize("replacements, turns, calls", [(2, 14, 32), (4, 16, 38)])
+@pytest.mark.parametrize("replacements, turns, calls", [(1, 13, 29), (2, 14, 32), (4, 16, 38)])
 def test_four_panels_and_replacements_fit_the_director_budget(tmp_path, replacements, turns, calls):
     provider = Festival(replacements)
     state = fresh_state(

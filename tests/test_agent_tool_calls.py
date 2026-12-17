@@ -220,7 +220,7 @@ def test_each_action_has_one_closed_schema_with_only_its_arguments():
         "read_chapter": {"chapter_index"},
         "extract_cast": set(),
         "build_bible": set(),
-        "plan_pages": set(),
+        "plan_pages": {"replan"},
         "render_panel": {"panel_id", "note"},
         "review_panel": {"panel_id"},
         "redraw_panel": {"panel_id", "note"},

@@ -8,7 +8,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
-from core.agent.budget import ChatBudgetExceeded
+from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
 from core.agent.staging import BODY, YOUNG, mentions
 from core.agent.state import AgentState
 from core.api import ToolArgumentsError, ToolCallMissing
@@ -92,6 +92,8 @@ async def review_call(
         except ChatBudgetExceeded:
             raise
         except Exception as exc:
+            if is_rate_limit_error(exc):
+                raise
             detail, malformed = _diagnostic(exc)
             remaining = state.remaining_chats() if state else None
             if attempt or not malformed or (remaining is not None and remaining <= reserve):

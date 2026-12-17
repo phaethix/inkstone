@@ -150,7 +150,9 @@ class _ReviewChat(ChatProvider):
         if tool == "locate_shots":
             return {
                 "shots": [
-                    dict(panel_id=key, first=1, last=1, binding={"subjects": []})
+                    dict(
+                        panel_id=key, first=1, last=1, timeline="present", binding={"subjects": []}
+                    )
                     for key in ("p1", "p2")
                 ]
             }
