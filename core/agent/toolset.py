@@ -156,7 +156,7 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
         "plan_pages",
         EmptyArgs,
         "Plan readable pages (panels and lettering) from the cast and read text. "
-        "Allow four chat calls including source grounding.",
+        "Allow four chat calls, plus one for proposed looks and one for disputed staging.",
     ),
     ToolSpec(
         "render_panel",

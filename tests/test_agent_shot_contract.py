@@ -25,6 +25,10 @@ class Relay:
         self.gender = "male" if reverse else "female"
         self.reverse = reverse
         self.age = age
+        self.life = [
+            dict(at=7, timeline="present", period="depicted", age=None),
+            dict(at=2, timeline="present", period="depicted", age=age),
+        ]
         self.mismatches = mismatches
         self.calls = []
         self.staging = []
@@ -77,6 +81,7 @@ class Relay:
                         support=[6],
                         gender="male" if wrong else self.gender,
                         stage="teen",
+                        life=[] if wrong else self.life,
                     )
                 ]
             }
@@ -91,6 +96,13 @@ class Relay:
                         ("face", "held_object", "sonar transducer"),
                         ("outfit", "worn_garment", "thermal suit"),
                     ]
+                ]
+            }
+        elif key == "verify_looks":
+            row = {
+                "checks": [
+                    dict(index=0, verdict="translation", span="trenzas azules"),
+                    dict(index=1, verdict="translation", span="traje térmico"),
                 ]
             }
         elif key == "review_panel":
@@ -173,6 +185,7 @@ def test_age_outside_immediate_context_beats_an_uncited_stage(tmp_path, age):
 def test_source_stage_without_a_number_beats_uncited_guess(tmp_path):
     provider = Relay()
     provider.lines[1] = "Pax era adulta al comenzar el sondeo."
+    provider.life[1].update(age=None, stage="adult")
     subject = dict(name="Pax", stage="adult", stage_at=2)
     provider.answers["locate_shots"] = [
         {
@@ -205,7 +218,9 @@ def test_staged_age_citation_is_not_an_appearance_support_id(tmp_path):
             ]
         }
     ]
-    person = dict(name="Pax", seen=7, stage="teen", age=12, age_at=2, support=[6])
+    person = dict(
+        name="Pax", seen=7, stage="teen", age=12, age_at=2, support=[6], life=provider.life
+    )
     provider.answers["stage_shots"] = [{"shots": [dict(panel_id="reef", people=[person])]}]
     _, panel = bind(tmp_path, provider)
     pax = panel.shot_decision.people["Pax"]
@@ -214,7 +229,7 @@ def test_staged_age_citation_is_not_an_appearance_support_id(tmp_path):
 
 def test_consistent_name_does_not_excuse_wrong_action_gender(tmp_path):
     provider = Relay()
-    person = dict(name="Pax", seen=7, gender="male")
+    person = dict(name="Pax", seen=7, gender="male", life=[])
     provider.answers["stage_shots"] = [{"shots": [dict(panel_id="reef", people=[person])]}] * 2
     state, panel = bind(tmp_path, provider)
     assert provider.calls.count("stage_shots") == 2

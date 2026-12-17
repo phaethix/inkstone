@@ -208,7 +208,7 @@ _TOOLS: tuple[Tool, ...] = (
     Tool(
         name="inkstone_agent_plan",
         description=(
-            "Plan and ground comic shots for an existing checkpoint. Allow four chat calls. "
+            "Plan and ground comic shots for an existing checkpoint. Allow four to six chat calls. "
             "Needs confirm=true; respects chat budget, deadline and stop file. "
             "No page plan is invented without the model response."
         ),

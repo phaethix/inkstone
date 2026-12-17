@@ -319,6 +319,7 @@ Actions:
   the read text. Costs one chat call. Run it after the cast and before planning pages.
 - plan_pages: plan readable pages (panels and lettering) from the cast and read text.
   Allow four chat calls: plan, locate moments, stage people and extract appearance.
+  Verifying proposed looks costs one more call for the batch, as does disputed staging.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).

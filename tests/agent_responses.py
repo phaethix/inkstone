@@ -10,7 +10,8 @@ def shot_response(tool, person, *, panel_id="p1", sentence=1, stage="adult", tim
             "binding": {"subjects": [{"name": person}]},
         }
     elif tool == "stage_shots":
-        row = {"people": [{"name": person, "seen": sentence, "stage": stage}]}
+        life = [dict(at=sentence, timeline=timeline, period="depicted", age=None)]
+        row = {"people": [{"name": person, "seen": sentence, "stage": stage, "life": life}]}
     elif tool == "describe_shots":
         row = {"facts": []}
     elif tool == "inspect_panel":

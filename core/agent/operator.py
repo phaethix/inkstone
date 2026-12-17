@@ -110,7 +110,7 @@ def run_plan(
 ) -> OperatorResult:
     """Plan and ground shots for an existing checkpoint under the same budgets/gates."""
     if not confirm:
-        return OperatorResult(False, "planning needs confirm=true; allow four chat calls")
+        return OperatorResult(False, "planning needs confirm=true; allow four to six chat calls")
     try:
         state = load_state(run_dir)
     except OperatorError as exc:

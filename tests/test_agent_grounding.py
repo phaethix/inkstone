@@ -65,6 +65,7 @@ class Flights:
     def __init__(self):
         self.calls = []
         self.moment = 3
+        self.look_checks = [dict(index=0, verdict="literal", span="橙色滑翔连体服")]
         self.check = {
             "cast_supported": True,
             "action_matches": True,
@@ -125,10 +126,20 @@ class Flights:
                                 "age": 11,
                                 "age_at": 2,
                                 "stage": "teen",
+                                "life": [
+                                    dict(at=2, timeline="present", period="depicted", age=11),
+                                    dict(at=3, timeline="present", period="depicted", age=None),
+                                ],
                                 "support": [2],
                             },
-                            {"name": "领航员", "seen": 3, "stage": "adult", "support": [6]},
-                            {"name": "芮岚", "seen": 1, "support": [1]},
+                            dict(
+                                name="领航员",
+                                seen=3,
+                                stage="adult",
+                                support=[6],
+                                life=[dict(at=3, timeline="present", period="depicted", age=None)],
+                            ),
+                            {"name": "芮岚", "seen": 1, "support": [1], "life": []},
                         ],
                     }
                 ]
@@ -184,6 +195,8 @@ class Flights:
                     }
                 ]
             }
+        if name == "verify_looks":
+            return {"shots": [dict(panel_id="jump", checks=self.look_checks)]}
         assert name in {"review_panel", "inspect_panel"}
         content = messages[1]["content"]
         pixels = base64.b64decode(content[-1]["image_url"]["url"].split(",")[1])
@@ -215,7 +228,7 @@ def test_plan_grounds_before_cast_and_never_reselects_on_resume(tmp_path, monkey
     assert "芮岚" not in prompt and "Remove" not in prompt and "领航员" in prompt
     assert action in prompt and "橙色滑翔连体服" in prompt
     assert panel.shot_decision == shot and panel.resolved_cast == shot.people
-    assert chat.calls == ["locate_shots", "stage_shots", "describe_shots"]
+    assert chat.calls == ["locate_shots", "stage_shots", "describe_shots", "verify_looks"]
 
 
 def test_unlocated_action_cannot_inherit_a_verbatim_beat(tmp_path, monkeypatch):
@@ -349,7 +362,9 @@ def test_supported_feature_requires_an_observation(tmp_path, monkeypatch):
                 )
             return result
 
-    _, spec, art = reviewed(tmp_path, monkeypatch, Portrait())
+    chat = Portrait()
+    chat.look_checks.append(dict(index=1, verdict="literal", span="卷曲"))
+    _, spec, art = reviewed(tmp_path, monkeypatch, chat)
     assert spec.shot_decision.people["领航员"].hair == "卷曲"
     assert spec.shot_decision.evidence["领航员"]["hair"] == LINES[5]
     assert art.redraw_requested and not art.consistent
@@ -365,7 +380,9 @@ def test_translated_garment_keeps_original_evidence(tmp_path, monkeypatch):
 
     state, spec = setup_plan(tmp_path, monkeypatch, "Two flyers in a thermal fill the frame.")
     state.era_forbidden_wardrobe = ["flying suit"]
-    asyncio.run(tools._plan_pages(state, Translated()))
+    chat = Translated()
+    chat.look_checks[0]["verdict"] = "translation"
+    asyncio.run(tools._plan_pages(state, chat))
     assert spec.shot_decision.evidence["沐禾"]["outfit"] == LINES[1]
     prompt = tools.panel_prompt(state, spec)
     assert "orange flying suit" in prompt and "fill the frame" in prompt
