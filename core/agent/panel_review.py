@@ -9,8 +9,9 @@ from typing import TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 from core.agent.budget import ChatBudgetExceeded, provider_stop
+from core.agent.gates import alias_is_blocked, is_pronoun_alias
 from core.agent.staging import BODY, YOUNG, mentions
-from core.agent.state import AgentState
+from core.agent.state import AgentState, BibleCharacter
 from core.api import ToolArgumentsError, ToolCallMissing
 from core.api.provider_error import ProviderHTTPError
 from core.comic.visual_bible import _age_from_text, _stage_for_age
@@ -144,15 +145,62 @@ and report inappropriate script even if illegible. Never assume the prompt was d
     return await review_call(chat, state, messages, tool, choice, PixelInspection)
 
 
+def _short_name(name: str) -> str:
+    return re.sub(r"\s*[(（][^()（）]*[)）]$", "", name.strip()).strip().casefold()
+
+
+def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) -> str | None:
+    """Resolve only unique labels. A role or an arbitrary substring is not a name."""
+    label = label.strip()
+    if label in shot.people:
+        return label
+    key = label.casefold()
+    if not key or is_pronoun_alias(key):
+        return None
+    matches = set()
+    directory = [*state.bible.values(), *state.characters] if state else []
+    known = {row.name.strip().casefold() for row in directory}
+    owners = {
+        row.name.strip().casefold()
+        for row in directory
+        if _short_name(row.name) == key
+        or any(alias.strip().casefold() == key for alias in row.aliases)
+    }
+    for name, person in shot.people.items():
+        full = name.strip().casefold()
+        short = _short_name(name)
+        if key == full:
+            matches.add(name)
+            continue
+        # The locator may have added a role to a bare directory key. Never
+        # collapse two directory entries or override a pending/kept separation.
+        canonical = short if short in known and full not in known else full
+        if owners - {canonical}:
+            continue
+        if key in (short, person.label.strip().casefold()) or canonical in owners:
+            row = BibleCharacter(name=canonical)
+            if state and (
+                alias_is_blocked(state, name, row) or alias_is_blocked(state, label, row)
+            ):
+                continue
+            matches.add(name)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def inventory_issues(
-    shot: ShotDecision, visible: list[VisiblePerson], action: str, inspection: PixelInspection
+    shot: ShotDecision,
+    visible: list[VisiblePerson],
+    action: str,
+    inspection: PixelInspection,
+    *,
+    state: AgentState | None = None,
 ) -> list[str]:
     issues = list(inspection.defects)
     if not action.strip() or not inspection.action_matches:
         issues.append("visible action missing or different from the shot")
     if not inspection.observations_match:
         issues.append("observations disagree with the image or shot")
-    seen = {person.name: person for person in visible}
+    seen = {_inventory_name(person.name, shot, state): person for person in visible}
     if (
         not inspection.people_match
         or len(seen) != len(visible)

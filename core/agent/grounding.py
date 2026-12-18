@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, ValidationError
 from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
 from core.agent.panel_review import _diagnostic
 from core.agent.state import AgentState
+from core.agent.unlettered import depicts_writing, unquoted, visual_text
 from core.comic.visual_bible import _stage_for_age
 from core.schemas import (
     ActionSubject,
@@ -92,10 +93,18 @@ class LifeCitation(BaseModel):
     stage: Literal["child", "teen", "adult", "elder", ""] = ""
 
 
+class BlockingSpan(BaseModel):
+    """A visible physical predicate, not a look or a whole passage."""
+
+    at: int
+    span: str
+
+
 class Depiction(BaseModel):
     name: str
     seen: int = Field(gt=0)
     focus: str = ""
+    blocking: list[BlockingSpan] = Field(default_factory=list)
     gender: Literal["male", "female", "unknown"] = "unknown"
     stage: Literal["child", "teen", "adult", "elder", ""] = ""
     explicit_stage_at: int | None = None
@@ -173,8 +182,14 @@ Return the smallest continuous first..last sentence IDs showing that instant, or
 0,0 when unsupported or ambiguous. Set timeline from that instant. In context
 include only additional sentence IDs establishing identity, age or description
 that still applies at that instant, not another event or age even in the same scene.
-Leave visual_action null to preserve a drawable paraphrase verbatim. Only if necessary
-give a corrected purely visual description, preserving framing and supported clothing.
+Compare the plan with each visible subject's physical state in first..last:
+pose, orientation, consciousness, limb and eye positions and actual activity.
+If ANY is missing or contradicted, replace the action in visual_action. Props
+alone cannot stand in for a person. Keep framing, supported setting and clothing;
+remove actions from other instants. Use only stated details visible in that framing.
+Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
+show only the physical surface with indecipherable marks or leave it blank.
+Leave visual_action null ONLY for an already faithful, unlettered visual paraphrase.
 Never draw dialogue, lettering, an age statement, a feeling, or an offscreen narrator.
 Set setting to just the depicted environment, blank_paper true for unmarked surfaces.
 After locating the instant, determine grammatical voice ONLY from the selected
@@ -209,8 +224,17 @@ speaker. Do not conflate the observer with the observed. Use the binding's ident
 keys for the same people, but report the actual visible subjects if it is wrong.
 The name directory only helps identify a person already visible; it is not a cast
 list. For each, cite in
-seen a sentence ID in the moment that shows them. Only then establish that person's
-stage and age at that instant, following referents, not labels or nearby ages.
+seen a sentence ID in the moment that shows them. Independently compare action
+against the physical state and pose of EACH visible subject in moment, not just
+the props. If action omits or contradicts any such state, supply replacement
+blocking for ALL visible subjects: copy minimal verbatim predicates for each
+owner's visible posture, bodily condition, gesture and action, with at = moment
+ID and span = exact substring. Include positions of limbs and eyes when stated.
+Respect cropped framing. Exclude dialogue, lettering, appearance descriptions,
+age, context, nearby sentences and other events. Leave blocking empty for a
+faithful action or a subject with no stated physical predicate.
+Only then establish that person's stage and age at that instant, following
+referents, not labels or nearby ages.
 Read the numbered source independently. For each person return one life entry
 for EVERY moment ID, every life_candidates ID for that owner, age_at and
 explicit_stage_at, even for sentences with no numeric age. Also include any
@@ -563,6 +587,37 @@ def _life_fact(rows: list[LifeCitation], moment: list[int], field: str) -> LifeC
     return None
 
 
+def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> bool:
+    """Replace a disputed action as a unit; never append to a conflicting pose."""
+    visible = [p for p in cast.people if p.seen in shot.source_ids]
+    if not any(p.blocking for p in visible):
+        return True
+    parts = [visual_text(panel["shot"])]
+    for person in visible:
+        admitted = {
+            row.at
+            for row in person.life
+            if row.at in shot.source_ids
+            and row.timeline == shot.timeline
+            and row.period == "depicted"
+        }
+        predicates = []
+        for fact in person.blocking:
+            span = fact.span.strip()
+            if (
+                not span
+                or fact.at not in admitted
+                or span not in unquoted(panel["source"][fact.at])
+                or visual_text(span) != span
+            ):
+                return False
+            predicates.append(span)
+        name = person.name.strip()
+        parts.append(f"{name}: {', '.join(predicates)}" if predicates else name)
+    shot.action = "; ".join(filter(None, parts))
+    return True
+
+
 def _bind(
     shot: ShotDecision,
     cast: Cast,
@@ -756,9 +811,12 @@ async def ground_shots(
                 shot.source_ids = list(range(m.first, m.last + 1))
                 shot.context_ids = sorted(set(m.context) & sentences.keys())
                 shot.source_beat = source[spans[m.first][0] : spans[m.last][1]].strip()
-                shot.action = (spec.action if m.visual_action is None else m.visual_action).strip()
-                shot.setting = m.setting
+                action = spec.action if m.visual_action is None else m.visual_action
+                shot.action = visual_text(action)
+                shot.setting = visual_text(m.setting)
                 shot.blank_paper = m.blank_paper
+                if not shot.action and depicts_writing(unquoted(action)):
+                    shot.action = "unmarked surface" if m.blank_paper else "indecipherable writing"
         decisions[key] = shot
         life_candidates = _admit_binding(shot, binding, sentences)
         if not shot.action or shot.binding is None:
@@ -789,6 +847,8 @@ async def ground_shots(
             key = panel["panel_id"]
             shot = decisions[key]
             if key not in casts:
+                continue
+            if not repair_cast and not _apply_blocking(shot, casts[key], panel):
                 continue
             nearby = panel["nearby"]
             support = _bind(

@@ -102,6 +102,8 @@ from core.agent.state import (
     StructureEvidence,
     now_iso,
 )
+from core.agent.unlettered import art_only as _art_only
+from core.agent.unlettered import depicts_writing, unquoted, visual_text
 from core.api.provider_error import ProviderHTTPError
 from core.comic.export import ExportEngine
 from core.comic.interventions import append_intervention
@@ -692,17 +694,10 @@ def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
     blob = " ".join(
         part for part in (spec.action, spec.setting_ref, spec.lettering_notes, note) if part
     )
+    shot = spec.shot_decision
+    if shot and shot.grounded:
+        blob = unquoted(f"{blob} {shot.action} {shot.setting}")
     return bool(_BLANK_PAPER_RE.search(blob))
-
-
-_DIEGETIC_WRITING_RE = re.compile(
-    r"\b(?:letter|letters|handwrit(?:ing|ten)|hand-written|written|writing|"
-    r"missive|envelope|postcard|note(?:book)?|diary|journal|manuscript|"
-    r"inscription|signature|calligraphy|document|telegram|words?|text|"
-    r"sign|signs|letterhead)\b"
-    r"|信纸|信件|书信|手写|笔迹|字迹|文字|书写",
-    re.I,
-)
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -3595,25 +3590,6 @@ def _is_inset_panel(spec: PagePanelSpec) -> bool:
     )
 
 
-_LETTERING_REQUEST = re.compile(
-    r"(?i)\b(?:captions?|subtitles?|sentences?|lettering|text|words?|speech balloons?|"
-    r"dialogue|legible|readable|inscription|salutation|title card|says|reads?\s*:)\b"
-    r"|\b(?:write|render|draw|show|print|add|display)\b.*\bletters?\b"
-    r"|字幕|旁白|台词|题字|文字|字样|可读|写着|最后一句"
-)
-
-
-def _art_only(text: str) -> str:
-    """Keep the physical scene, not instructions for a second lettering pass."""
-    text = re.sub(r'“[^”]*”|「[^」]*」|"[^"]*"|‘[^’]*’|(?<!\w)\'[^\']*\'', "", text)
-    clauses = re.split(r"[,;。；，\n]|\.\s+|\s+(?:with|and)\s+(?=[^,;.]*\bcaption\b)", text)
-    return ", ".join(
-        part.strip(" .:")
-        for part in clauses
-        if part.strip() and not _LETTERING_REQUEST.search(part)
-    ).strip(" ,:")
-
-
 def _scene_action(spec: PagePanelSpec) -> str:
     """For an inset, keep its content and drop layout instructions."""
     text = (spec.action or "").strip()
@@ -3808,15 +3784,10 @@ def _cjk_source(state: AgentState) -> bool:
 
 
 def _depicts_writing(spec: PagePanelSpec) -> bool:
-    action = spec.shot_decision.action if spec.shot_decision is not None else spec.action
-    text = " ".join((action or "", spec.setting_ref or ""))
-    # "the letter writer" is a person, not a letter in the picture.
-    text = re.sub(
-        r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b",
-        " ",
-        text,
-    )
-    return bool(_DIEGETIC_WRITING_RE.search(text))
+    shot = spec.shot_decision
+    if shot and shot.grounded:
+        return depicts_writing(f"{shot.action} {shot.setting}")
+    return depicts_writing(f"{shot.action if shot else spec.action} {spec.setting_ref}")
 
 
 _COMPOSITION_STYLE_RE = re.compile(
@@ -3892,11 +3863,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append("the only people in the image are: " + ", ".join(shot.people))
     else:
         parts.append("no people in the image; scenery only")
-    if shot.setting:
-        parts.append(shot.setting)
-    parts.append(shot.action)
+    # Older checkpoints may still contain literal lettering in either field.
+    parts.extend(filter(None, (visual_text(shot.setting), visual_text(shot.action))))
     if shot.blank_paper or _requires_blank_paper(spec):
         parts.append("leave the blank surface completely unmarked")
+    elif _depicts_writing(spec):
+        parts.append("use only decorative, indecipherable marks on written surfaces")
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     return ". ".join(parts)
 
@@ -5204,7 +5176,9 @@ async def _compare_art(
         # The picture may expose a bad decision but must never supply its cast.
         await grounding.ground_shots(state, [spec], chat, repair_cast=True)
         state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
-    issues = inventory_issues(shot, report.visible_people, report.visible_action, inspection)
+    issues = inventory_issues(
+        shot, report.visible_people, report.visible_action, inspection, state=state
+    )
     if report.action_consistent is False:
         issues.append("the observed action contradicts the shot")
     if report.gender_consistent is False or report.age_consistent is False:
