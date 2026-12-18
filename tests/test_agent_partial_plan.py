@@ -91,7 +91,7 @@ def test_one_targeted_repair_leaves_other_decisions_and_reviews_untouched(tmp_pa
     assert state.image_calls == 0
     assert execute("export").startswith("export refused:") and not state.export_path
     execute("render_panel")
-    assert provider.draws and SCENES["dock"] in provider.draws[0]
+    assert provider.draws and SCENES["dock"].replace("Yara", "person A") in provider.draws[0]
     art = state.panel("dock")
     assert art.consistent and art.reviewed_shot
     snapshot = art.model_dump()

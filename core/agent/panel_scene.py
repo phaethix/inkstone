@@ -1,0 +1,114 @@
+"""One camera view for drawing and inspecting a frozen comic shot."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from string import ascii_uppercase
+
+from core.agent.gates import is_pronoun_alias
+from core.agent.panel_review import _inventory_name, _short_name
+from core.agent.state import AgentState
+from core.schemas import ShotDecision
+
+INSET_LAYOUT = re.compile(
+    r"(?i)\b(?:inset|picture[- ]in[- ]picture|sub[- ]?panels?|split[- ](?:screen|panel)|"
+    r"comic[- ]page|panel borders?|gutters?|collage|triptych|multi[- ](?:panel|scene))\b"
+    r"|嵌格|分格|画格|漫画页|画中画|分屏"
+)
+
+# Older plans sometimes name an undifferentiated group as one person. Only
+# match whole collective labels, never a singular bystander or named figure.
+_COLLECTIVE = re.compile(
+    r"(?i)\b(?:(?:a|the|anonymous|unnamed|distant|background|passing|other|"
+    r"(?:crowd|group) of)\s+)*(?:crowd|bystanders|passers[- ]?by|onlookers|"
+    r"spectators|pedestrians|extras|background (?:people|figures|group))\b"
+    r"(?:\s*\((?:background|anonymous|unnamed|crowd)\))?"
+    r"|(?:背景|远处|无名|一群)*(?:人群|众人|路人们|围观者们|群众)"
+)
+_JOIN = re.compile(r"(?i)[,，(（]|\s+[—–]\s+|\s+(?:with|and|plus|amid|among|alongside)\s+")
+
+
+def _single_scene(text: str, groups: set[str]) -> str:
+    """Remove the secondary view, not just its layout keyword."""
+    if not INSET_LAYOUT.search(text) and not groups:
+        return text
+    clauses = [c for c in re.split(r"(?<=[.;。；\n])\s*", text) if c.strip()]
+    parts = []
+    for clause in clauses:
+        layout = INSET_LAYOUT.search(clause)
+        starts = [layout.start()] if layout else []
+        if groups:
+            for group in groups:
+                if (pos := clause.casefold().find(group.casefold())) >= 0:
+                    starts.append(pos)
+            if crowd := _COLLECTIVE.search(clause):
+                starts.append(crowd.start())
+        if not starts:
+            parts.append(clause)
+            continue
+        head = clause[: min(starts)]
+        joins = list(_JOIN.finditer(head))
+        if joins:
+            head = head[: joins[-1].start()]
+        elif layout and len(clauses) == 1:
+            # Leading layout wrapper, e.g. "Inset: <the only action>".
+            head = re.sub(r"(?i)^\s*(?:shows?|of|[:：-])\s*", "", clause[layout.end() :])
+        else:
+            head = ""
+        if head.strip(" ,，"):
+            parts.append(head.strip(" ,，"))
+    return " ".join(parts).strip(" ;；")
+
+
+def camera_view(shot: ShotDecision) -> ShotDecision:
+    """Both inspectors still require every individual and reject extra figures."""
+    groups = {
+        name
+        for name, p in shot.people.items()
+        if _COLLECTIVE.fullmatch(name.strip())
+        and not (p.focus or p.age is not None or p.face or p.hair or p.outfit)
+    }
+    updates = {
+        "action": _single_scene(shot.action, groups),
+        "setting": _single_scene(shot.setting, groups),
+    }
+    if groups:
+        for field in ("people", "person_evidence", "evidence", "look_spans"):
+            updates[field] = {k: v for k, v in getattr(shot, field).items() if k not in groups}
+    return shot.model_copy(update=updates)
+
+
+def drawing_references(
+    state: AgentState, shot: ShotDecision
+) -> tuple[dict[str, str], Callable[[str], str]]:
+    """Keep matching keys in review; translate identifiers only at the image boundary."""
+    tags = {
+        name: f"person {ascii_uppercase[i] if i < len(ascii_uppercase) else i + 1}"
+        for i, name in enumerate(shot.people)
+    }
+    labels = set(tags) | {p.label for p in shot.people.values()} | {_short_name(k) for k in tags}
+    for row in [*state.characters, *state.bible.values()]:
+        if _inventory_name(row.name, shot, state):
+            labels.update(row.aliases)
+    refs = {}
+    for label in labels:
+        if not label or is_pronoun_alias(label):
+            continue
+        if name := _inventory_name(label, shot, state):
+            refs[label.casefold()] = tags[name]
+
+    # One substitution pass: a short alias cannot overwrite a longer key
+    # or turn the tag just emitted for another subject into its own.
+    patterns = [
+        rf"(?<!\w){re.escape(label)}(?!\w)" if label.isascii() else re.escape(label)
+        for label in sorted(refs, key=len, reverse=True)
+    ]
+    identifiers = re.compile("|".join(patterns), re.I) if patterns else None
+
+    def neutral(text: str) -> str:
+        if not identifiers:
+            return text
+        return identifiers.sub(lambda m: refs.get(m[0].casefold(), m[0]), text)
+
+    return tags, neutral

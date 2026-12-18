@@ -300,6 +300,7 @@ async def run_worker(
             handoff.stop_reason = stop.reason
             break
         remaining = max(1, state.max_worker_turns - worker_turn + 1)
+        state._worker_chat_start = len(state._chat_passes)
         started = time.monotonic()
         try:
             turn = await _worker_decide_with_recovery(chat, state, spec, task, remaining)
@@ -443,6 +444,7 @@ async def run_worker(
         if handoff.status == "error":
             break
 
+    state._worker_chat_start = None
     if handoff.status == "completed" and not completed_early:
         handoff.status = "stopped"
         handoff.reason = f"worker turn limit reached ({state.max_worker_turns})"

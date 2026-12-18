@@ -111,7 +111,13 @@ async def review_call(
 
 
 async def inspect_panel(
-    chat, image: str, shot: ShotDecision, inventory: dict, *, state: AgentState | None = None
+    chat,
+    image: str,
+    shot: ShotDecision,
+    inventory: dict,
+    *,
+    state: AgentState | None = None,
+    reserve: int = 0,
 ) -> PixelInspection:
     name = "inspect_panel"
     tool = to_tool_schema(PixelInspection, name, "Check a comic image against a grounded shot")
@@ -147,7 +153,7 @@ on a required blank surface are a defect. Never assume the prompt was drawn."""
         },
     ]
     choice = {"type": "function", "function": {"name": name}}
-    return await review_call(chat, state, messages, tool, choice, PixelInspection)
+    return await review_call(chat, state, messages, tool, choice, PixelInspection, reserve=reserve)
 
 
 def _short_name(name: str) -> str:
@@ -201,6 +207,8 @@ def inventory_issues(
     state: AgentState | None = None,
 ) -> list[str]:
     issues = list(inspection.defects)
+    if not inspection.cast_supported:
+        issues.append("depicted cast is not supported by the source and framing")
     if not action.strip() or not inspection.action_matches:
         issues.append("visible action missing or different from the shot")
     if not inspection.observations_match:

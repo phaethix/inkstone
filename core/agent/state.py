@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from core.comic.atomic import atomic_write_text
 from core.schemas import CharacterAsset, ComicPagePlanSet, Setting
@@ -331,6 +331,9 @@ class AgentState(BaseModel):
     image_calls: int = 0
     chat_budget: int = 0
     chat_calls: int = 0
+    # Transient audit data for the current director turn, including any delegation.
+    _chat_passes: list[str] = PrivateAttr(default_factory=list)
+    _worker_chat_start: int | None = PrivateAttr(default=None)
     max_turns: int = 16
     turns: int = 0
     max_redraws: int = 2

@@ -169,18 +169,19 @@ PRODUCTION_TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "render_panel",
         RenderPanelArgs,
-        "Draw one panel and auto-review it when affordable (one image, two chat calls).",
+        "Draw one panel. Auto-review when affordable: two checks, one malformed retry each.",
     ),
     ToolSpec(
         "review_panel",
         ReviewPanelArgs,
-        "Inspect an unreviewed panel. Two chat calls; unchanged reviews are reused.",
+        "Inspect an unreviewed panel. Two calls plus at most one malformed retry per check. "
+        "Unchanged reviews are reused.",
     ),
     ToolSpec(
         "redraw_panel",
         RedrawPanelArgs,
-        "Draw a panel again when its review requested a redraw, or when note "
-        "says why. Auto-review the replacement when affordable (one image, two chat calls).",
+        "After all ready panels are drawn, redraw a flagged panel or supply a reason. "
+        "Auto-review when affordable: two checks, one malformed retry each.",
     ),
     ToolSpec(
         "resolve_alias",

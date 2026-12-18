@@ -140,7 +140,8 @@ def test_director_draws_reviews_and_exports(tmp_path):
     state, image = _run(tmp_path, chat)
     assert state.status == "completed"
     assert image.calls == 1
-    assert "叶文洁" in image.prompts[0]
+    assert "person A" in image.prompts[0]
+    assert "叶文洁" not in image.prompts[0]
     assert state.panels[0].consistent is True
     assert Path(state.export_path).is_file()
     assert (tmp_path / "agent_state.json").is_file()

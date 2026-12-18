@@ -59,6 +59,8 @@ from core.agent.panel_review import (
     review_call,
     subject_issues,
 )
+from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
+from core.agent.panel_scene import camera_view, drawing_references
 from core.agent.scene_evidence import (
     local_scene_look,
     look_statement,
@@ -89,6 +91,7 @@ from core.agent.staging import (
     young_role,
 )
 from core.agent.state import (
+    SCHEMA_VERSION,
     AgentState,
     AliasCandidate,
     AliasDecision,
@@ -337,10 +340,12 @@ Actions:
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
-  New drawings and replacements automatically run both checks when budget permits.
+  Each check may retry malformed output once. A review cannot change the shot.
+  Automatic review reserves a decision and two checks per remaining ready drawing.
   Only call review_panel for an unreviewed image. Never repeat a current verdict.
-  Review an unreviewed replacement before drawing anything else. Finish the other
-  ready panels before a second redraw. Never draw an incomplete panel.
+  Review an unreviewed replacement before drawing anything else. Draw every ready
+  panel before any redraw. Review other panels before a second redraw.
+  Never draw an incomplete panel.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -432,6 +437,26 @@ def _pending_panel_id(state: AgentState) -> str:
             if not _incomplete(spec) and (art is None or not art.path):
                 return spec.panel_id
     return ""
+
+
+def _undrawn_ready(state: AgentState) -> list[str]:
+    if not state.pages or not state.remaining_images():
+        return []
+    drawn = set(state.rendered_panel_ids())
+    return [
+        spec.panel_id
+        for page in state.pages.pages
+        for spec in page.panels
+        if spec.panel_id not in drawn
+        and spec.shot_decision
+        and spec.shot_decision.complete
+        and grounding.current(state, spec)
+    ]
+
+
+def _review_reserve(state: AgentState) -> int:
+    # One director decision and the two mandatory checks per affordable first draw.
+    return 3 * min(state.remaining_images(), len(_undrawn_ready(state)))
 
 
 def _unreviewed_panel_id(state: AgentState) -> str:
@@ -527,6 +552,8 @@ def _blocked_redraws(state: AgentState) -> tuple[list[str], str]:
 
 def _redraw_hint(state: AgentState, pending: list[str]) -> str:
     first = pending[0]
+    if ready := _undrawn_ready(state):
+        return f"render_panel {ready[0]} before redrawing {first}"
     unreviewed = [
         panel_id
         for panel_id in _pending_other_panel_ids(state, first)
@@ -3581,12 +3608,6 @@ def _clause_replaces_outfit(clause: str, cast: dict[str, PanelPerson]) -> bool:
     return False
 
 
-_INSET_LAYOUT_RE = re.compile(
-    r"(?i)\b(?:inset|sub-?panel|split panel|comic[- ]page|panel borders?|"
-    r"gutters?|collage)\b|嵌格|分格|画格|漫画页"
-)
-
-
 def _is_inset_panel(spec: PagePanelSpec) -> bool:
     return (spec.shape_hint or "").strip().casefold() == "inset" or bool(
         _INSET_LAYOUT_RE.search(spec.action or "")
@@ -3870,26 +3891,61 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     return f"{cue}; {action}"
 
 
+def _redraw_correction(art: PanelArt | None, action: str, people: bool) -> str:
+    """Use only the rejected verdict and structured checks, never generated review prose.
+
+    An unreviewed/manual reroll has no grounded correction. For unclassified
+    defects reinforce the existing subject and framing constraints only.
+    """
+    if not art or not art.redraw_requested or art.consistent is not False:
+        return ""
+    checks = art.review_checks
+    instructions = []
+    if people:
+        instructions.append("show exactly the specified people once each, no others")
+    else:
+        instructions.append("keep the entire frame free of people")
+    if checks.get("extra_person") or checks.get("missing_named"):
+        instructions.append("check the background and frame edges for duplicates or omissions")
+    if any(
+        checks.get(key) is False
+        for key in ("gender_consistent", "age_consistent", "stage_consistent")
+    ):
+        instructions.append("match each subject's own stated identity and age constraints")
+    if action and checks.get("action_consistent") is False:
+        instructions.append("match this framing and visible action precisely: " + action[:400])
+    else:
+        instructions.append("preserve the specified crop and pose without adding another view")
+    # Vary the priority on consecutive rejects even when the same checks fail.
+    if art.redraws % 2:
+        instructions.reverse()
+    return "Correction: " + "; ".join(instructions)
+
+
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
-    shot = ensure_shot(state, spec)
+    shot = camera_view(ensure_shot(state, spec))
     if not shot.complete:
         raise ValueError(f"{spec.panel_id}: no confirmed source moment; replan the panel")
-    # Neither the old plan's cast and wardrobe nor free-form review prose is
-    # a second set of drawing instructions. A redraw renders the same shot.
+    tags, neutral = drawing_references(state, shot)
     parts = [style]
     if state.era:
         parts.append(f"era: {state.era}; use period details only where unspecified")
-    for person in shot.people.values():
-        parts.append(f"{person.identity}; {_appearance(person)}")
+    for name, person in shot.people.items():
+        gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
+        visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
+        parts.append(f"identity: {tags[name]}{gender}; {_appearance(visual)}")
     if shot.people:
-        parts.append("the only people in the image are: " + ", ".join(shot.people))
+        parts.append("the only people in the image are: " + ", ".join(tags.values()))
     else:
         parts.append("no people in the image; scenery only")
     # Older checkpoints may still contain literal lettering in either field.
-    parts.extend(filter(None, (visual_text(shot.setting), visual_text(_camera_action(spec, shot)))))
+    setting = visual_text(neutral(shot.setting))
+    action = visual_text(neutral(_camera_action(spec, shot)))
+    correction = _redraw_correction(state.panel(spec.panel_id), action, bool(tags))
+    parts.extend(filter(None, (setting, action, correction)))
     if shot.blank_paper or _requires_blank_paper(spec):
         parts.append("leave the blank surface completely unmarked")
-    elif _depicts_writing(spec):
+    elif depicts_writing(f"{action} {setting}"):
         parts.append("use only decorative, indecipherable marks on written surfaces")
         if _cjk_source(state):
             parts.append(
@@ -4487,11 +4543,19 @@ def _source_age(
 
 
 async def _review_image(
-    chat, state: AgentState, art: PanelArt, *, require_inventory: bool = False, image: str = ""
+    chat,
+    state: AgentState,
+    art: PanelArt,
+    *,
+    require_inventory: bool = False,
+    image: str = "",
+    reserve: int = 0,
 ) -> PanelReview:
     found = _find_spec(state, art.panel_id)
     spec = found[1] if found else None
     shot = ensure_shot(state, spec) if spec else None
+    if shot and shot.grounded:
+        shot = camera_view(shot)
     cast = shot.people if shot else {}
     if shot and shot.grounded:
         action, setting, source_beat = _camera_action(spec, shot), shot.setting, shot.source_beat
@@ -4553,7 +4617,7 @@ async def _review_image(
         REVIEW_TOOL,
         REVIEW_CHOICE,
         PanelReview,
-        reserve=1 if shot and shot.grounded else 0,
+        reserve=reserve + (1 if shot and shot.grounded else 0),
     )
 
 
@@ -5163,6 +5227,8 @@ async def _render(
             return f"{panel_id} already used {state.max_redraws} redraws"
         if not art.redraw_requested and not note.strip():
             return f"{panel_id} was not flagged for redraw; pass note to explain why"
+        if ready := _undrawn_ready(state):
+            return f"render_panel {ready[0]} before redrawing {panel_id}; draw ready panels first"
         pending = _pending_other_panel_ids(state, panel_id)
         if art.redraws >= 1 and pending:
             shown = ", ".join(pending[:3])
@@ -5180,55 +5246,45 @@ async def _render(
     if redraw:
         art.redraws += 1
     remaining = state.remaining_chats()
-    if chat is not None and (remaining is None or remaining >= 2):
+    if chat is not None and (remaining is None or remaining >= 2 + _review_reserve(state)):
         return f"{message}; {await _review(state, chat, panel_id)}"
+    if ready := _undrawn_ready(state):
+        return f"{message}; unreviewed; render_panel {ready[0]} before spending chat on review"
     return message + "; it is unreviewed until review_panel runs on it"
 
 
 async def _compare_art(
-    state: AgentState, chat, spec: PagePanelSpec, art: PanelArt, image: str
+    state: AgentState, chat, spec: PagePanelSpec, art: PanelArt, image: str, *, reserve: int = 0
 ) -> PanelReview:
-    """Both inspections see the same pixels. Neither a keep nor issue prose is proof."""
-    text_issues = []
-    for attempt in range(2):
-        shot = ensure_shot(state, spec)
-        if not shot.complete:
-            raise ReviewFailure("source subjects unresolved; replan before inspection")
-        report = await _review_image(chat, state, art, image=image)
-        inventory = report.model_dump(include={"visible_people", "visible_action"})
-        camera = shot.model_copy(update={"action": _camera_action(spec, shot)})
-        inspection = await inspect_panel(chat, image, camera, inventory, state=state)
-        # Restaging cannot erase a text defect in these same pixels.
-        prose = "; ".join([report.note, *report.issues, *inspection.defects])
-        if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
-            text_issues.append("readable text in unlettered art")
-        # The independent inspection sees the same pixels without the
-        # first reviewer's script flag. Missing evidence cannot veto it.
-        if inspection.handwriting is not None:
-            report.latin_handwriting = inspection.handwriting == "latin_cursive"
-            if shot.blank_paper or _requires_blank_paper(spec):
-                text_issues.append("marks on a required blank surface")
-        if report.latin_handwriting and _cjk_source(state):
-            text_issues.append("wrong handwriting script")
-        if inspection.cast_supported:
-            break
-        if attempt:
-            raise ReviewFailure("depicted cast unresolved; replan before judging the art")
-        # The picture may expose a bad decision but must never supply its cast.
-        await grounding.ground_shots(state, [spec], chat, repair_cast=True)
-        state.lettering = [entry for entry in state.lettering if entry.page_id != art.page_id]
+    """Inspect the same pixels twice against a frozen decision. Never restage in review."""
+    shot = ensure_shot(state, spec)
+    report = await _review_image(chat, state, art, image=image, reserve=reserve)
+    inventory = report.model_dump(include={"visible_people", "visible_action"})
+    camera = camera_view(shot)
+    camera.action = _camera_action(spec, camera)
+    inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
     issues = inventory_issues(
-        shot, report.visible_people, report.visible_action, inspection, state=state
+        camera, report.visible_people, report.visible_action, inspection, state=state
     )
+    prose = "; ".join([report.note, *report.issues, *inspection.defects])
+    if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
+        issues.append("readable text in unlettered art")
+    if inspection.handwriting is not None:
+        report.latin_handwriting = inspection.handwriting == "latin_cursive"
+        if shot.blank_paper or _requires_blank_paper(spec):
+            issues.append("marks on a required blank surface")
+    if report.latin_handwriting and _cjk_source(state):
+        issues.append("wrong handwriting script")
     if report.action_consistent is False:
         issues.append("the observed action contradicts the shot")
+    if not inspection.action_matches or not report.visible_action.strip():
+        report.action_consistent = False
     if report.gender_consistent is False or report.age_consistent is False:
         issues.append("reported identity or age conflict")
     if report.stage_consistent is False:
         issues.append("reported stage conflict")
     if report.extra_person or report.missing_named:
         issues.append("unconfirmed cast in the image")
-    issues.extend(text_issues)
     report.issues = list(dict.fromkeys(issues))
     report.redraw = bool(issues)
     report.consistent = not issues
@@ -5263,7 +5319,16 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
             if art.reviewed_shot:
                 state.lettering = [p for p in state.lettering if p.page_id != art.page_id]
                 state.structure = None
-            review = await _compare_art(state, chat, spec, art, image)
+            reserve = _review_reserve(state)
+            remaining = state.remaining_chats()
+            if reserve and remaining is not None and remaining < reserve + 2:
+                # An unreviewed replacement already blocks every other draw.
+                if not art.redraws:
+                    art.consistent = None
+                    art.reviewed_shot = ""
+                    return f"review deferred; render_panel {_undrawn_ready(state)[0]} first"
+                reserve = 0
+            review = await _compare_art(state, chat, spec, art, image, reserve=reserve)
         else:
             review = await _review_image(chat, state, art)
     except Exception as exc:  # noqa: BLE001 — a failed look must not kill the run
@@ -6156,16 +6221,20 @@ async def _redraw_with_prerequisite_reviews(
     """Review the panels that postpone a second redraw, then draw it."""
     art = state.panel(panel_id) if panel_id else None
     reviewed: list[str] = []
+    if art and art.path and _undrawn_ready(state):
+        # Refuse before spending chat on a stale rejection or other prerequisites.
+        return await _render(state, image, panel_id, note, redraw=True, chat=chat)
     if art and art.path and art.redraw_requested and not art.reviewed_shot:
         # An old rejection may have been about the old cast, not the image.
         result = await _review(state, chat, panel_id)
         if art.consistent is not False or not art.redraw_requested:
             return result
     if art is not None and art.redraws >= 1:
-        for pending_id in _pending_other_panel_ids(state, panel_id):
-            pending = state.panel(pending_id)
-            if pending is None or not pending.path or pending.consistent is not None:
-                continue
+        # Don't turn a replacement into an unbounded sweep of unrelated images.
+        pending = _unreviewed_other_panel_ids(state, panel_id)
+        if len(pending) > 1:
+            return f"review_panel {pending[0]} before redrawing {panel_id}"
+        for pending_id in pending:
             reviewed.append(f"{pending_id}: {await _review(state, chat, pending_id)}")
     result = await _render(state, image, panel_id, note, redraw=True, chat=chat)
     if reviewed:
@@ -6186,14 +6255,29 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
     if action == "plan_pages":
         return await _plan_pages(state, chat, replan=decision.replan)
     if action in {"render_panel", "redraw_panel", "review_panel"} and state.pages:
-        # Upgrade pre-grounding checkpoints before any production reader sees
-        # them, including implicit prerequisite reviews during a redraw.
-        stale = [
-            spec
-            for page in state.pages.pages
-            for spec in page.panels
-            if not grounding.current(state, spec)
-        ]
+        target = decision.panel_id or (
+            _unreviewed_panel_id(state) if action == "review_panel" else _pending_panel_id(state)
+        )
+        found = _find_spec(state, target)
+        if action == "review_panel":
+            # Imported, pre-grounding artwork needs an initial source decision.
+            # Never re-ground a frozen shot, or unrelated panels, to review pixels.
+            if not found:
+                return "draw a planned panel before reviewing it"
+            spec = found[1]
+            if grounding.current(state, spec):
+                stale = []
+            elif state.schema_version < SCHEMA_VERSION and spec.shot_decision is None:
+                stale = [spec]
+            else:
+                return f"{target}: replan with source grounding before review"
+        else:
+            stale = [
+                spec
+                for page in state.pages.pages
+                for spec in page.panels
+                if not grounding.current(state, spec)
+            ]
         if stale:
             if chat is None:
                 return "replan with source grounding before drawing this checkpoint"
@@ -6206,10 +6290,6 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
                     if not art.redraw_requested:
                         art.consistent = None
                     art.reviewed_shot = ""
-        target = decision.panel_id or (
-            _unreviewed_panel_id(state) if action == "review_panel" else _pending_panel_id(state)
-        )
-        found = _find_spec(state, target)
         if found and not found[1].shot_decision.complete:
             return _plan_status(state, [s for page in state.pages.pages for s in page.panels])
     if action == "render_panel":

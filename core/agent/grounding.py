@@ -191,7 +191,10 @@ or scenery close-up has subjects: []; a body-part close-up lists only its owner.
 A document or writing surface does not put its author in frame. Exclude a writer,
 addressee, recipient, listener, observer or narrator unless physically shown.
 Never count people solely from a caption, dialogue, planned character list or
-nearby narration. Keep offscreen viewpoint identities separate from subjects."""
+nearby narration. Keep offscreen viewpoint identities separate from subjects.
+Stage one continuous view. Omit secondary views and incidental background crowds.
+Never use a collective as a person's name; list distinct visible individuals,
+including unnamed participants, separately."""
 
 _LOCATE = f"""Locate the depicted instant of each comic shot in the numbered source.
 Read the planned visual action by meaning, including translations with no common
@@ -206,6 +209,8 @@ pose, orientation, consciousness, limb and eye positions and actual activity.
 If ANY is missing or contradicted, replace the action in visual_action. Props
 alone cannot stand in for a person. Keep framing, supported setting and clothing;
 remove actions from other instants. Use only stated details visible in that framing.
+Rewrite any inset, split-screen or picture-in-picture plan as one uninterrupted
+scene. A directory label is only an identifier, never a cue for activity or props.
 Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
 show only the physical surface with indecipherable marks or leave it blank.
 Leave visual_action null ONLY for an already faithful, unlettered visual paraphrase.
@@ -246,7 +251,9 @@ quoted dialogue: third, first, second or mixed (both first and second). Ignore
 viewpoint labels from other passages. Then enumerate exactly the people visible in
 the selected moment AND framing. Include partial views (use focus only for an
 isolated body part, otherwise leave it empty),
-unnamed and previously unknown people (give each a distinct local label). Exclude
+unnamed and previously unknown people (give each a distinct local label).
+Do not count an anonymous background collective as an individual, or include
+people from a secondary inset outside the main shot. Exclude
 offscreen, quoted, remembered or merely mentioned people. Read the planned action,
 caption and framing together with the source. Check binding against the cited text:
 resolve first and second person within the local narrative voice, including shifts of
@@ -608,15 +615,9 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
     return "; ".join(missing)
 
 
-async def _stage_shots(state, chat, panels, decisions, directory, repair_cast, source_ids):
+async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
     """Restage only disputed panels. A visibility check cannot change the moment."""
     instructions = _STAGE
-    if repair_cast:
-        instructions += (
-            "\nA previous staging omitted or added a subject. Trace every visible body "
-            "to its owner from the source, including unnamed participants. Separate the "
-            "viewpoint from the people in view."
-        )
     confirmed = {}
     for attempt in range(2):
         if not panels:
@@ -649,17 +650,16 @@ async def _stage_shots(state, chat, panels, decisions, directory, repair_cast, s
             if not reason:
                 # Report both problems on the one shared retry. Omitted life
                 # citations on the final attempt still supply no age or look.
-                blocking = "" if repair_cast else _blocking_error(shot, cast, panel)
+                blocking = _blocking_error(shot, cast, panel)
                 missing = "" if attempt else _missing_citations(panel, cast)
                 reason = "; ".join(filter(None, (blocking, missing)))
             if reason:
                 disputed.append({**panel, "disagreement": reason})
             else:
-                if not repair_cast:
-                    _apply_blocking(shot, cast, panel)
+                _apply_blocking(shot, cast, panel)
                 confirmed[key] = cast
         panels = disputed
-    if panels and not repair_cast and state.remaining_chats() != 0:
+    if panels and state.remaining_chats() != 0:
         reconciled = await _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
         confirmed.update(reconciled)
     for panel in panels:
@@ -915,9 +915,7 @@ async def _ground_looks(state, chat, portraits, decisions):
             _describe(decisions[key], panel["facts"], verified[key].checks)
 
 
-async def ground_shots(
-    state: AgentState, specs: list[PagePanelSpec], chat, *, repair_cast: bool = False
-) -> None:
+async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
     """Commit a batch atomically. A failed call cannot publish a half-grounded cast."""
     if not specs:
         return
@@ -930,72 +928,49 @@ async def ground_shots(
         raise ValueError("cannot ground duplicate panel IDs")
     names = {card.name: card.aliases for card in state.characters}
     names.update({row.name: row.aliases for row in state.bible.values()})
-    if not repair_cast:
-        plans = [
-            dict(
-                panel_id=s.panel_id,
-                shot=s.shot,
-                action=s.action,
-                caption=s.caption,
-                setting=s.setting_ref,
-                lettering_notes=s.lettering_notes,
-            )
-            for s in specs
-        ]
-        instructions = _LOCATE
-        if any(s.shot_decision and not s.shot_decision.complete for s in specs):
-            for plan, spec in zip(plans, specs, strict=True):
-                previous = spec.shot_decision
-                if previous and not previous.complete and previous.disagreement:
-                    plan["disagreement"] = previous.disagreement
-            instructions += (
-                "\nThese shots were unresolved. Use each previous disagreement to "
-                "recheck physical visibility in this framing and local voice "
-                "against the source; leave unsupported actions unresolved."
-            )
-        moments = await _pass(
-            state,
-            chat,
-            "locate_shots",
-            Moments,
-            instructions,
-            plans,
-            source=sentences,
-            directory=names,
+    plans = [
+        dict(
+            panel_id=s.panel_id,
+            shot=s.shot,
+            action=s.action,
+            caption=s.caption,
+            setting=s.setting_ref,
+            lettering_notes=s.lettering_notes,
         )
+        for s in specs
+    ]
+    instructions = _LOCATE
+    if any(s.shot_decision and not s.shot_decision.complete for s in specs):
+        for plan, spec in zip(plans, specs, strict=True):
+            previous = spec.shot_decision
+            if previous and not previous.complete and previous.disagreement:
+                plan["disagreement"] = previous.disagreement
+        instructions += (
+            "\nThese shots were unresolved. Use each previous disagreement to "
+            "recheck physical visibility in this framing and local voice "
+            "against the source; leave unsupported actions unresolved."
+        )
+    moments = await _pass(
+        state, chat, "locate_shots", Moments, instructions, plans, source=sentences, directory=names
+    )
     decisions = {}
     panels = []
     for spec in specs:
         key = spec.panel_id
-        if repair_cast:
-            if not current(state, spec) or not spec.shot_decision.complete:
-                raise ValueError(f"{key}: no grounded moment to restage")
-            shot = spec.shot_decision.model_copy(
-                update={
-                    "people": {},
-                    "person_evidence": {},
-                    "evidence": {},
-                    "look_spans": {},
-                    "complete": False,
-                }
-            )
-            binding = shot.binding
-        else:
-            m = moments[key]
-            shot = ShotDecision(grounded=True, timeline=m.timeline, caption=spec.caption or "")
-            binding = m.binding
-            if m.first in spans and m.last in spans and m.first <= m.last:
-                shot.source_ids = list(range(m.first, m.last + 1))
-                shot.context_ids = sorted(set(m.context) & sentences.keys())
-                shot.source_beat = source[spans[m.first][0] : spans[m.last][1]].strip()
-                action = spec.action if m.visual_action is None else m.visual_action
-                shot.action = visual_text(action)
-                shot.setting = visual_text(m.setting)
-                shot.blank_paper = m.blank_paper
-                if not shot.action and depicts_writing(unquoted(action)):
-                    shot.action = "unmarked surface" if m.blank_paper else "indecipherable writing"
+        m = moments[key]
+        shot = ShotDecision(grounded=True, timeline=m.timeline, caption=spec.caption or "")
+        if m.first in spans and m.last in spans and m.first <= m.last:
+            shot.source_ids = list(range(m.first, m.last + 1))
+            shot.context_ids = sorted(set(m.context) & sentences.keys())
+            shot.source_beat = source[spans[m.first][0] : spans[m.last][1]].strip()
+            action = spec.action if m.visual_action is None else m.visual_action
+            shot.action = visual_text(action)
+            shot.setting = visual_text(m.setting)
+            shot.blank_paper = m.blank_paper
+            if not shot.action and depicts_writing(unquoted(action)):
+                shot.action = "unmarked surface" if m.blank_paper else "indecipherable writing"
         decisions[key] = shot
-        life_candidates = _admit_binding(shot, binding, sentences)
+        life_candidates = _admit_binding(shot, m.binding, sentences)
         if not shot.action or shot.binding is None:
             reason = "no drawable action" if not shot.action else "unresolved subject binding"
             if not shot.source_ids:
@@ -1020,9 +995,7 @@ async def ground_shots(
             )
         )
     if panels:
-        casts = await _stage_shots(
-            state, chat, panels, decisions, names, repair_cast, sentences.keys()
-        )
+        casts = await _stage_shots(state, chat, panels, decisions, names, sentences.keys())
         portraits = []
         for panel in panels:
             key = panel["panel_id"]

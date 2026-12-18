@@ -139,6 +139,7 @@ async def run_comic_agent(
     stop_path = resolve_stop_file(state, stop_file)
     artifacts = AgentArtifacts(state)
     artifacts.start()
+    state._chat_passes.clear()
     counted = CountingChat(chat, state)
 
     if answer is not None:
@@ -236,6 +237,7 @@ async def run_comic_agent(
             arguments=_trace_arguments(turn),
             refused=turn.refused,
         )
+        state._chat_passes.clear()
         if on_event is not None:
             on_event(action, observation)
         _persist(state, state_path)

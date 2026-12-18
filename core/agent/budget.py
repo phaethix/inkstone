@@ -172,20 +172,25 @@ class CountingChat(ChatProvider):
         # keeps using the single forced ``decide`` call.
         self.reports_tool_name = supports_tool_selection(inner)
 
-    def _charge(self) -> None:
+    def _charge(self, name: str) -> None:
         remaining = self.state.remaining_chats()
         if remaining is not None and remaining <= 0:
             raise ChatBudgetExceeded(
                 f"chat budget spent ({self.state.chat_calls}/{self.state.chat_budget})"
             )
         self.state.chat_calls += 1
+        if name == "decide":
+            name = "director" if self.state._worker_chat_start is None else "worker"
+        self.state._chat_passes.append(name)
 
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
-        self._charge()
+        # Only the application-selected function name, never provider output or arguments.
+        choice = tool_choice if isinstance(tool_choice, dict) else {}
+        self._charge(choice.get("function", {}).get("name", "chat"))
         return await self.inner.chat_function_call(messages, tools, tool_choice, **kwargs)
 
     async def chat_tool_call(self, messages, tools, **kwargs):
-        self._charge()
+        self._charge("decide")
         return await self.inner.chat_tool_call(messages, tools, **kwargs)
 
     def __getattr__(self, name: str):

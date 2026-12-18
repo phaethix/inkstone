@@ -68,7 +68,7 @@ def test_unlettered_action_is_frozen_before_drawing(tmp_path, action):
 def test_filter_preserves_physical_reading_and_counts(tmp_path, action):
     state, panel = ground(tmp_path, action, action, people=[subject("Pico")])
     assert panel.shot_decision.action == action
-    assert action in tools.panel_prompt(state, panel)
+    assert action.replace("Pico", "person A") in tools.panel_prompt(state, panel)
 
 
 def test_blank_overrides_marks_even_for_dirty_locator_and_saved_action(tmp_path):

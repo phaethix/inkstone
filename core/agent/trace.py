@@ -39,6 +39,13 @@ def _append(out_dir: str | Path, record: dict) -> Path:
     return path
 
 
+def _chat_usage(state: AgentState, *, worker: bool = False) -> dict:
+    """Worker rows detail a subset of the supervisor turn; stops include interrupted calls."""
+    start = state._worker_chat_start if worker else 0
+    passes = state._chat_passes[start:]
+    return {"chat_calls_delta": len(passes), "chat_passes": passes}
+
+
 def turn_record(
     state: AgentState,
     *,
@@ -58,6 +65,7 @@ def turn_record(
         "stop_reason": state.stop_reason,
         "image_calls": state.image_calls,
         "chat_calls": state.chat_calls,
+        **_chat_usage(state),
         "duration_ms": int(duration_ms),
     }
     if arguments:
@@ -77,6 +85,7 @@ def stop_record(state: AgentState, *, reason: str, detail: str) -> dict:
         "detail": detail[:MAX_OBSERVATION_CHARS],
         "image_calls": state.image_calls,
         "chat_calls": state.chat_calls,
+        **_chat_usage(state),
     }
 
 
@@ -119,6 +128,7 @@ def worker_turn_record(
         "kind": "worker_turn",
         "turn": state.turns,
         "worker_turn": worker_turn,
+        **_chat_usage(state, worker=True),
         "handoff_id": handoff_id,
         "role": role,
         "ts": now_iso(),

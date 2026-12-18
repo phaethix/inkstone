@@ -240,8 +240,10 @@ def test_plan_grounds_before_cast_and_never_reselects_on_resume(tmp_path, monkey
     loaded = AgentState.load(path)
     panel = loaded.pages.pages[0].panels[0]
     prompt = tools.panel_prompt(loaded, panel, "Remove 领航员; keep 芮岚 instead.")
-    assert "芮岚" not in prompt and "Remove" not in prompt and "领航员" in prompt
-    assert action in prompt and "橙色滑翔连体服" in prompt
+    assert "芮岚" not in prompt and "Remove" not in prompt and "领航员" not in prompt
+    assert "person A, person B" in prompt
+    assert action.replace("沐禾", "person A").replace("领航员", "person B") in prompt
+    assert "橙色滑翔连体服" in prompt
     assert panel.shot_decision == shot and panel.resolved_cast == shot.people
     assert chat.calls == ["locate_shots", "stage_shots", "describe_shots", "verify_looks"]
 
@@ -295,7 +297,7 @@ def test_pixel_comparison_overrules_clothing_issue_and_expires_on_redraw(tmp_pat
 
 
 @pytest.mark.parametrize("has_text", [False, True])
-def test_review_can_repair_cast_without_reselecting_the_moment(tmp_path, monkeypatch, has_text):
+def test_review_rejects_disputed_cast_without_restaging(tmp_path, monkeypatch, has_text):
     class OmittedFlyer(Flights):
         async def chat_function_call(self, messages, tools, tool_choice):
             name = tool_choice["function"]["name"]
@@ -313,15 +315,15 @@ def test_review_can_repair_cast_without_reselecting_the_moment(tmp_path, monkeyp
     state, spec, art = reviewed(tmp_path, monkeypatch, chat)
     assert set(spec.shot_decision.people) == {"沐禾", "领航员"}
     assert chat.calls.count("locate_shots") == 1
-    # First resolve the omitted subject before drawing, then repair the pixel dispute.
-    assert chat.calls.count("stage_shots") == 3
-    assert chat.calls.count("inspect_panel") == 2
+    # Only planning may resolve the omitted subject. Pixels cannot revise the cast.
+    assert chat.calls.count("stage_shots") == 2
+    assert chat.calls.count("inspect_panel") == 1
     assert state.image_calls == 0
+    assert not art.consistent and art.redraw_requested
+    assert any("cast" in issue for issue in art.issues)
     if has_text:
-        assert art.redraw_requested and any("readable" in issue for issue in art.issues)
-        return
-    assert art.consistent
-    assert tools._letter_pages(state).startswith("lettered ")
+        assert any("readable" in issue for issue in art.issues)
+    assert tools._letter_pages(state).startswith("cannot letter:")
 
 
 def test_replaced_pixels_or_modified_shot_invalidate_review(tmp_path, monkeypatch):
