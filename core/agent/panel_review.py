@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -37,6 +37,7 @@ class PixelInspection(BaseModel):
     observations_match: bool
     defects: list[str]
     readable_text: list[str]
+    handwriting: Literal["latin_cursive", "abstract", "cjk"] | None = None
 
 
 class ReviewFailure(RuntimeError):
@@ -123,8 +124,12 @@ clothing), and observations_match (the supplied observations are supported by th
 pixels AND agree with the shot). Compare meaning across languages. A partial view
 does not require an unseen face. Missing evidence is not a match. List real defects
 only. Report a clothing conflict only when the image shows a different garment.
-Transcribe every readable string; lettering comes later. Check unmarked surfaces
-and report inappropriate script even if illegible. Never assume the prompt was drawn."""
+Transcribe every readable string; lettering comes later. Check unmarked surfaces.
+Classify handwriting from the pixels alone: latin_cursive only for clearly
+recognizable Western cursive letterforms even if no word is readable, abstract
+for indecipherable marks without identifiable script, cjk for CJK-style strokes,
+null otherwise. Abstract marks are not a script defect, but any marks
+on a required blank surface are a defect. Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding"})
     messages = [
         {"role": "system", "content": instructions},

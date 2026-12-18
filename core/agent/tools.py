@@ -292,10 +292,11 @@ Request a redraw when:
 - an extra person appears who is not in the named cast and is not staged by the
   action. Set ``extra_person`` to true; do not remove a person the action
   actually stages.
-- the panel shows a Chinese letter and the visible handwriting is western/
-  Latin cursive, even when no complete English word is readable. Set
-  ``latin_handwriting`` to true; Chinese-style strokes or indecipherable marks
-  are acceptable.
+- for a CJK or mixed source, set ``latin_handwriting`` true ONLY when the
+  pixels show clearly recognizable Western/Latin cursive letterforms, even if
+  no complete word is readable. Set it false for CJK-style strokes or abstract,
+  indecipherable marks without recognizable script. Do not infer a script from
+  the setting, era or direction of the strokes. If uncertain, use null.
 
 Set ``gender_consistent``, ``age_consistent`` and ``stage_consistent`` to false
 for a real contradiction; otherwise true or null. Do not use a structured flag
@@ -3848,6 +3849,25 @@ def _depicted_action(state: AgentState, spec: PagePanelSpec) -> str:
     return ensure_shot(state, spec).action
 
 
+_CAMERA_FRAMING = {
+    "close": "close-up shot (tight crop on the subject, background secondary)",
+    "medium": "medium shot",
+    "wide": "wide shot",
+}
+
+
+def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
+    """Expand camera shorthand without changing the source-grounded action."""
+    token = spec.shot.strip().casefold()
+    cue = _CAMERA_FRAMING.get(token)
+    if not cue:
+        return shot.action
+    # Blocking repairs already carry the camera token; faithful plans may not.
+    prefix, separator, rest = shot.action.partition(";")
+    action = rest.strip() if separator and prefix.casefold() == token else shot.action
+    return f"{cue}; {action}"
+
+
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     shot = ensure_shot(state, spec)
     if not shot.complete:
@@ -3864,11 +3884,16 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     else:
         parts.append("no people in the image; scenery only")
     # Older checkpoints may still contain literal lettering in either field.
-    parts.extend(filter(None, (visual_text(shot.setting), visual_text(shot.action))))
+    parts.extend(filter(None, (visual_text(shot.setting), visual_text(_camera_action(spec, shot)))))
     if shot.blank_paper or _requires_blank_paper(spec):
         parts.append("leave the blank surface completely unmarked")
     elif _depicts_writing(spec):
         parts.append("use only decorative, indecipherable marks on written surfaces")
+        if _cjk_source(state):
+            parts.append(
+                "use only tiny abstract ink marks or CJK-style brush strokes; "
+                "no Latin, Western or English cursive, no recognizable characters"
+            )
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     return ". ".join(parts)
 
@@ -4467,7 +4492,7 @@ async def _review_image(
     shot = ensure_shot(state, spec) if spec else None
     cast = shot.people if shot else {}
     if shot and shot.grounded:
-        action, setting, source_beat = shot.action, shot.setting, shot.source_beat
+        action, setting, source_beat = _camera_action(spec, shot), shot.setting, shot.source_beat
         draw_prompt = "Use the stated shot, not any earlier draw prompt."
         if shot.blank_paper or _requires_blank_paper(spec):
             draw_prompt += " The blank surface must be completely unmarked."
@@ -5162,11 +5187,18 @@ async def _compare_art(
             raise ReviewFailure("source subjects unresolved; replan before inspection")
         report = await _review_image(chat, state, art, image=image)
         inventory = report.model_dump(include={"visible_people", "visible_action"})
-        inspection = await inspect_panel(chat, image, shot, inventory, state=state)
+        camera = shot.model_copy(update={"action": _camera_action(spec, shot)})
+        inspection = await inspect_panel(chat, image, camera, inventory, state=state)
         # Restaging cannot erase a text defect in these same pixels.
         prose = "; ".join([report.note, *report.issues, *inspection.defects])
         if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
             text_issues.append("readable text in unlettered art")
+        # The independent inspection sees the same pixels without the
+        # first reviewer's script flag. Missing evidence cannot veto it.
+        if inspection.handwriting is not None:
+            report.latin_handwriting = inspection.handwriting == "latin_cursive"
+            if shot.blank_paper or _requires_blank_paper(spec):
+                text_issues.append("marks on a required blank surface")
         if report.latin_handwriting and _cjk_source(state):
             text_issues.append("wrong handwriting script")
         if inspection.cast_supported:

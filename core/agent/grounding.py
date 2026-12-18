@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from bisect import bisect_right
 from collections import Counter
@@ -28,6 +29,8 @@ from core.schemas import (
     ShotDecision,
     to_tool_schema,
 )
+
+logger = logging.getLogger(__name__)
 
 _BOUNDARY = re.compile(r"""[。！？!?]+[”’」』"']*|\.+[”’"']*(?=\s|$)|\n+""")
 _CONTEXT_RADIUS = 6
@@ -94,10 +97,18 @@ class LifeCitation(BaseModel):
 
 
 class BlockingSpan(BaseModel):
-    """A visible physical predicate, not a look or a whole passage."""
+    """Externally visible posture or placement first, then physical action.
+
+    Never internal thoughts, emotions, fears, intentions, metaphors or similes.
+    """
 
     at: int
     span: str
+
+    @property
+    def predicate(self) -> str:
+        """Drop clause separators only after the original span has been cited."""
+        return self.span.strip().strip(",，;；:：").strip()
 
 
 class Depiction(BaseModel):
@@ -204,6 +215,8 @@ including descriptions on either side of a short action.
 Resolve the action and caption across languages. List in subjects exactly the visible
 referents in the framing, including partial views and unnamed people, not everyone
 mentioned. Use consistent identity keys and reference (narrator/addressee/other).
+In a rewritten visual_action use each visible subject's exact binding.subjects
+name. Never replace a named subject with a generic noun or a second identity.
 Record gender when the visible action specifies it. A viewpoint alone is not a visible subject.
 Use [] for scenery, null binding for an unresolved shot. For each subject search
 the entire source for an age and an explicit life stage still applicable then,
@@ -220,18 +233,26 @@ unnamed and previously unknown people (give each a distinct local label). Exclud
 offscreen, quoted, remembered or merely mentioned people. Read the planned action,
 caption and framing together with the source. Check binding against the cited text:
 resolve first and second person within the local narrative voice, including shifts of
-speaker. Do not conflate the observer with the observed. Use the binding's identity
-keys for the same people, but report the actual visible subjects if it is wrong.
+speaker. Do not conflate the observer with the observed. In a multi-clause
+sentence exclude figures from prior or offscreen clauses outside this instant
+and framing. Use the exact binding.subjects identity key even if the action
+uses a generic noun for that person. Report actual visible subjects if the
+binding is wrong.
 The name directory only helps identify a person already visible; it is not a cast
 list. For each, cite in
 seen a sentence ID in the moment that shows them. Independently compare action
 against the physical state and pose of EACH visible subject in moment, not just
 the props. If action omits or contradicts any such state, supply replacement
-blocking for ALL visible subjects: copy minimal verbatim predicates for each
-owner's visible posture, bodily condition, gesture and action, with at = moment
-ID and span = exact substring. Include positions of limbs and eyes when stated.
-Respect cropped framing. Exclude dialogue, lettering, appearance descriptions,
-age, context, nearby sentences and other events. Leave blocking empty for a
+blocking for ALL visible subjects: copy minimal verbatim physical predicates
+with at = moment ID and span = exact substring. First capture each owner's
+primary body posture and spatial placement (sitting, lying, standing, kneeling,
+leaning, immediate physical contact), eye state and limb positions when stated.
+Only then include secondary gestures or held props. Respect cropped framing.
+Include only externally visible facts. Exclude internal emotions, thoughts,
+fears, intentions, motivations, metaphors and similes even in the same clause.
+Never convert a feeling into an invented pose. Exclude dialogue, lettering,
+appearance descriptions, age, context, nearby sentences and other events.
+Leave blocking empty for a
 faithful action or a subject with no stated physical predicate.
 Only then establish that person's stage and age at that instant, following
 referents, not labels or nearby ages.
@@ -507,6 +528,8 @@ def _disagreement(shot: ShotDecision, cast: Cast) -> str:
     expected = {s.name: s for s in shot.binding.subjects}
     visible = [p for p in cast.people if p.seen in shot.source_ids]
     actual = {p.name.strip(): p for p in visible}
+    if cast.people and not visible and not expected:
+        return "No staged subject is visible in the moment; use an empty cast for scenery"
     if len(actual) != len(visible) or actual.keys() != expected.keys():
         return f"Action subjects: {list(expected)}; staged subjects: {[p.name for p in visible]}"
     for name, subject in expected.items():
@@ -548,7 +571,8 @@ async def _stage_shots(state, chat, panels, decisions, directory, repair_cast, s
         if attempt:
             instructions += (
                 "\nResolve the stated disagreement and audit any omitted life citations. "
-                "Restage the visible people without changing the action or instant."
+                "Correct invalid blocking spans from the same moment and framing. "
+                "Never change the depicted instant."
             )
         casts = await _pass(
             state,
@@ -563,18 +587,27 @@ async def _stage_shots(state, chat, panels, decisions, directory, repair_cast, s
         disputed = []
         for panel in panels:
             key = panel["panel_id"]
-            _apply_voice(decisions[key], casts[key])
-            panel["binding"] = decisions[key].binding.model_dump()
-            reason = _disagreement(decisions[key], casts[key])
-            if not reason and not attempt:
-                # Share the one staging retry. An omitted citation on the final
-                # attempt supplies no age, even if the locator guessed one.
-                reason = _missing_citations(panel, casts[key])
+            shot, cast = decisions[key], casts[key]
+            _apply_voice(shot, cast)
+            panel["binding"] = shot.binding.model_dump()
+            reason = _disagreement(shot, cast)
+            if not reason:
+                # Report both problems on the one shared retry. Omitted life
+                # citations on the final attempt still supply no age or look.
+                blocking = "" if repair_cast else _blocking_error(shot, cast, panel)
+                missing = "" if attempt else _missing_citations(panel, cast)
+                reason = "; ".join(filter(None, (blocking, missing)))
             if reason:
                 disputed.append({**panel, "disagreement": reason})
             else:
-                confirmed[key] = casts[key]
+                if not repair_cast:
+                    _apply_blocking(shot, cast, panel)
+                confirmed[key] = cast
         panels = disputed
+    for panel in panels:
+        logger.warning(
+            "Incomplete panel %r after staging: %.240r", panel["panel_id"], panel["disagreement"]
+        )
     return confirmed
 
 
@@ -587,13 +620,11 @@ def _life_fact(rows: list[LifeCitation], moment: list[int], field: str) -> LifeC
     return None
 
 
-def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> bool:
-    """Replace a disputed action as a unit; never append to a conflicting pose."""
-    visible = [p for p in cast.people if p.seen in shot.source_ids]
-    if not any(p.blocking for p in visible):
-        return True
-    parts = [visual_text(panel["shot"])]
-    for person in visible:
+def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
+    """Validate the exact citation before considering how it will be rendered."""
+    for index, person in enumerate(cast.people):
+        if person.seen not in shot.source_ids or not person.blocking:
+            continue
         admitted = {
             row.at
             for row in person.life
@@ -601,21 +632,37 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> bool:
             and row.timeline == shot.timeline
             and row.period == "depicted"
         }
-        predicates = []
-        for fact in person.blocking:
+        for pos, fact in enumerate(person.blocking):
+            field = f"people[{index}].blocking[{pos}] at {fact.at}"
             span = fact.span.strip()
-            if (
-                not span
-                or fact.at not in admitted
-                or span not in unquoted(panel["source"][fact.at])
-                or visual_text(span) != span
-            ):
-                return False
-            predicates.append(span)
+            if not span:
+                return f"{field}: empty span"
+            if fact.at not in shot.source_ids:
+                return f"{field}: outside the depicted moment"
+            if fact.at not in admitted:
+                return f"{field}: missing matching timeline and depicted period in life"
+            sentence = panel["source"][fact.at]
+            if span not in sentence or span not in unquoted(sentence):
+                return f"{field}: not verbatim in the unquoted source"
+            # The lettering filter can normalize punctuation and whitespace.
+            # Only lost content signals an unsafe predicate, not a new separator.
+            words = re.findall(r"\w+", span)
+            if not words or re.findall(r"\w+", visual_text(fact.predicate)) != words:
+                return f"{field}: remove lettering or dictation; cite only the physical predicate"
+    return ""
+
+
+def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
+    """Replace a disputed action as a unit only after the entire cast validates."""
+    visible = [p for p in cast.people if p.seen in shot.source_ids]
+    if not any(p.blocking for p in visible):
+        return
+    parts = [visual_text(panel["shot"])]
+    for person in visible:
+        predicates = [fact.predicate for fact in person.blocking]
         name = person.name.strip()
         parts.append(f"{name}: {', '.join(predicates)}" if predicates else name)
     shot.action = "; ".join(filter(None, parts))
-    return True
 
 
 def _bind(
@@ -820,6 +867,10 @@ async def ground_shots(
         decisions[key] = shot
         life_candidates = _admit_binding(shot, binding, sentences)
         if not shot.action or shot.binding is None:
+            reason = "no drawable action" if not shot.action else "unresolved subject binding"
+            if not shot.source_ids:
+                reason = "no supported source moment"
+            logger.warning("Incomplete panel %r: %s", key, reason)
             continue
         ids = sorted(set(shot.source_ids + shot.context_ids).union(*life_candidates.values()))
         panels.append(
@@ -847,8 +898,6 @@ async def ground_shots(
             key = panel["panel_id"]
             shot = decisions[key]
             if key not in casts:
-                continue
-            if not repair_cast and not _apply_blocking(shot, casts[key], panel):
                 continue
             nearby = panel["nearby"]
             support = _bind(
