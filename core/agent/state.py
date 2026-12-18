@@ -355,6 +355,7 @@ class AgentState(BaseModel):
     pages: ComicPagePlanSet | None = None
     pending_plan: PendingPlan | None = None
     partial_repair_used: bool = False
+    partial_repair_malformed: bool = False
     panels: list[PanelArt] = Field(default_factory=list)
     lettering: list[PageLettering] = Field(default_factory=list)
     structure: StructureEvidence | None = None
@@ -603,6 +604,7 @@ class AgentState(BaseModel):
             "pages_total": len(self.pages.pages) if self.pages is not None else 0,
             "plan_awaiting_grounding": self.pending_plan is not None,
             "partial_repair_used": self.partial_repair_used,
+            "partial_repair_malformed": self.partial_repair_malformed,
             "alias_pending": [
                 {"alias": item.alias, "canonical": item.canonical, "reason": item.reason}
                 for item in self.pending_alias_candidates()

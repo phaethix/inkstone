@@ -326,12 +326,14 @@ Actions:
   the read text. Costs one chat call. Run it after the cast and before planning pages.
 - plan_pages: plan readable pages (panels and lettering) from the cast and read text.
   Allow four chat calls: plan, locate moments, stage people and extract appearance.
-  Verifying proposed looks costs one more call for the batch, as does disputed staging.
+  Verifying looks, disputed staging and rechecking an over-listed cast each cost
+  at most one additional batch call before any malformed-output retries.
   If plan_awaiting_grounding, call plan_pages to retry the saved draft. Set replan=true
   only to replace it with a fresh plan. A draft is not drawable.
   For a mixed plan, render the ready panels first. Then plan_pages can retry only
-  the incomplete panels once. Never discard ready panels. If partial_repair_used
-  and gaps remain, ask the user for guidance rather than repeating plan_pages.
+  the incomplete panels once. Never discard ready panels. If partial_repair_malformed
+  and not partial_repair_used, retry plan_pages once: no repair was applied.
+  If partial_repair_used and gaps remain, ask the user rather than repeating plan_pages.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
@@ -5029,6 +5031,12 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
     try:
         await grounding.ground_shots(state, gaps, chat)
     except grounding.GroundingFailure as exc:
+        if exc.malformed and not state.partial_repair_malformed:
+            state.partial_repair_malformed = True
+            return (
+                f"partial repair failed: {exc}; no repair was applied; "
+                "plan_pages can retry the gaps once"
+            )
         state.partial_repair_used = True
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
     state.partial_repair_used = True
@@ -5110,6 +5118,7 @@ def _keep_existing_plans(state: AgentState, pages: ComicPagePlanSet) -> None:
     known = {spec.panel_id for page in pages.pages for spec in page.panels}
     state.pages = pages
     state.partial_repair_used = False
+    state.partial_repair_malformed = False
     state.panels = [art for art in state.panels if art.panel_id in known]
     for art in state.panels:
         if not art.redraw_requested:

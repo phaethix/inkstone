@@ -924,6 +924,8 @@ class ShotDecision(BaseModel):
     evidence: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Verbatim atoms inside the evidence sentences, even for translated looks.
     look_spans: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Feedback for a subsequent partial repair, never evidence for a drawable shot.
+    disagreement: str = Field(default="", exclude_if=lambda value: not value)
     complete: bool = False
 
 
