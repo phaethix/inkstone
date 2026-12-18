@@ -130,7 +130,10 @@ clothing), and observations_match (the supplied observations are supported by th
 pixels AND agree with the shot). Compare meaning across languages. A partial view
 does not require an unseen face. Missing evidence is not a match. List real defects
 only. Report a clothing conflict only when the image shows a different garment.
-Transcribe every readable string; lettering comes later. Check unmarked surfaces.
+Transcribe every readable string; lettering comes later. Readable characters,
+including headlines and numbers, are defects. On printed or written surfaces,
+abstract lines and indecipherable marks are compliant unlettered art, not a defect.
+Never demand legible handwriting. Check required unmarked surfaces separately.
 Classify handwriting from the pixels alone: latin_cursive only for clearly
 recognizable Western cursive letterforms even if no word is readable, abstract
 for indecipherable marks without identifiable script, cjk for CJK-style strokes,
@@ -205,13 +208,22 @@ def inventory_issues(
     inspection: PixelInspection,
     *,
     state: AgentState | None = None,
+    categories: set[str] | None = None,
 ) -> list[str]:
+    """Record the cause at each failed check, never infer it from defect prose."""
+    if categories is None:
+        categories = set()
     issues = list(inspection.defects)
+    if inspection.defects:
+        categories.add("inspection_defects_present")
     if not inspection.cast_supported:
+        categories.add("cast_mismatch")
         issues.append("depicted cast is not supported by the source and framing")
     if not action.strip() or not inspection.action_matches:
+        categories.add("action_or_framing_mismatch")
         issues.append("visible action missing or different from the shot")
     if not inspection.observations_match:
+        categories.add("observation_mismatch")
         issues.append("observations disagree with the image or shot")
     seen = {_inventory_name(person.name, shot, state): person for person in visible}
     if (
@@ -219,6 +231,7 @@ def inventory_issues(
         or len(seen) != len(visible)
         or seen.keys() != shot.people.keys()
     ):
+        categories.add("cast_mismatch")
         issues.append("visible inventory does not confirm exactly the depicted people")
     for name, person in shot.people.items():
         observation = seen.get(name)
@@ -226,14 +239,19 @@ def inventory_issues(
             continue
         conflict = appearance_conflict(person, observation)
         if conflict:
+            categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
             if person.stage and observation.apparent_stage != person.stage:
+                if conflict != "stage":
+                    categories.add("stage_unconfirmed")
                 issues.append(f"{name}: stage not confirmed")
             if person.age is not None and not _age_range(str(observation.apparent_age)):
+                categories.add("age_unconfirmed")
                 issues.append(f"{name}: age not observed")
             for field in ("face", "hair", "outfit"):
                 if getattr(person, field) and not getattr(observation, field).strip():
+                    categories.add("appearance_unconfirmed")
                     issues.append(f"{name}: {field} not observed")
     return issues
 

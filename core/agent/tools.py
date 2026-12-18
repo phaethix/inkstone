@@ -45,6 +45,7 @@ from core.agent.gates import (
     resolve_alias,
 )
 from core.agent.panel_review import (
+    _DECADES,
     LATER_FACE,
     ReviewFailure,
     VisiblePerson,
@@ -133,6 +134,7 @@ from core.comic.visual_bible import (
     strip_possessive_mentions,
 )
 from core.config import panel_size
+from core.harness.spec import PAGE_PLAN_SHOTS
 from core.schemas import (
     CharacterAsset,
     CharacterCanon,
@@ -221,6 +223,8 @@ class PanelReview(BaseModel):
     visible_action: str = ""
     action_consistent: bool | None = None
     _needs_inventory: bool = PrivateAttr(default=False)
+    # Derived locally only; never ask the provider to choose redraw instructions.
+    _defects: set[str] = PrivateAttr(default_factory=set)
     readable_text: list[str] = Field(default_factory=list)
 
     @field_validator("readable_text", mode="before")
@@ -711,11 +715,25 @@ _HIDE_HEAD_NOTE_RE = re.compile(
     r"|遮住.{0,12}(?:头|脸|头发)|(?:头|脸|头发).{0,12}(?:阴影|遮住|藏起)|阴影"
 )
 _BLANK_PAPER_RE = re.compile(
-    r"(?i)\b(?:blank|unmarked|unsigned)\b"
-    r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|"
-    r"signature|return\s+address|address|marks)\b"
+    r"(?i)\b(?:blank|unmarked)\b"
+    r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|marks)\b"
     r"|\bnothing written\b"
-    r"|空白|没写|没有字|无字|未署名|没有签名|没有地址|不写字"
+    r"|空白|没写字|没有字|无字|不写字"
+)
+_PRINT_MEDIA = re.compile(
+    r"(?i)(?:papers?|books?)\b|\b(?:print(?:ed|ing)?|pages?|broadsheets?|magazines?|"
+    r"posters?|pamphlets?|flyers?|leaflets?|periodicals?|headlines?|signage|signs?)\b"
+    r"|印刷|出版物|刊物|书页|海报|杂志|招牌|报刊"
+)
+_BLANK_RULE = "leave the blank surface completely unmarked"
+_PRINT_RULE = (
+    "on printed or written surfaces, visible means only the surface and its marks are in view; "
+    "use blurred lines, abstract texture or decorative, indecipherable marks only; "
+    "no readable characters, headlines, numbers or words in any script"
+)
+_SCRIPT_RULE = (
+    "use only tiny abstract ink marks or CJK-style brush strokes; "
+    "no Latin, Western or English cursive, no recognizable characters"
 )
 
 
@@ -3362,7 +3380,21 @@ def _resolve_cast(
     return spec.resolved_cast or {}
 
 
-def _appearance(person: PanelPerson, *, reviewing: bool = False) -> str:
+def _age_cue(person: PanelPerson) -> str:
+    """Proportions only. A life band is not evidence of particular facial features."""
+    age = person.age
+    if age is None:
+        return ""
+    stage = person.stage or _stage_for_age(age)
+    if stage != "adult":
+        return f"{stage} facial proportions appropriate to the stated age"
+    decade = age // 10
+    band = _DECADES[decade - 1] if 1 <= decade <= len(_DECADES) else f"{decade * 10}s"
+    maturity = "young" if decade < 3 else "older" if decade >= 6 else "mature"
+    return f"{maturity} adult in their {band}, age-appropriate facial structure"
+
+
+def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: bool = True) -> str:
     parts = [f"timeline: {person.timeline}"]
     if person.depicted_role:
         parts.append(f"depicted as: {person.depicted_role}")
@@ -3375,6 +3407,8 @@ def _appearance(person: PanelPerson, *, reviewing: bool = False) -> str:
         parts.append(
             f"age: about {person.age} ({time})" if reviewing else f"about {person.age} years old"
         )
+        if not reviewing and face_visible:
+            parts.append(_age_cue(person))
     if reviewing and person.gender in {"male", "female"}:
         parts.append(f"gender: {person.gender} (locked)")
     for field in ("face", "hair", "outfit"):
@@ -3873,25 +3907,57 @@ def _depicted_action(state: AgentState, spec: PagePanelSpec) -> str:
 
 
 _CAMERA_FRAMING = {
-    "close": "close-up shot (tight crop on the subject, background secondary)",
-    "medium": "medium shot",
+    "extreme_wide": "extreme wide shot (the environment dominates; any figures are small)",
     "wide": "wide shot",
+    "medium": "medium shot",
+    "close": "close-up shot (tight crop on the subject, background secondary)",
+    "extreme_close": "extreme close-up (only the specified detail fills the frame)",
+    "over_shoulder": "over-the-shoulder shot (look forward from just behind shoulder height)",
+    "low_angle": "low angle (camera below the subject looking up)",
+    "high_angle": "high angle (camera above the subject looking down)",
+    "dutch": "Dutch angle (tilt the camera so the horizon is diagonal)",
 }
+_FACIAL_DETAIL = re.compile(
+    r"(?i)\b(?:face|head|eyes?|brows?|nose|mouth|lips?|cheeks?|chin|profile)\b|脸|面孔|头部|眼|眉|鼻|嘴|唇|下巴"
+)
+
+
+def _camera_tokens(shot: str) -> list[str]:
+    return [part.strip().casefold() for part in shot.split(",") if part.strip()]
+
+
+def _detail_frame(spec: PagePanelSpec) -> bool:
+    return spec.role == "detail" or "extreme_close" in _camera_tokens(spec.shot)
+
+
+def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> bool:
+    if _HIDE_HEAD_NOTE_RE.search(action) or "extreme_wide" in _camera_tokens(spec.shot):
+        return False
+    if person.focus or _detail_frame(spec):
+        return bool(_FACIAL_DETAIL.search(person.focus or action))
+    return _stage_visible(action)
 
 
 def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     """Expand camera shorthand without changing the source-grounded action."""
-    token = spec.shot.strip().casefold()
-    cue = _CAMERA_FRAMING.get(token)
-    if not cue:
+    tokens = _camera_tokens(spec.shot)
+    cues = [_CAMERA_FRAMING[t] for t in tokens if t in PAGE_PLAN_SHOTS]
+    if _detail_frame(spec):
+        cues.append(
+            "crop tightly to the named detail; do not pull back to a half-body or full-body view; "
+            "keep faces out of frame unless explicitly shown in the action"
+        )
+    if not cues:
         return shot.action
     # Blocking repairs already carry the camera token; faithful plans may not.
     prefix, separator, rest = shot.action.partition(";")
-    action = rest.strip() if separator and prefix.casefold() == token else shot.action
-    return f"{cue}; {action}"
+    action = rest.strip() if separator and _camera_tokens(prefix) == tokens else shot.action
+    return "; ".join([*cues, action])
 
 
-def _redraw_correction(art: PanelArt | None, action: str, people: bool) -> str:
+def _redraw_correction(
+    art: PanelArt | None, action: str, setting: str, identities: list[str], blank: bool
+) -> str:
     """Use only the rejected verdict and structured checks, never generated review prose.
 
     An unreviewed/manual reroll has no grounded correction. For unclassified
@@ -3901,20 +3967,46 @@ def _redraw_correction(art: PanelArt | None, action: str, people: bool) -> str:
         return ""
     checks = art.review_checks
     instructions = []
-    if people:
+    if identities:
         instructions.append("show exactly the specified people once each, no others")
     else:
         instructions.append("keep the entire frame free of people")
-    if checks.get("extra_person") or checks.get("missing_named"):
+    if checks.get("cast_mismatch") or checks.get("extra_person") or checks.get("missing_named"):
         instructions.append("check the background and frame edges for duplicates or omissions")
-    if any(
-        checks.get(key) is False
-        for key in ("gender_consistent", "age_consistent", "stage_consistent")
+    # Older checkpoints have only the original consistency flags.
+    fields = [
+        field
+        for field in ("age", "stage", "gender")
+        if checks.get(f"{field}_conflict")
+        or checks.get(f"{field}_unconfirmed")
+        or checks.get(f"{field}_consistent") is False
+    ]
+    if fields and identities:
+        instructions.append(
+            f"match the grounded {', '.join(fields)} for each subject: " + "; ".join(identities)
+        )
+    if checks.get("appearance_unconfirmed"):
+        instructions.append("preserve each subject's stated visible features within the given crop")
+    if checks.get("blank_surface_marks") or (
+        blank and (checks.get("readable_text") or checks.get("handwriting_script"))
     ):
-        instructions.append("match each subject's own stated identity and age constraints")
-    if action and checks.get("action_consistent") is False:
-        instructions.append("match this framing and visible action precisely: " + action[:400])
-    else:
+        instructions.append(_BLANK_RULE)
+    elif checks.get("readable_text"):
+        instructions.append(_PRINT_RULE)
+    if not blank and checks.get("handwriting_script"):
+        instructions.append(_SCRIPT_RULE)
+    detail = checks.get("observation_mismatch") or checks.get("inspection_defects_present")
+    if checks.get("action_or_framing_mismatch") or checks.get("action_consistent") is False:
+        # When both checks fail, the detail clause already repeats the entire shot.
+        instructions.append(
+            "match this framing and visible action precisely" + ("" if detail else ": " + action)
+        )
+    if detail:
+        instructions.append(
+            "reproduce every stated prop, placement, count and detail exactly as written: "
+            + "; ".join(filter(None, (setting, action)))
+        )
+    if len(instructions) == 1:
         instructions.append("preserve the specified crop and pose without adding another view")
     # Vary the priority on consecutive rejects even when the same checks fail.
     if art.redraws % 2:
@@ -3927,13 +4019,18 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if not shot.complete:
         raise ValueError(f"{spec.panel_id}: no confirmed source moment; replan the panel")
     tags, neutral = drawing_references(state, shot)
+    visible_action = neutral(shot.action)
     parts = [style]
+    identities = []
     if state.era:
         parts.append(f"era: {state.era}; use period details only where unspecified")
     for name, person in shot.people.items():
         gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
         visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
-        parts.append(f"identity: {tags[name]}{gender}; {_appearance(visual)}")
+        visible = _face_in_frame(spec, visual, visible_action)
+        identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
+        identities.append(identity)
+        parts.append(f"identity: {identity}")
     if shot.people:
         parts.append("the only people in the image are: " + ", ".join(tags.values()))
     else:
@@ -3941,17 +4038,18 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     # Older checkpoints may still contain literal lettering in either field.
     setting = visual_text(neutral(shot.setting))
     action = visual_text(neutral(_camera_action(spec, shot)))
-    correction = _redraw_correction(state.panel(spec.panel_id), action, bool(tags))
+    blank = shot.blank_paper or _requires_blank_paper(spec)
+    correction = _redraw_correction(state.panel(spec.panel_id), action, setting, identities, blank)
     parts.extend(filter(None, (setting, action, correction)))
-    if shot.blank_paper or _requires_blank_paper(spec):
-        parts.append("leave the blank surface completely unmarked")
-    elif depicts_writing(f"{action} {setting}"):
-        parts.append("use only decorative, indecipherable marks on written surfaces")
-        if _cjk_source(state):
-            parts.append(
-                "use only tiny abstract ink marks or CJK-style brush strokes; "
-                "no Latin, Western or English cursive, no recognizable characters"
-            )
+    surfaces = f"{action} {setting}"
+    if blank:
+        if _BLANK_RULE not in correction:
+            parts.append(_BLANK_RULE)
+    elif depicts_writing(surfaces) or _PRINT_MEDIA.search(surfaces):
+        if _PRINT_RULE not in correction:
+            parts.append(_PRINT_RULE)
+        if _cjk_source(state) and _SCRIPT_RULE not in correction:
+            parts.append(_SCRIPT_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     return ". ".join(parts)
 
@@ -3980,7 +4078,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     extra_names = [person.label or name for name, person in cast.items() if person.action_only]
     extra_tokens = spec.staged_roles
     for person in cast.values():
-        parts.append(f"{person.identity}; {_appearance(person)}")
+        parts.append(f"{person.identity}; {_appearance(person, face_visible=False)}")
     if extra_names or extra_tokens:
         cast_line = f"named cast in this panel: {', '.join(names) or 'none'}"
         if extra_names:
@@ -5262,33 +5360,63 @@ async def _compare_art(
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
     camera.action = _camera_action(spec, camera)
+    camera.blank_paper = shot.blank_paper or _requires_blank_paper(spec)
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
+    defects = report._defects
     issues = inventory_issues(
-        camera, report.visible_people, report.visible_action, inspection, state=state
+        camera,
+        report.visible_people,
+        report.visible_action,
+        inspection,
+        state=state,
+        categories=defects,
     )
     prose = "; ".join([report.note, *report.issues, *inspection.defects])
     if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
+        defects.add("readable_text")
         issues.append("readable text in unlettered art")
     if inspection.handwriting is not None:
         report.latin_handwriting = inspection.handwriting == "latin_cursive"
-        if shot.blank_paper or _requires_blank_paper(spec):
+        if camera.blank_paper:
+            defects.add("blank_surface_marks")
             issues.append("marks on a required blank surface")
     if report.latin_handwriting and _cjk_source(state):
+        defects.add("handwriting_script")
         issues.append("wrong handwriting script")
     if report.action_consistent is False:
+        defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
-    if not inspection.action_matches or not report.visible_action.strip():
-        report.action_consistent = False
     if report.gender_consistent is False or report.age_consistent is False:
         issues.append("reported identity or age conflict")
     if report.stage_consistent is False:
         issues.append("reported stage conflict")
     if report.extra_person or report.missing_named:
+        defects.add("cast_mismatch")
         issues.append("unconfirmed cast in the image")
+    # Reconcile only after collecting the original issues. A local conflict
+    # overrides a positive flag without attributing it to the first reviewer.
+    for field in ("age", "stage", "gender"):
+        flag = f"{field}_consistent"
+        category = f"{field}_conflict"
+        if getattr(report, flag) is False:
+            defects.add(category)
+        elif category in defects:
+            setattr(report, flag, False)
+    if "action_or_framing_mismatch" in defects:
+        report.action_consistent = False
     report.issues = list(dict.fromkeys(issues))
     report.redraw = bool(issues)
     report.consistent = not issues
-    report.appearance_consistent = inspection.people_match and not issues
+    report.appearance_consistent = inspection.people_match and not defects.intersection(
+        {
+            "age_conflict",
+            "stage_conflict",
+            "gender_conflict",
+            "age_unconfirmed",
+            "stage_unconfirmed",
+            "appearance_unconfirmed",
+        }
+    )
     report.note = "; ".join(report.issues) if issues else "image checked against the shot"
     art.reviewed_shot = _review_key(shot, image)
     return report
@@ -5379,6 +5507,7 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
             "action_consistent",
         )
     }
+    art.review_checks.update(dict.fromkeys(sorted(review._defects), True))
     refresh_gates(state)
     flag = "redraw" if review.redraw else "keep"
     issues = "; ".join(review.issues)
