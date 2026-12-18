@@ -745,6 +745,23 @@ def _life_fact(rows: list[LifeCitation], moment: list[int], field: str) -> LifeC
     return None
 
 
+_OUTSIDE_MOMENT = "outside the depicted moment"
+_DIFFERENT_TIMELINE = "life marks this sentence as a different timeline"
+_OTHER_PERIOD = "life marks this sentence as another period"
+_NOT_VERBATIM = "not verbatim in the unquoted source"
+
+
+def _citation_failure(disagreement: str) -> bool:
+    """Recognize our own stored blocking diagnostics, not words in story data."""
+    field, _, reason = disagreement.partition(": ")
+    return ".blocking[" in field and reason in {
+        _OUTSIDE_MOMENT,
+        _DIFFERENT_TIMELINE,
+        _OTHER_PERIOD,
+        _NOT_VERBATIM,
+    }
+
+
 def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
     """Validate the exact citation before considering how it will be rendered."""
     for index, person in enumerate(cast.people):
@@ -756,19 +773,19 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
             if not span:
                 return f"{field}: empty span"
             if fact.at not in shot.source_ids:
-                return f"{field}: outside the depicted moment"
+                return f"{field}: {_OUTSIDE_MOMENT}"
             # The instant already establishes the scope of a verbatim pose.
             # Every explicit contradiction vetoes it, even alongside a match.
             for row in person.life:
                 if row.at != fact.at:
                     continue
                 if row.timeline not in ("unknown", shot.timeline):
-                    return f"{field}: life marks this sentence as a different timeline"
+                    return f"{field}: {_DIFFERENT_TIMELINE}"
                 if row.period == "other":
-                    return f"{field}: life marks this sentence as another period"
+                    return f"{field}: {_OTHER_PERIOD}"
             sentence = panel["source"][fact.at]
             if span not in sentence or span not in unquoted(sentence):
-                return f"{field}: not verbatim in the unquoted source"
+                return f"{field}: {_NOT_VERBATIM}"
             # The lettering filter can normalize punctuation and whitespace.
             # Only lost content signals an unsafe predicate, not a new separator.
             words = re.findall(r"\w+", span)
@@ -940,13 +957,34 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
         for s in specs
     ]
     instructions = _LOCATE
-    if any(s.shot_decision and not s.shot_decision.complete for s in specs):
-        for plan, spec in zip(plans, specs, strict=True):
-            previous = spec.shot_decision
-            if previous and not previous.complete and previous.disagreement:
-                plan["disagreement"] = previous.disagreement
+    # The existing gap repair can move the moment; staging must never do so.
+    recheck_visibility = False
+    for plan, spec in zip(plans, specs, strict=True):
+        previous = spec.shot_decision
+        if not previous or previous.complete:
+            continue
+        if previous.disagreement:
+            plan["disagreement"] = previous.disagreement
+        if previous.source_ids and _citation_failure(previous.disagreement):
+            plan["previous_moment"] = dict(
+                first=previous.source_ids[0],
+                last=previous.source_ids[-1],
+                timeline=previous.timeline,
+            )
+        else:
+            recheck_visibility = True
+    if any("previous_moment" in plan for plan in plans):
         instructions += (
-            "\nThese shots were unresolved. Use each previous disagreement to "
+            "\nFor each previous_moment, the previous first..last range failed a blocking "
+            "citation check for the stated disagreement. Re-read the planned visible action "
+            "and relocate the sentences that actually depict that instant, not a general "
+            "description or recollection of the participants. Match the timeline of the "
+            "depicted event. Do not reuse the previous range unless the source supports it. "
+            "If no supported instant exists, return 0,0 with null binding."
+        )
+    if recheck_visibility:
+        instructions += (
+            "\nFor unresolved framing or cast disagreements, "
             "recheck physical visibility in this framing and local voice "
             "against the source; leave unsupported actions unresolved."
         )
@@ -975,6 +1013,12 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             reason = "no drawable action" if not shot.action else "unresolved subject binding"
             if not shot.source_ids:
                 reason = "no supported source moment"
+            shot.disagreement = reason
+            # A failed search supplies no new evidence. Keep the original
+            # diagnostic for the handoff, never its rejected sentence IDs.
+            previous = spec.shot_decision
+            if not shot.source_ids and previous and not previous.complete:
+                shot.disagreement = previous.disagreement or reason
             logger.warning("Incomplete panel %r: %s", key, reason)
             continue
         ids = sorted(set(shot.source_ids + shot.context_ids).union(*life_candidates.values()))

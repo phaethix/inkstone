@@ -340,7 +340,9 @@ Actions:
   For a mixed plan, render the ready panels first. Then plan_pages can retry only
   the incomplete panels once. Never discard ready panels. If partial_repair_malformed
   and not partial_repair_used, retry plan_pages once: no repair was applied.
-  If partial_repair_used and gaps remain, ask the user rather than repeating plan_pages.
+  If partial_repair_used and gaps remain, finish the ready draws, reviews and pending
+  redraws, then ask_user how to resolve the blocked panels. Do not repeat plan_pages:
+  even replan=true cannot replace a mixed plan and discard its ready art.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
@@ -349,7 +351,7 @@ Actions:
   Only call review_panel for an unreviewed image. Never repeat a current verdict.
   Review an unreviewed replacement before drawing anything else. Draw every ready
   panel before any redraw. Review other panels before a second redraw.
-  Never draw an incomplete panel.
+  Never draw or redraw an incomplete panel, or offer to redraw undrawn art.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -367,7 +369,8 @@ Actions:
   budgets, human gates, checkpoint and export. Do not delegate export, finish,
   ask_user, alias decisions, or another delegation.
 - ask_user: pause and ask one question when a name, an alias, or a style choice is
-  ambiguous, or when a gate needs a human decision.
+  ambiguous, or when a gate needs a human decision. Exhausted source gaps are a
+  human decision once ready art is finished, even if budget remains.
 - export: compose and bind the pages as pdf, cbz, or png. Gate-blocked export is
   refused with the reason; fix the reason first.
 - finish: stop after a successful export. Put a one-line summary in summary.
@@ -5168,28 +5171,59 @@ def _low_confidence_candidate(merge) -> AliasCandidate:
     )
 
 
+def _gap_next_step(state: AgentState) -> str:
+    """A gap never becomes drawable just because its repair was spent."""
+    if replacements := _unreviewed_redraws(state):
+        return f"review_panel {replacements[0]}"
+    if state.remaining_images() and (ready := _pending_panel_id(state)):
+        return f"render_panel {ready}"
+    if unreviewed := _unreviewed_panel_id(state):
+        return f"review_panel {unreviewed}"
+    if redraws := _pending_redraws(state):
+        return f"redraw_panel {redraws[0]}"
+    if state.partial_repair_used:
+        return "ask_user how to resolve the blocked panels"
+    return "plan_pages to repair the gaps once"
+
+
+def _blocked_panel_refusal(state: AgentState, spec: PagePanelSpec) -> str:
+    reason = spec.shot_decision.disagreement
+    detail = f" ({reason})" if reason else ""
+    exhausted = "repair exhausted; " if state.partial_repair_used else ""
+    return (
+        f"{spec.panel_id} cannot be drawn or redrawn: source shot is incomplete{detail}; "
+        f"{exhausted}next: {_gap_next_step(state)}"
+    )
+
+
 def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
     ready = [s.panel_id for s in specs if not _incomplete(s)]
     gaps = [s.panel_id for s in specs if _incomplete(s)]
     if not ready:
         return "no supported source moments; replan before drawing: " + ", ".join(gaps)
     result = "planned panels: " + ", ".join(ready)
-    if next_id := _pending_panel_id(state):
+    if not gaps and (next_id := _pending_panel_id(state)):
         result += f"; render_panel {next_id}"
     if gaps:
         result += "; incomplete (blocked): " + ", ".join(gaps)
         if state.partial_repair_used:
-            result += "; repair exhausted; finish ready art then ask_user"
+            result += "; repair exhausted"
         else:
-            result += "; render ready panels first, then plan_pages can repair only the gaps once"
+            result += "; finish ready panels before the single gap repair"
+        result += f"; next: {_gap_next_step(state)}"
     return result
 
 
 async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpec]) -> str:
-    """Re-ground only the missing shots. Do not replace the page layout or other art."""
-    if state.partial_repair_used:
-        return _plan_status(state, specs)
+    """A mixed plan protects ready art even when replan=true was requested."""
     gaps = [s for s in specs if _incomplete(s)]
+    if state.partial_repair_used:
+        blocked = ", ".join(s.panel_id for s in gaps)
+        return (
+            f"gap repair exhausted (already attempted for {blocked}); nothing changed; "
+            "replan=true is not applied while blocked gaps remain, to preserve ready art; "
+            f"next: {_gap_next_step(state)}"
+        )
     try:
         await grounding.ground_shots(state, gaps, chat)
     except grounding.GroundingFailure as exc:
@@ -5303,7 +5337,7 @@ async def _render(
         return f"unknown panel {panel_id}"
     page, spec = found
     if _incomplete(spec):
-        return f"{panel_id}: incomplete source shot; render only ready panels"
+        return _blocked_panel_refusal(state, spec)
     unreviewed_redraws = _unreviewed_redraws(state)
     if unreviewed_redraws:
         return (
@@ -6196,8 +6230,12 @@ _ASK_BUDGET_CLAIM_RE = re.compile(
     r"(?i)\b(?:no|zero|0)\s+(?:image calls?|image slots?|image budget)\b"
     r"|\b(?:no|zero|0)\s+images?\s+(?:left|remaining)\b"
     r"|image budget (?:is )?(?:spent|exhausted|gone|used up)|out of image"
-    r"|(?:cannot|can't|can not|unable to) (?:redraw|draw)"
     r"|only image slot|last image slot|final image slot"
+)
+_ASK_CANNOT_DRAW_RE = re.compile(r"(?i)\b(?:cannot|can't|can not|unable to) (?:redraw|draw)\b")
+_ASK_GAP_RE = re.compile(
+    r"(?i)\b(?:(?:blocked|incomplete|unresolved|undrawn|remaining)\s+(?:source\s+)?"
+    r"(?:panels?|shots?)|gaps?|skip (?:a |the )?panel)\b"
 )
 _ASK_PRODUCTION_RE = re.compile(
     r"(?i)\b(?:redraw|image budget|image calls?|images? remaining|chat budget|"
@@ -6218,16 +6256,25 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
     planned = state.planned_panel_ids()
     drawn = set(state.rendered_panel_ids())
     undrawn = [panel_id for panel_id in planned if panel_id not in drawn]
+    blocked = [
+        spec.panel_id
+        for page in (state.pages.pages if state.pages else ())
+        for spec in page.panels
+        if spec.panel_id not in drawn and _incomplete(spec)
+    ]
+    drawable = [panel_id for panel_id in undrawn if panel_id not in blocked]
     unreviewed = [
         art.panel_id
         for art in state.panels
         if art.panel_id in planned and art.path and art.consistent is None
     ]
-    redraw = [
-        art.panel_id
-        for art in state.panels
-        if art.panel_id in planned and art.path and art.redraw_requested
-    ]
+    redraw = _pending_redraws(state)
+    blocked_only = bool(blocked) and not drawable and not unreviewed and not redraw
+    needs_decision = blocked_only and state.partial_repair_used
+    about_gap = bool(blocked) and (
+        bool(_ASK_GAP_RE.search(q))
+        or any(re.search(rf"(?<!\w){re.escape(key)}(?!\w)", q, re.I) for key in blocked)
+    )
     remaining_images = state.remaining_images()
     remaining_chats = state.remaining_chats()
     remaining_turns = state.remaining_turns()
@@ -6258,15 +6305,19 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
         and not _ASK_PANEL_NEGATED_RE.search(q)
     ):
         false_premise = "the question says panels remain undrawn, but every planned panel is drawn"
-    if not false_premise and remaining_images > 0 and _ASK_BUDGET_CLAIM_RE.search(q):
+    if (
+        not false_premise
+        and remaining_images > 0
+        and (_ASK_BUDGET_CLAIM_RE.search(q) or (not about_gap and _ASK_CANNOT_DRAW_RE.search(q)))
+    ):
         false_premise = (
             f"the question says the image budget cannot cover a redraw, "
             f"but {remaining_images}/{state.image_budget} image calls remain"
         )
 
-    production_only = bool(_ASK_PRODUCTION_RE.search(q)) and not _ASK_HUMAN_RE.search(q)
+    production_only = (about_gap or _ASK_PRODUCTION_RE.search(q)) and not _ASK_HUMAN_RE.search(q)
     exhausted = remaining_images == 0 or remaining_chats == 0 or remaining_turns == 0
-    if not false_premise and not (production_only and not exhausted):
+    if not false_premise and (not production_only or exhausted or (needs_decision and about_gap)):
         return None
 
     chats = "unlimited" if remaining_chats is None else f"{remaining_chats}/{state.chat_budget}"
@@ -6286,13 +6337,19 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
         facts.append(f"drawn but unreviewed: {', '.join(unreviewed)}")
     if redraw:
         facts.append(f"marked redraw: {', '.join(redraw)}")
+    if blocked:
+        facts.append("incomplete source shots (blocked): " + ", ".join(blocked))
     next_steps: list[str] = []
-    if redraw and remaining_images > 0:
+    if drawable and remaining_images > 0:
+        next_steps.append(f"draw {', '.join(drawable)}")
+    elif redraw:
         next_steps.append(f"redraw {redraw[0]} now (image budget remains)")
     if unreviewed:
         next_steps.append(f"review {', '.join(unreviewed)}")
-    if undrawn:
-        next_steps.append(f"draw {', '.join(undrawn)}")
+    if blocked_only:
+        if needs_decision:
+            facts.append("gap repair exhausted")
+        next_steps.append(_gap_next_step(state))
     if not next_steps:
         next_steps.append("continue to letter/check/export")
     facts.append("next: " + "; ".join(next_steps) + ".")
@@ -6388,6 +6445,8 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             _unreviewed_panel_id(state) if action == "review_panel" else _pending_panel_id(state)
         )
         found = _find_spec(state, target)
+        if found and action in {"render_panel", "redraw_panel"} and _incomplete(found[1]):
+            return _blocked_panel_refusal(state, found[1])
         if action == "review_panel":
             # Imported, pre-grounding artwork needs an initial source decision.
             # Never re-ground a frozen shot, or unrelated panels, to review pixels.
@@ -6419,7 +6478,9 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
                     if not art.redraw_requested:
                         art.consistent = None
                     art.reviewed_shot = ""
-        if found and not found[1].shot_decision.complete:
+        if found and _incomplete(found[1]):
+            if action in {"render_panel", "redraw_panel"}:
+                return _blocked_panel_refusal(state, found[1])
             return _plan_status(state, [s for page in state.pages.pages for s in page.panels])
     if action == "render_panel":
         return await _render(
