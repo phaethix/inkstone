@@ -5718,9 +5718,7 @@ async def _compare_art(
             report.extra_person = False
     dropped_stage_claims = False
     if _inventory_confirms_stages(camera, report.visible_people, state):
-        kept_defects = [
-            defect for defect in inspection.defects if not stage_claim_defect(defect)
-        ]
+        kept_defects = [defect for defect in inspection.defects if not stage_claim_defect(defect)]
         dropped_stage_claims = kept_defects != inspection.defects
         inspection.defects = kept_defects
         report.issues = [issue for issue in report.issues if not stage_claim_defect(issue)]
@@ -6899,9 +6897,7 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             if ready := _undrawn_ready(state):
                 return await _render(state, image, ready[0], "", redraw=False, chat=chat)
             if redraws := _pending_redraws(state):
-                return await _redraw_with_prerequisite_reviews(
-                    state, chat, image, redraws[0], ""
-                )
+                return await _redraw_with_prerequisite_reviews(state, chat, image, redraws[0], "")
         return await _review(state, chat, decision.panel_id)
     if action == "redraw_panel":
         target = decision.panel_id or ""
@@ -6919,9 +6915,7 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             if ready := _undrawn_ready(state):
                 return await _render(state, image, ready[0], "", redraw=False, chat=chat)
             if redraws := _pending_redraws(state):
-                return await _redraw_with_prerequisite_reviews(
-                    state, chat, image, redraws[0], ""
-                )
+                return await _redraw_with_prerequisite_reviews(state, chat, image, redraws[0], "")
         return _letter_pages(state)
     if action == "check_structure":
         return _check_structure(state)

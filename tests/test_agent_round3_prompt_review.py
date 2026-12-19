@@ -326,9 +326,7 @@ def test_review_does_not_reject_a_child_inventory_by_claiming_an_adult(tmp_path)
             "Nia": PanelPerson(
                 timeline="present", label="Nia", gender="female", stage="child", age=8
             ),
-            "Mara": PanelPerson(
-                timeline="present", label="Mara", gender="female", stage="adult"
-            ),
+            "Mara": PanelPerson(timeline="present", label="Mara", gender="female", stage="adult"),
         },
     )
     judge = Judge(
@@ -434,9 +432,7 @@ def test_rewritten_action_cannot_invent_an_ungrounded_body_part(tmp_path):
     rewritten = "她撕开纸袋；散页落到掌心，她抬眼望去。"
     shot = grounding.faithful_visual_action(rewritten, planner, source)
     assert shot == planner
-    kept = grounding.faithful_visual_action(
-        "她撕开纸袋；散页落到掌心。", planner, source
-    )
+    kept = grounding.faithful_visual_action("她撕开纸袋；散页落到掌心。", planner, source)
     assert "掌心" in kept
 
 
