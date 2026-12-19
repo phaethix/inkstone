@@ -337,6 +337,12 @@ class AgentState(BaseModel):
     max_turns: int = 16
     turns: int = 0
     max_redraws: int = 2
+    # Output scale. Defaults keep the historical 4-panel / 2000-char smoke run.
+    # ``excerpt_chars=0`` means read the whole chapter.
+    target_pages: int = 0
+    panel_budget: int = 4
+    excerpt_chars: int = 2000
+    full_chapter: bool = False
     deadline_minutes: int = 0
     started_at: str = Field(default_factory=now_iso)
     stop_file: str = ""

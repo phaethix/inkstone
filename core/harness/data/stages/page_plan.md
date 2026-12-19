@@ -20,15 +20,16 @@ The catalog names the page's dominant geometry. Use the token, then add free det
 - `dialogue_grid` — regular small panels, alternating speakers. For exchange where wording carries the scene. One page per exchange; a second page of the same grid flattens it.
 - `over_shoulder` — one figure's back frames another's face. For confrontation, confession, watching. The near figure is a silhouette, not a subject.
 - `object_closeup` — a hand, a letter, a cup filling the frame. For the detail that changes the scene's meaning. Pair it with the wider shot it belongs to, on the same page, or the reader cannot place it.
-- `inset_memory` — a smaller framed image inside the present scene holding a remembered moment.
-- `split_timeline` — the page divides between two times. Strongest when both halves share a shape and differ in content; once per chapter at most.
+- `inset_memory` — a smaller framed image inside the present scene holding a remembered moment. The page remains one continuous scene; do not divide the page with a seam.
 - `widescreen_scene` — one horizontal band across the page. For landscape, silence, a pause between two loud beats.
+
+Each page is one continuous scene. Do not use `split_timeline`, a split-page layout, or a room divided by a vertical seam.
 
 Choose the token for what the page must do, not what is easy to draw. If none fits, write a short phrase and the panels behind it; the catalog is a vocabulary, not a fence. Do not reuse the previous page's token, and do not alternate two tokens mechanically: a rhythm the reader can predict is one they stop reading.
 
 ## Panels
 
-Each panel is one drawn moment and one single continuous scene. Do not plan a Split:, split-panel, or inset-panel composition inside a single panel. `role` says what it does in the page's argument, `shape_hint` its shape, `shot` where the camera is, `action` what changes.
+Each panel is one drawn moment and one single continuous scene. Do not plan a Split:, split-panel, or inset-panel composition inside a single panel. Each page is also one continuous scene: do not plan `split_timeline` or a layout divided by a seam. `role` says what it does in the page's argument, `shape_hint` its shape, `shot` where the camera is, `action` what changes.
 
 `role`: `establishing` sets place and scale, usually first and wide. `action` is where something moves or breaks, usually where the page turns. `reaction` is a face receiving what another panel did; cut to it immediately after. `dialogue` makes the speaker the subject. `detail` is a small thing that matters, never the only panel on a page. `transition` is time passing or a held silence, small and often silent.
 

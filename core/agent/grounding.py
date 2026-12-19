@@ -811,6 +811,147 @@ def _planned_names(spec: PagePanelSpec, index: dict[str, str]) -> list[str]:
     return names
 
 
+_LIFE_STAGES = {"child", "teen", "adult", "elder"}
+_GROUND_BATCH = 4
+
+
+def _planned_stages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, str]:
+    stages = {}
+    for raw in spec.characters:
+        if "@" not in (raw or ""):
+            continue
+        name = _canonical_name(raw.split("@", 1)[0], index)
+        stage = raw.rsplit("@", 1)[1].strip().lower()
+        if name and stage in _LIFE_STAGES:
+            stages[name] = stage
+    return stages
+
+
+def _bible_stage(state: AgentState, name: str) -> str:
+    row = state.bible.get(name)
+    card = _card_for(state, name)
+    keys = set()
+    if row is not None:
+        for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
+            keys.update(key.split("@", 1)[0].strip().lower() for key in mapping if key)
+        keys &= _LIFE_STAGES
+        if len(keys) == 1:
+            return next(iter(keys))
+    role = (row.role if row is not None else "") or (card.role if card is not None else "")
+    face = (row.face_lock if row is not None else "") or (
+        card.l1_prompt if card is not None else ""
+    )
+    return infer_stage_from_text(role) or infer_stage_from_text(face) or ""
+
+
+def _named_beat_text(name: str, beat: str, directory: dict | None) -> str:
+    parts = []
+    for sentence in re.split(r"(?<=[。！？.!?])\s*", beat or ""):
+        if _named_in_moment(name, sentence, directory):
+            parts.append(sentence)
+    return " ".join(parts)
+
+
+def _source_stage_for(name: str, shot: ShotDecision, directory: dict | None) -> str:
+    named = _named_beat_text(name, shot.source_beat, directory)
+    if not named:
+        evidence = shot.person_evidence.get(name) or {}
+        named = " ".join(str(evidence.get(field) or "") for field in ("stage", "age", "seen"))
+        if named and not _named_in_moment(name, named, directory):
+            named = ""
+    return infer_stage_from_text(named) or ""
+
+
+def _life_row_belongs(
+    name: str,
+    row: LifeCitation,
+    scope: dict[int, str],
+    others: list[str],
+    directory: dict | None,
+) -> bool:
+    sentence = scope.get(row.at) or ""
+    if not sentence:
+        return True
+    if _named_in_moment(name, sentence, directory):
+        return True
+    return not any(
+        other != name and _named_in_moment(other, sentence, directory) for other in others
+    )
+
+
+def _reconcile_bound_marks(
+    state: AgentState,
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    index: dict[str, str],
+    directory: dict | None,
+) -> None:
+    """Keep planned or bible stage when grounding borrowed another person's cue."""
+    planned = _planned_stages(spec, index)
+    for name, person in shot.people.items():
+        intended = planned.get(name) or _bible_stage(state, name)
+        supported = _source_stage_for(name, shot, directory)
+        if person.age is not None:
+            supported = supported or _stage_for_age(person.age)
+        if person.stage and supported and person.stage == supported:
+            continue
+        if supported and (not intended or supported != intended):
+            person.stage = supported
+            continue
+        if intended and (not person.stage or person.stage != intended):
+            person.stage = intended
+            if person.age is not None and _stage_for_age(person.age) != intended:
+                person.age = None
+        elif not person.stage and supported:
+            person.stage = supported
+        if not person.stage and person.age is not None:
+            person.stage = _stage_for_age(person.age)
+
+
+def _wide_panel(panel: dict) -> bool:
+    role = (panel.get("planned_role") or "").casefold()
+    framing = (panel.get("shot") or "").casefold()
+    return role in {"establishing", "transition"} or any(
+        token in framing for token in ("wide", "establish", "long")
+    )
+
+
+def _reconcile_staging_subjects(
+    shot: ShotDecision,
+    cast: Cast,
+    panel: dict,
+    directory: dict | None,
+) -> Cast:
+    """Align establishing extras so a background figure cannot deadlock the panel."""
+    expected = {subject.name for subject in shot.binding.subjects}
+    visible = [person for person in cast.people if person.seen in shot.source_ids]
+    extras = [person for person in visible if person.name.strip() not in expected]
+    if not extras or not _wide_panel(panel):
+        return cast
+    planned = set(panel.get("planned_characters") or [])
+    drop: set[str] = set()
+    added = False
+    for person in extras:
+        name = person.name.strip()
+        if name in planned:
+            shot.binding.subjects.append(ActionSubject(name=name))
+            expected.add(name)
+            added = True
+        elif _wide_panel(panel):
+            drop.add(name)
+    if added:
+        panel["life_candidates"] = {
+            subject.name: list((panel.get("life_candidates") or {}).get(subject.name) or [])
+            for subject in shot.binding.subjects
+        }
+        panel["binding"] = shot.binding.model_dump()
+    if not drop:
+        return cast
+    filled = cast.model_copy(deep=True)
+    filled.people = [person for person in filled.people if person.name.strip() not in drop]
+    return filled
+
+
 def _recover_binding(
     spec: PagePanelSpec,
     shot: ShotDecision,
@@ -1502,6 +1643,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 cast = _restore_planned_cast(shot, cast, panel, directory, state)
             cast = _restore_planned_focus(shot, cast, panel, directory, state)
             cast = _restore_omitted_planned(shot, cast, panel, directory, state)
+            cast = _reconcile_staging_subjects(shot, cast, panel, directory)
             _prune_blocking(shot, cast, panel)
             _fill_beat_life(cast, shot, panel, state)
             casts[key] = cast
@@ -1535,6 +1677,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             cast = _restore_planned_cast(shot, cast, panel, directory, state)
         cast = _restore_planned_focus(shot, cast, panel, directory, state)
         cast = _restore_omitted_planned(shot, cast, panel, directory, state)
+        cast = _reconcile_staging_subjects(shot, cast, panel, directory)
         cast = _backfill_omitted_subjects(
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
@@ -1702,6 +1845,7 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
             person.hair = hair
         if person.stage:
             continue
+        named_beat = _named_beat_text(name, shot.source_beat, None)
         evidence = " ".join(
             filter(
                 None,
@@ -1716,7 +1860,8 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
                     row.identity_line if row is not None else "",
                     row.hair_lock if row is not None else "",
                     hair,
-                    shot.source_beat,
+                    named_beat,
+                    _bible_stage(state, name),
                 ),
             )
         )
@@ -2176,6 +2321,7 @@ def _bind(
         if not name or item.seen not in shot.source_ids:
             continue
         subject = subjects[name]
+        others = [person.name.strip() for person in cast.people if person.name.strip()]
         applicable = [
             row
             for row in item.life
@@ -2183,6 +2329,7 @@ def _bind(
             and row.timeline == shot.timeline
             and row.period == "depicted"
             and (row.at not in nearby or row.same_scene)
+            and _life_row_belongs(name, row, scope, others, None)
         ]
         age_fact = _life_fact(applicable, shot.source_ids, "age")
         if age_fact:
@@ -2294,6 +2441,10 @@ async def _ground_looks(state, chat, portraits, decisions):
 async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
     """Commit a batch atomically. A failed call cannot publish a half-grounded cast."""
     if not specs:
+        return
+    if len(specs) > _GROUND_BATCH:
+        for start in range(0, len(specs), _GROUND_BATCH):
+            await ground_shots(state, specs[start : start + _GROUND_BATCH], chat)
         return
     state.require_grounding = True
     source = state.read_text() or state.source_text
@@ -2434,6 +2585,8 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             support = _bind(
                 shot, casts[key], panel["source"] | nearby, panel["life_candidates"], nearby
             )
+            spec = next(item for item in specs if item.panel_id == key)
+            _reconcile_bound_marks(state, spec, shot, index, names)
             planned = panel.get("planned_characters") or []
             action_body = (shot.action or "").split(";", 1)[-1]
             age_only = _age_only_clause(action_body) or _age_only_clause(shot.action or "")
@@ -2471,6 +2624,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
     for spec in specs:
         shot = decisions[spec.panel_id]
         if shot.complete:
+            _reconcile_bound_marks(state, spec, shot, index, names)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

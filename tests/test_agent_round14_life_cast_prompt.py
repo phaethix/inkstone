@@ -24,7 +24,7 @@ OTHER = "Lio"
 THIRD = "Mira"
 GATE = "Nia stands at the gate. The thirteen-year-old girl waits beside him."
 BEAT = "Nia leans back in the chair. Lio sets a cup on the desk. Nia reaches for the envelope."
-CJK_POSE = "她母亲在她身后做出遮挡姿势。"
+CJK_POSE = "她司灯在她左侧举起一面旗。"
 SPLIT = "Split: Nia smiling on the top step, Lio small in the lower corner."
 
 
@@ -222,7 +222,7 @@ def test_cjk_possessive_role_becomes_a_spaced_person_tag(tmp_path):
         bible={
             OWNER: BibleCharacter(name=OWNER),
             OTHER: BibleCharacter(name=OTHER),
-            THIRD: BibleCharacter(name=THIRD, aliases=["母亲"]),
+            THIRD: BibleCharacter(name=THIRD, aliases=["司灯"]),
         },
     )
     shot = ShotDecision(
@@ -240,7 +240,7 @@ def test_cjk_possessive_role_becomes_a_spaced_person_tag(tmp_path):
     rewritten = neutral(shot.action)
     assert "她person" not in rewritten
     assert "person C" in rewritten
-    assert "母亲" not in rewritten
+    assert "司灯" not in rewritten
 
 
 def test_page_plan_and_prompt_keep_each_panel_one_continuous_scene(tmp_path):

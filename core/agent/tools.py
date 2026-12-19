@@ -191,6 +191,7 @@ logger = logging.getLogger(__name__)
 
 EXCERPT_CHARS = 2000
 PANEL_BUDGET = 4
+PANELS_PER_PAGE = 4
 EXPORT_FORMATS = ("pdf", "cbz", "png")
 
 
@@ -3680,6 +3681,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
         if _reconcile_planned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _inherit_panel_marks(state, spec, spec.shot_decision):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -3746,6 +3749,64 @@ def _age_cue(person: PanelPerson) -> str:
     band = _DECADES[decade - 1] if 1 <= decade <= len(_DECADES) else f"{decade * 10}s"
     maturity = "young" if decade < 3 else "older" if decade >= 6 else "mature"
     return f"{maturity} adult in their {band}, age-appropriate facial structure"
+
+
+def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """Fill empty stage, age and bible anchors so prompts and review stay aligned."""
+    changed = False
+    for name, person in shot.people.items():
+        subject = _subject(state, name, spec.characters)
+        intended = subject.explicit or subject.default
+        named = " ".join(
+            sentence
+            for sentence in re.split(r"(?<=[。！？.!?])\s*", shot.source_beat or "")
+            if name.casefold() in sentence.casefold()
+        )
+        supported = infer_stage_from_text(named) or ""
+        if person.age is not None:
+            supported = supported or _stage_for_age(person.age)
+        if supported and person.stage == supported:
+            pass
+        elif (
+            intended and person.stage != intended and not (supported and person.stage == supported)
+        ):
+            person.stage = intended
+            if person.age is not None and _stage_for_age(person.age) != intended:
+                person.age = None
+            changed = True
+        elif not person.stage and intended:
+            person.stage = intended
+            changed = True
+        if person.age is None and (shot.timeline or spec.timeline or "present") == "present":
+            row = bible_row(state, name)
+            card = next((item for item in state.characters if item.name == name), None)
+            age = _source_age(state, name, row, card, _named_ages(state))
+            if age is not None:
+                person.age = age
+                changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
+    """Put bible stage anchors on the draw prompt without rewriting the shot."""
+    row = bible_row(state, name)
+    if row is None:
+        return person
+    filled = person.model_copy(deep=True)
+    for field, mapping, fallback in (
+        ("hair", row.stage_hair, row.hair_lock),
+        ("outfit", row.stage_outfits, row.outfit_lock),
+    ):
+        if getattr(filled, field):
+            continue
+        value = _timed_lock(mapping, fallback, filled, shared=True)
+        if value:
+            setattr(filled, field, value)
+    return filled
 
 
 def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: bool = True) -> str:
@@ -4286,6 +4347,38 @@ def _one_scene_action(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;")
 
 
+_SPLIT_LAYOUT_RE = re.compile(
+    r"(?i)\b(?:split_timeline|split[- ]?(?:screen|panel|page|scene|timeline)|"
+    r"vertical (?:dark )?seam|divided by a (?:vertical )?(?:dark )?seam)\b"
+)
+
+
+def _one_scene_layout(intent: str) -> str:
+    """Keep each page one continuous scene; drop split-seam layout instructions."""
+    text = (intent or "").strip()
+    if not text:
+        return ""
+    if _SPLIT_LAYOUT_RE.search(text) or "split_timeline" in text.casefold():
+        return "environmental_wide"
+    return _one_scene_action(text) or text
+
+
+def _panel_budget(state: AgentState) -> int:
+    budget = getattr(state, "panel_budget", PANEL_BUDGET) or PANEL_BUDGET
+    return max(1, int(budget))
+
+
+def _excerpt_limit(state: AgentState) -> int | None:
+    if getattr(state, "full_chapter", False) or getattr(state, "target_pages", 0):
+        return None
+    if _panel_budget(state) > PANEL_BUDGET:
+        return None
+    limit = getattr(state, "excerpt_chars", EXCERPT_CHARS)
+    if limit == 0:
+        return None
+    return int(limit or EXCERPT_CHARS)
+
+
 _WARDROBE_CATALOG_RE = re.compile(r"(?i)(?:period[- ]accurate\s+)?[^.;]*\bwardrobe\s*:\s*[^.;]+")
 _INDOOR_SCENE_RE = re.compile(
     r"(?i)\b(?:indoor|indoors|bedroom|bedside|bed|cot|asleep|sleeping|study|room|"
@@ -4603,6 +4696,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     for name, person in shot.people.items():
         gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
         visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
+        visual = _with_bible_anchors(state, name, visual)
         visible = _face_in_frame(spec, visual, visible_action)
         identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
         identities.append(identity)
@@ -5457,7 +5551,9 @@ def _read_chapter(state: AgentState, index: int) -> str:
     chapter.text = units[index].text
     chapter.read = True
     chapter.chars = len(chapter.text)
-    excerpt = chapter.text.strip()[:EXCERPT_CHARS]
+    text = chapter.text.strip()
+    limit = _excerpt_limit(state)
+    excerpt = text if limit is None else text[:limit]
     heading = f"{chapter.heading}: " if chapter.heading else ""
     return f"read chapter {index}. {heading}{excerpt}"
 
@@ -5947,11 +6043,12 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         "Describe only this scene's source-stated clothing in action; put all "
         "lettering in caption/dialogue/sfx, never in action or setting. "
         "Every panel is one single continuous scene: do not plan Split:, "
-        "split-panel, or inset-panel compositions inside a single panel.\n" + state.knowledge_notes
+        "split-panel, or inset-panel compositions inside a single panel. "
+        "Every page is one continuous scene: do not use split_timeline or a "
+        "layout divided by a seam.\n" + state.knowledge_notes
     )
-    inputs = json.dumps(
-        [text, elements.model_dump(mode="json"), note, PANEL_BUDGET], sort_keys=True
-    )
+    budget = _panel_budget(state)
+    inputs = json.dumps([text, elements.model_dump(mode="json"), note, budget], sort_keys=True)
     digest = hashlib.sha256(inputs.encode()).hexdigest()
     if not replan and state.pending_plan and state.pending_plan.inputs == digest:
         pages = state.pending_plan.pages.model_copy(deep=True)
@@ -5962,7 +6059,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
             elements,
             chat=chat,
             lettering=True,
-            panel_budget=PANEL_BUDGET,
+            panel_budget=budget,
             enforce_budget=True,
             extra_user_note=note,
         )
@@ -5971,6 +6068,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         _normalize_plan_captions(pages, text)
         _sanitize_plan_lettering_notes(pages)
         for page in pages.pages:
+            page.layout_intent = _one_scene_layout(page.layout_intent)
             _normalize_page_lettering(page, text)
             for spec in page.panels:
                 spec.action = _one_scene_action(spec.action)
@@ -5978,6 +6076,10 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
                 spec.shot_decision = None
                 spec.staged_roles = []
         state.pending_plan = PendingPlan(inputs=digest, pages=pages.model_copy(deep=True))
+    for page in pages.pages:
+        page.layout_intent = _one_scene_layout(page.layout_intent)
+        for spec in page.panels:
+            spec.action = _one_scene_action(spec.action)
     specs = [spec for page in pages.pages for spec in page.panels]
     try:
         await grounding.ground_shots(state, specs, chat)
@@ -6228,6 +6330,27 @@ async def _compare_art(
     if report.latin_handwriting and _cjk_source(state):
         defects.add("handwriting_script")
         issues.append("wrong handwriting script")
+    known_life = any(person.stage or person.age is not None for person in camera.people.values())
+    if report.age_consistent is None and known_life:
+        for visible in report.visible_people:
+            key = _inventory_name(visible.name, camera, state)
+            if key is None and len(camera.people) == 1:
+                key = next(iter(camera.people))
+            if key is None or key not in camera.people:
+                continue
+            conflict = appearance_conflict(
+                camera.people[key], visible, faceless=faceless_detail(camera.action or "")
+            )
+            if conflict:
+                report.age_consistent = False
+                if conflict == "stage":
+                    report.stage_consistent = False
+                issues.append(f"{key}: visible {conflict} contradicts the shot")
+                defects.add(f"{conflict}_conflict")
+    if report.action_consistent is None and (camera.action or "").strip():
+        observed = (report.visible_action or "").strip()
+        if not inspection.action_matches or not observed:
+            report.action_consistent = False
     if report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")

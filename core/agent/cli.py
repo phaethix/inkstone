@@ -31,6 +31,26 @@ def _state_path(out_dir: Path, chapter: int | None = None) -> Path:
     return out_dir / "agent_state.json"
 
 
+def _apply_output_target(state: AgentState, args) -> None:
+    """Scale the plan and chapter window when the operator asks for more pages."""
+    pages = getattr(args, "pages", None)
+    panels = getattr(args, "panels", None)
+    full_chapter = bool(getattr(args, "full_chapter", False))
+    if pages is None and panels is None and not full_chapter:
+        return
+    if panels is not None:
+        state.panel_budget = panels
+        state.target_pages = max(1, (panels + 3) // 4)
+    elif pages is not None:
+        state.target_pages = pages
+        state.panel_budget = pages * 4
+    if full_chapter:
+        state.full_chapter = True
+    if pages is not None or panels is not None or full_chapter:
+        state.excerpt_chars = 0
+        state.full_chapter = True
+
+
 def _apply_cli_policy(state: AgentState, args) -> None:
     """Apply explicit operator flags to a resumed checkpoint.
 
@@ -55,6 +75,7 @@ def _apply_cli_policy(state: AgentState, args) -> None:
         state.image_budget = args.image_budget
     if args.max_turns is not None:
         state.max_turns = args.max_turns
+    _apply_output_target(state, args)
     if getattr(args, "team", False):
         state.team_enabled = True
     if getattr(args, "no_team", False):
@@ -96,6 +117,12 @@ def _validate(args) -> str:
         return "pass either --fresh or --status, not both"
     if getattr(args, "chapter", None) is not None and args.chapter < 0:
         return "chapter index must be >= 0"
+    pages = getattr(args, "pages", None)
+    if pages is not None and pages < 1:
+        return "pages must be >= 1"
+    panels = getattr(args, "panels", None)
+    if panels is not None and panels < 1:
+        return "panels must be >= 1"
     return ""
 
 
@@ -217,6 +244,7 @@ def run_agent_command(args) -> int:
                 args.knowledge_rounds if args.knowledge_rounds is not None else 2
             ),
         )
+        _apply_output_target(state, args)
         state.save(path)
 
     if args.answer and state.status != "awaiting_user":

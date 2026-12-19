@@ -832,6 +832,29 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Discard agent_state.json in --out and start from the book again",
     )
+    p_agent.add_argument(
+        "--pages",
+        "--target-pages",
+        dest="pages",
+        type=int,
+        default=None,
+        help="Plan about 4 panels per requested page (for example --pages 3 plans "
+        "about 12 panels) and read past the default 2000-character excerpt. "
+        "Omit to keep the default 4-panel smoke plan.",
+    )
+    p_agent.add_argument(
+        "--panels",
+        type=int,
+        default=None,
+        help="Plan this many panels instead of the default 4. When set with "
+        "--pages, the panel count wins. Also reads the full chapter.",
+    )
+    p_agent.add_argument(
+        "--full-chapter",
+        action="store_true",
+        help="Read the whole chapter instead of the default 2000-character excerpt. "
+        "Combine with --pages or --panels to raise the plan size.",
+    )
     _add_model_flags(p_agent)
 
     # Optional Agent surfaces over the same comic commands. Each module owns
