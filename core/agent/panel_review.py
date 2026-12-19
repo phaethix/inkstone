@@ -401,14 +401,15 @@ def inventory_issues(
         observation = seen.get(name)
         if observation is None:
             continue
-        conflict = appearance_conflict(person, observation, faceless=faceless)
+        peers = [other for other_name, other in shot.people.items() if other_name != name]
+        conflict = appearance_conflict(person, observation, faceless=faceless, peers=peers)
         if conflict:
             categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
             observed_stage = (observation.apparent_stage or "").strip()
             if person.stage and observed_stage and observed_stage != person.stage:
-                if not tween_stages_compatible(person, observed_stage):
+                if not tween_stages_compatible(person, observed_stage, peers):
                     if conflict != "stage":
                         categories.add("stage_unconfirmed")
                     issues.append(f"{name}: stage not confirmed")
@@ -421,7 +422,7 @@ def inventory_issues(
                 and observed_stage
                 and (
                     observed_stage == person.stage
-                    or tween_stages_compatible(person, observed_stage)
+                    or tween_stages_compatible(person, observed_stage, peers)
                 )
             )
             if (
@@ -561,15 +562,30 @@ def _observed_life_stages(low: int, high: int) -> set[str]:
 _TWEEN_AGES = range(11, 16)
 
 
-def tween_stages_compatible(person: PanelPerson, stage: str) -> bool:
+def _peer_people(peers) -> list[PanelPerson]:
+    if not peers:
+        return []
+    if isinstance(peers, dict):
+        return [person for person in peers.values() if isinstance(person, PanelPerson)]
+    return [person for person in peers if isinstance(person, PanelPerson)]
+
+
+def _peer_tween(peers) -> bool:
+    """True when a co-appearing person is grounded as a tween."""
+    return any(peer.age is not None and peer.age in _TWEEN_AGES for peer in _peer_people(peers))
+
+
+def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool:
     """Child and teen labels can both fit a grounded tween or early-teen age."""
     observed = (stage or "").casefold().strip()
-    if person.age is None or person.age not in _TWEEN_AGES:
+    if person.stage not in YOUNG or observed not in YOUNG:
         return False
-    return person.stage in YOUNG and observed in YOUNG
+    if person.age is not None and person.age in _TWEEN_AGES:
+        return True
+    return person.age is None and person.stage == "child" and _peer_tween(peers)
 
 
-def _life_stage_mismatch(person: PanelPerson, low: int, high: int) -> bool:
+def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -> bool:
     stated = _stated_life_stage(person)
     if not stated:
         return False
@@ -578,28 +594,25 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int) -> bool:
         return "elder" not in observed and "adult" not in observed
     if stated == "adult":
         return observed.isdisjoint({"adult", "elder"})
-    if (
-        person.age is not None
-        and person.age in _TWEEN_AGES
-        and stated in YOUNG
-        and observed
-        and observed <= YOUNG
-    ):
-        return False
+    if stated in YOUNG and observed and observed <= YOUNG:
+        if person.age is not None and person.age in _TWEEN_AGES:
+            return False
+        if person.age is None and stated == "child" and _peer_tween(peers):
+            return False
     return stated not in observed
 
 
 def appearance_conflict(
-    person: PanelPerson, visible: VisiblePerson, *, faceless: bool = False
+    person: PanelPerson, visible: VisiblePerson, *, faceless: bool = False, peers=None
 ) -> str:
     stage = (visible.apparent_stage or "").casefold().strip()
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
-        if not tween_stages_compatible(person, stage):
+        if not tween_stages_compatible(person, stage, peers):
             return "stage"
     ages = _age_range(str(visible.apparent_age))
     if ages:
         low, high = ages
-        if _life_stage_mismatch(person, low, high):
+        if _life_stage_mismatch(person, low, high, peers):
             return "stage" if person.stage else "age"
         if faceless:
             return ""
@@ -610,7 +623,11 @@ def appearance_conflict(
         if person.stage and person.age is None:
             expected = "adult" if person.stage == "elder" else person.stage
             if not any(_stage_for_age(age) == expected for age in range(low, high + 1)):
-                return "stage"
+                if not any(
+                    tween_stages_compatible(person, _life_stage_for_age(age), peers)
+                    for age in range(low, high + 1)
+                ):
+                    return "stage"
     return ""
 
 
@@ -735,7 +752,8 @@ def subject_issues(
             stage = _stage_word(visible.apparent_stage or "")
             if stage:
                 normalized = visible.model_copy(update={"apparent_stage": stage})
-                conflict = appearance_conflict(cast[name], normalized, faceless=True)
+                peers = [other for other_name, other in cast.items() if other_name != name]
+                conflict = appearance_conflict(cast[name], normalized, faceless=True, peers=peers)
                 if conflict:
                     issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
                     continue
@@ -745,7 +763,8 @@ def subject_issues(
         if not stage and not _age_range(str(visible.apparent_age)):
             continue
         normalized = visible.model_copy(update={"apparent_stage": stage})
-        conflict = appearance_conflict(cast[name], normalized)
+        peers = [other for other_name, other in cast.items() if other_name != name]
+        conflict = appearance_conflict(cast[name], normalized, peers=peers)
         if conflict:
             issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
         else:
@@ -908,7 +927,8 @@ def numeric_age_reject_is_spurious(
         observation = seen.get(name)
         if observation is None:
             continue
-        if appearance_conflict(person, observation, faceless=faceless):
+        peers = [other for other_name, other in shot.people.items() if other_name != name]
+        if appearance_conflict(person, observation, faceless=faceless, peers=peers):
             return False
         ages = _age_range(str(observation.apparent_age))
         if person.age is None or not ages:

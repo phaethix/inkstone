@@ -868,6 +868,14 @@ def bible_stages(state: AgentState, name: str) -> set[str]:
     return set(_bible_stage_map(state, name))
 
 
+def single_bible_stage(state: AgentState, name: str) -> str:
+    """The only life stage on the bible, even when it is tagged to one timeline."""
+    stages = bible_stages(state, name)
+    if len(stages) == 1:
+        return next(iter(stages))
+    return ""
+
+
 def _match_bible_stage(cue: str, stages: set[str]) -> str:
     if not cue:
         return ""
@@ -882,6 +890,8 @@ def _match_bible_stage(cue: str, stages: set[str]) -> str:
             return "teen"
     if cue in {"adult", "elder"} and cue in stages:
         return cue
+    if len(stages) == 1:
+        return next(iter(stages))
     return cue
 
 
@@ -934,6 +944,8 @@ def _bible_stage(
 ) -> str:
     mapping = _bible_stage_map(state, name)
     stages = set(mapping)
+    if len(stages) == 1:
+        return next(iter(stages))
     cue = infer_stage_from_text(cue_text) or ""
     if not cue and age is not None:
         cue = _stage_for_age(age)
@@ -973,6 +985,9 @@ def resolve_panel_stage(
     planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
     if planned:
         return planned
+    locked = single_bible_stage(state, canonical) or single_bible_stage(state, name)
+    if locked:
+        return locked
     timeline = (shot.timeline if shot is not None else "") or spec.timeline or ""
     age = person.age if person is not None else None
     cue_text = _stage_cue_text(canonical, spec, shot, directory)
@@ -1036,7 +1051,17 @@ def _reconcile_bound_marks(
     """Keep planned, cued, or timeline stage when grounding borrowed another cue."""
     planned = _planned_stages(spec, index)
     for name, person in shot.people.items():
-        intended = planned.get(name) or resolve_panel_stage(
+        planned_stage = planned.get(name) or ""
+        locked = (
+            planned_stage if planned_stage in {"child", "teen"} else single_bible_stage(state, name)
+        )
+        if locked:
+            if person.stage != locked:
+                person.stage = locked
+            if person.age is not None and _stage_for_age(person.age) != locked:
+                person.age = None
+            continue
+        intended = planned_stage or resolve_panel_stage(
             state, spec, name, shot=shot, person=person, directory=directory
         )
         supported = _source_stage_for(name, shot, directory)
@@ -1633,6 +1658,23 @@ def _focus_blocking(shot: ShotDecision, panel: dict, name: str) -> BlockingSpan 
     return _blocking_from_beat(shot, panel)
 
 
+def _bound_drawable_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
+    """A concise drawable action from the planned beat and the bound cast."""
+    if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
+        return ""
+    planned = visual_text(spec.action or "").strip()
+    if planned:
+        return planned
+    beat = visual_text(shot.source_beat or spec.source_beat or "").strip()
+    clause = _visible_action_clause(beat) or beat
+    if clause:
+        return clause
+    names = [subject.name.strip() for subject in shot.binding.subjects if subject.name.strip()]
+    if names and (spec.action or shot.source_beat or spec.source_beat):
+        return f"{' and '.join(names)} in the depicted moment"
+    return ""
+
+
 def _visible_action_clause(text: str) -> str:
     """Return a drawable clause from a located beat, or empty when none is visible."""
     source = text or ""
@@ -2004,6 +2046,10 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
         if hair and not person.hair:
             person.hair = hair
         if person.stage:
+            continue
+        locked = single_bible_stage(state, name)
+        if locked:
+            person.stage = locked
             continue
         named_beat = _named_beat_text(name, shot.source_beat, None)
         evidence = " ".join(
@@ -2736,6 +2782,10 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             if recovered is not None:
                 life_candidates = _admit_binding(shot, recovered, sentences)
         framed = f"{shot.action} {spec.action} {spec.shot}"
+        if not shot.action and shot.source_ids:
+            fallback = _bound_drawable_action(spec, shot)
+            if fallback:
+                shot.action = fallback
         if not shot.action or shot.binding is None:
             reason = "no drawable action" if not shot.action else "unresolved subject binding"
             if not shot.source_ids:
@@ -2789,8 +2839,14 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             action_body = (shot.action or "").split(";", 1)[-1]
             age_only = _age_only_clause(action_body) or _age_only_clause(shot.action or "")
             if shot.people and age_only and not _visible_action_clause(shot.source_beat or ""):
-                shot.complete = False
-                shot.disagreement = "no drawable action"
+                fallback = _bound_drawable_action(spec, shot)
+                fallback_body = fallback.split(";", 1)[-1] if fallback else ""
+                if fallback and not (_age_only_clause(fallback_body) or _age_only_clause(fallback)):
+                    shot.action = fallback
+                    shot.complete = bool(shot.people) or (not casts[key].people and not planned)
+                else:
+                    shot.complete = False
+                    shot.disagreement = "no drawable action"
             else:
                 shot.complete = bool(shot.people) or (not casts[key].people and not planned)
             if shot.people:

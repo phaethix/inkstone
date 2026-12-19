@@ -3143,11 +3143,31 @@ def _held_object(text: str) -> bool:
     return bool(
         re.search(
             r"(?i)\b(?:hold(?:ing|s)?|grip(?:ping|s|ped)?|lift(?:ing|s|ed)?|"
-            r"tip(?:ping|s|ped)?|clutch(?:ing|es|ed)?|carry(?:ing|ies|ied)?)\s+"
+            r"tip(?:ping|s|ped)?|clutch(?:ing|es|ed)?|carr(?:y|ies|ying|ied))\s+"
             r"(?:(?:his|her|their|the|a|an|my)\s+)?[a-z]",
             text or "",
         )
     )
+
+
+_IN_HAND = re.compile(r"(?i)\bin (?:(?:his|her|their|the|a|an)\s+)?hands?\b")
+
+
+def _transient_look_clause(clause: str) -> bool:
+    """A held object or scene action, not a permanent face or hair trait."""
+    text = clause or ""
+    return bool(_held_object(text) or _IN_HAND.search(text) or _cjk_action_clause(text))
+
+
+def strip_transient_look(field: str, value: str) -> str:
+    """Keep permanent face or hair traits; drop held props and scene actions."""
+    text = (value or "").strip()
+    if field not in {"face", "hair"} or not text:
+        return text
+    kept = [clause for clause in _split_clauses(text) if not _transient_look_clause(clause)]
+    if ";" in text:
+        return "; ".join(kept)
+    return ", ".join(kept)
 
 
 def _cjk_action_clause(text: str) -> bool:
@@ -3770,7 +3790,11 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         supported = infer_stage_from_text(named) or ""
         if person.age is not None:
             supported = supported or _stage_for_age(person.age)
-        intended = (
+        planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
+        locked = (
+            planned if planned in {"child", "teen"} else grounding.single_bible_stage(state, name)
+        )
+        intended = locked or (
             supported
             or grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
             or subject.explicit
@@ -3828,6 +3852,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             if value and not grounding._narrative_look(value):
                 if field == "face":
                     value = strip_age_phrases(value)
+                value = strip_transient_look(field, value)
                 setattr(filled, field, value)
             elif narrative:
                 setattr(filled, field, "")
@@ -4407,7 +4432,7 @@ def _panel_budget(state: AgentState) -> int:
 
 
 def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
-    """Write Name@stage on multi-stage characters when the planner omitted it."""
+    """Write Name@stage when the bible has a stage and the planner omitted it."""
     for page in pages.pages:
         for spec in page.panels:
             if not spec.timeline and page.timeline:
@@ -4419,10 +4444,13 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                     rewritten.append(raw)
                     continue
                 name = grounding._canonical_name(base, grounding._name_index(state)) or base
-                if len(grounding.bible_stages(state, name)) <= 1:
+                stages = grounding.bible_stages(state, name)
+                if not stages:
                     rewritten.append(raw)
                     continue
-                stage = grounding.resolve_panel_stage(state, spec, name)
+                stage = grounding.single_bible_stage(state, name) or grounding.resolve_panel_stage(
+                    state, spec, name
+                )
                 rewritten.append(f"{base}@{stage}" if stage else raw)
             spec.characters = rewritten
 
@@ -5059,7 +5087,7 @@ def _observation_describes_garment(observation: str) -> bool:
     return bool(_OBSERVED_GARMENT_RE.search(observation or ""))
 
 
-def _observation_matches_stage(observation: str, person: PanelPerson) -> bool:
+def _observation_matches_stage(observation: str, person: PanelPerson, peers=None) -> bool:
     """The observation names this person's stage or age, and not a different one.
 
     Saying nothing about the stage is not a match.
@@ -5068,7 +5096,7 @@ def _observation_matches_stage(observation: str, person: PanelPerson) -> bool:
     stages = {item.lower() for item in re.findall(r"(?i)\b(child|teen|adult|elder)\b", text)}
     ages = [int(number) for number in re.findall(r"\b(\d{1,3})\b", text)]
     if person.stage and stages and person.stage not in stages:
-        if not any(tween_stages_compatible(person, stage) for stage in stages):
+        if not any(tween_stages_compatible(person, stage, peers) for stage in stages):
             return False
     if person.age is not None:
         other = [age for age in ages if 0 < age < 120 and age != person.age]
@@ -5078,7 +5106,7 @@ def _observation_matches_stage(observation: str, person: PanelPerson) -> bool:
         person.stage
         and (
             person.stage in stages
-            or any(tween_stages_compatible(person, stage) for stage in stages)
+            or any(tween_stages_compatible(person, stage, peers) for stage in stages)
         )
     )
     named_age = person.age is not None and person.age in ages
@@ -5143,7 +5171,11 @@ def _drop_false_clothing_issues(
         return
     if not all(
         _observation_matches_outfit(observation, person)
-        and _observation_matches_stage(observation, person)
+        and _observation_matches_stage(
+            observation,
+            person,
+            [other for other in cast.values() if other is not person],
+        )
         for person in dressed
     ):
         return
@@ -5224,7 +5256,10 @@ def _enforce_locked_verdicts(
             name = next(iter(cast))
         if name is None:
             continue
-        conflict = appearance_conflict(cast[name], visible, faceless=faceless_detail(drawn))
+        peers = [other for other_name, other in cast.items() if other_name != name]
+        conflict = appearance_conflict(
+            cast[name], visible, faceless=faceless_detail(drawn), peers=peers
+        )
         if conflict:
             forced.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
             if conflict == "age":
@@ -5237,7 +5272,11 @@ def _enforce_locked_verdicts(
         forced.append("a named person is drawn at the wrong stage for this panel: child/teen stage")
     observation_agrees = bool(cast) and all(
         (not person.outfit or _observation_matches_outfit(observation, person))
-        and _observation_matches_stage(observation, person)
+        and _observation_matches_stage(
+            observation,
+            person,
+            [other for other in cast.values() if other is not person],
+        )
         and not _observation_shows_other_garment(observation, person)
         for person in cast.values()
     )
@@ -5814,6 +5853,7 @@ def _derive_bible_rows(
         # If the source states no hair for this stage, leave it unstated.
         rows[character.name] = row
     state.bible = rows
+    _sanitize_bible_looks(state)
     prune_blocked_aliases(state)
 
 
@@ -5932,6 +5972,24 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                     row.stage_evidence.setdefault(field, {})[_stage_key(stage)] = item.quote
         if _age_from_text(row.face_lock) is not None:
             row.hair_lock = strip_age_phrases(row.hair_lock)
+    _sanitize_bible_looks(state)
+
+
+def _sanitize_bible_looks(state: AgentState) -> None:
+    """Drop held props and scene actions from stored face and hair anchors."""
+    for row in state.bible.values():
+        row.face_lock = strip_transient_look("face", row.face_lock)
+        row.hair_lock = strip_transient_look("hair", row.hair_lock)
+        row.stage_faces = {
+            key: cleaned
+            for key, value in (row.stage_faces or {}).items()
+            if (cleaned := strip_transient_look("face", value))
+        }
+        row.stage_hair = {
+            key: cleaned
+            for key, value in (row.stage_hair or {}).items()
+            if (cleaned := strip_transient_look("hair", value))
+        }
 
 
 _PERIOD = re.compile(
@@ -6002,6 +6060,7 @@ async def _build_bible(state: AgentState, chat) -> str:
     # the canonical row; resolve_alias/keep will keep the names separate.
     _derive_bible_rows(state, source="reconcile")
     _apply_recon_stages(state, recon.canons)
+    _sanitize_bible_looks(state)
 
     pending = [f"{merge.alias}/{merge.canonical}" for merge in merges if merge.confidence != "high"]
     if pending:
@@ -6353,11 +6412,14 @@ def _inventory_confirms_stages(
         return False
     for name, person in shot.people.items():
         observation = seen[name]
-        if appearance_conflict(person, observation, faceless=faceless_detail(shot.action or "")):
+        peers = [other for other_name, other in shot.people.items() if other_name != name]
+        if appearance_conflict(
+            person, observation, faceless=faceless_detail(shot.action or ""), peers=peers
+        ):
             return False
         stage = (observation.apparent_stage or "").casefold().strip()
         if person.stage and stage not in {person.stage}:
-            if not tween_stages_compatible(person, stage):
+            if not tween_stages_compatible(person, stage, peers):
                 return False
     return True
 
@@ -6477,8 +6539,12 @@ async def _compare_art(
                 key = next(iter(camera.people))
             if key is None or key not in camera.people:
                 continue
+            peers = [other for other_name, other in camera.people.items() if other_name != key]
             conflict = appearance_conflict(
-                camera.people[key], visible, faceless=faceless_detail(camera.action or "")
+                camera.people[key],
+                visible,
+                faceless=faceless_detail(camera.action or ""),
+                peers=peers,
             )
             if conflict:
                 report.age_consistent = False
