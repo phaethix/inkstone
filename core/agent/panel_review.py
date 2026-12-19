@@ -140,7 +140,8 @@ brush strokes or indecipherable marks that cannot be read as words are not
 readable_text. On printed or written surfaces, abstract lines and indecipherable
 marks are compliant unlettered art, not a defect. Never demand legible handwriting.
 Readable characters on architectural fixtures, door plaques, signs or labels are
-also defects. Check required unmarked surfaces separately.
+also defects. Unreadable gibberish, blurry sign texture or weathered blank
+plaques are not readable_text. Check required unmarked surfaces separately.
 Judge a culturally dependent garment against the stated era and place, not a
 default regional reading of the source-language term.
 Classify handwriting from the pixels alone: latin_cursive only for clearly
@@ -156,7 +157,9 @@ required by the action is a depicted person. An unnamed figure the action itself
 stages is supported. A reflection in glass or a mirror is not a person. In a
 wide or extreme-wide public venue, distant anonymous background figures are
 atmosphere, not extra people; still require every named foreground subject and
-reject any unrequested foreground or focal person. Reconcile age and stage
+reject any unrequested foreground or focal person. Do not set cast_supported
+false merely because distant unnamed background passersby appear.
+Reconcile age and stage
 against the structured visible_people inventory: do not claim a child-inventoried
 subject was drawn as an adult. Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
@@ -233,13 +236,14 @@ _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
 _WIDE_SHOT = re.compile(r"(?i)\b(?:extreme[_ ]wide|wide shot)\b|extreme_wide")
 _PUBLIC_VENUE = re.compile(
     r"(?i)\b(?:station|terminal|concourse|platform|railway|hall|lobby|market|square|"
-    r"plaza|street|avenue|harbor|harbour|dock|pier|park|fair|festival|arena|stadium|"
-    r"theat(?:er|re)|museum|gallery|airport|depot|bazaar|promenade|foyer)\b"
-    r"|车站|大厅|广场|街道|市场|码头|机场|公园|剧场|博物馆|候车"
+    r"plaza|street|avenue|alley|courtyard|bridge|harbor|harbour|dock|pier|park|fair|"
+    r"festival|arena|stadium|theat(?:er|re)|museum|gallery|airport|depot|bazaar|"
+    r"promenade|foyer|storefront)\b"
+    r"|车站|站台|月台|大厅|广场|街道|街巷|小巷|巷|庭院|桥|市场|码头|机场|公园|剧场|博物馆|候车"
 )
 _DISTANT_ATMOSPHERE = re.compile(
     r"(?i)\b(?:distant|background|far[- ]off|small figures?|passing|passers[- ]?by|"
-    r"commuters?|pedestrians?|crowd|bystanders?|atmosphere|anonymous)\b"
+    r"commuters?|pedestrians?|crowd|bystanders?|atmosphere|anonymous|unnamed)\b"
     r"|远处|背景|路人|行人|人群|无名"
 )
 _FOREGROUND_EXTRA = re.compile(
@@ -249,8 +253,14 @@ _FOREGROUND_EXTRA = re.compile(
 )
 _ATMOSPHERE_DEFECT = re.compile(
     r"(?i)\b(?:distant|background|crowd|passers[- ]?by|commuters?|atmosphere|"
-    r"extra (?:people|figures)|unnamed (?:people|figures))\b"
-    r"|远处|背景|路人|人群"
+    r"extra (?:people|figures|persons|offscreen persons)|"
+    r"unnamed (?:people|figures|men|women|persons|passers[- ]?by))\b"
+    r"|远处|背景|路人|人群|无名"
+)
+_UNNAMED_GROUP = re.compile(
+    r"(?i)\b(?:unnamed|anonymous|unknown)\b.{0,32}\b(?:men|women|people|persons|"
+    r"figures|passers[- ]?by|commuters?)\b"
+    r"|无名|路人"
 )
 _STAGE_CLAIM_DEFECT = re.compile(
     r"(?i)(?:drawn as (?:an? )?(?:adult|child|teen|elder|grown[- ]?up).{0,48}instead of"
@@ -264,7 +274,7 @@ _STAGE_CLAIM_DEFECT = re.compile(
 
 def wide_public_shot(shot: ShotDecision, action: str = "", setting: str = "") -> bool:
     """Wide or extreme-wide framing in a public venue."""
-    framed = f"{action or shot.action} {setting or shot.setting}"
+    framed = f"{action} {shot.action} {setting or shot.setting}"
     return bool(_WIDE_SHOT.search(framed) and _PUBLIC_VENUE.search(framed))
 
 
@@ -277,7 +287,7 @@ def is_distant_atmosphere(person: VisiblePerson) -> bool:
     )
     if _FOREGROUND_EXTRA.search(blob):
         return False
-    if _DISTANT_ATMOSPHERE.search(blob):
+    if _DISTANT_ATMOSPHERE.search(blob) or _UNNAMED_GROUP.search(blob):
         return True
     return person.name.strip().casefold() in _UNKNOWN_PERSON
 
@@ -326,15 +336,6 @@ def inventory_issues(
     issues = list(inspection.defects)
     if inspection.defects:
         categories.add("inspection_defects_present")
-    if not inspection.cast_supported:
-        categories.add("cast_mismatch")
-        issues.append("depicted cast is not supported by the source and framing")
-    if not action.strip() or not inspection.action_matches:
-        categories.add("action_or_framing_mismatch")
-        issues.append("visible action missing or different from the shot")
-    if not inspection.observations_match:
-        categories.add("observation_mismatch")
-        issues.append("observations disagree with the image or shot")
     framed = [person for person in visible if not is_reflection(person)]
     public_wide = wide_public_shot(shot, action or shot.action, shot.setting)
     seen: dict[str, VisiblePerson] = {}
@@ -368,6 +369,23 @@ def inventory_issues(
         or len(unnamed) > allowed
         or missing_body
     )
+    atmosphere_only = (
+        public_wide
+        and not presence_mismatch
+        and seen.keys() == shot.people.keys()
+        and bool(atmosphere)
+        and not unnamed
+        and not outsiders
+    )
+    if not inspection.cast_supported and not atmosphere_only:
+        categories.add("cast_mismatch")
+        issues.append("depicted cast is not supported by the source and framing")
+    if not action.strip() or not inspection.action_matches:
+        categories.add("action_or_framing_mismatch")
+        issues.append("visible action missing or different from the shot")
+    if not inspection.observations_match:
+        categories.add("observation_mismatch")
+        issues.append("observations disagree with the image or shot")
     explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible)
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
@@ -724,7 +742,11 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
 def has_unplanned_text(text: str, readable: list[str], required: set[str]) -> bool:
     lines = list(readable)
     for clause in _positive_clauses(text):
-        if re.search(r"(?i)\b(?:unreadable|illegible|indecipherable)\b|不可读", clause):
+        if re.search(
+            r"(?i)\b(?:unreadable|illegible|indecipherable|blurry|gibberish|"
+            r"weathered|texture|smudge)\b|不可读|模糊",
+            clause,
+        ):
             continue
         if not re.search(
             r"(?i)\b(?:readable|legible|caption|inscription|sentence|text reads|words read)\b"

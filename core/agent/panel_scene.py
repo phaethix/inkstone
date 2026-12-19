@@ -27,6 +27,11 @@ _COLLECTIVE = re.compile(
     r"|(?:背景|远处|无名|一群)*(?:人群|众人|路人们|围观者们|群众)"
 )
 _JOIN = re.compile(r"(?i)[,，(（]|\s+[—–]\s+|\s+(?:with|and|plus|amid|among|alongside)\s+")
+_ROLE_NOUN = re.compile(
+    r"(?i)^(?:friends?|companions?|partners?|men|women|man|woman|boys?|girls?|"
+    r"persons?|people|teachers?|doctors?|officers?|narrators?)$"
+    r"|^(?:朋友|同伴|伙伴|先生|小姐|女士|男人|女人|男孩|女孩|孩子|老师|医生|旁白)$"
+)
 
 
 def _single_scene(text: str, groups: set[str]) -> str:
@@ -92,8 +97,20 @@ def drawing_references(
         if _inventory_name(row.name, shot, state):
             labels.update(row.aliases)
     refs = {}
+    canonical = (
+        {name.casefold() for name in tags}
+        | {_short_name(name) for name in tags}
+        | {person.label.casefold() for person in shot.people.values() if person.label}
+    )
     for label in labels:
         if not label or is_pronoun_alias(label):
+            continue
+        key = label.strip()
+        if len(key) < 2:
+            continue
+        # Role nouns in narrative prose are not identifiers; replacing them
+        # garbles quoted sentences. Distinctive names still become person tags.
+        if _ROLE_NOUN.fullmatch(key) and key.casefold() not in canonical:
             continue
         if name := _inventory_name(label, shot, state):
             refs[label.casefold()] = tags[name]

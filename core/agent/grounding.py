@@ -61,8 +61,14 @@ _POSE_OR_ACTION = re.compile(
     r"holds?|holding|waits?|waiting|looks?|looking|reads?|reading|"
     r"buys?|buying|folded|folding|hangs?|hanging|scratches|scratching|"
     r"dances?|dancing|waves?|waving|cross(?:es|ing)?|opens?|opening|"
-    r"tears?|tearing|crouches)\b"
-    r"|站|坐|躺|跪|蹲|靠|走|跑|拿|持|握|等|看|读|买|折|挂|挥|撕|打开"
+    r"tears?|tearing|crouches|eats?|eating|drinks?|drinking|touches|touching|"
+    r"turns?|turning|hands?|handing|passes|passing)\b"
+    r"|站|坐|躺|跪|蹲|靠|走|跑|拿|持|握|等|看|读|买|折|挂|挥|撕|打开|"
+    r"吃|喝|摸|拆|翻|递"
+)
+_JOINT_PRESENCE = re.compile(
+    r"(?i)\b(?:we|us|together|alongside|across from|facing each other)\b"
+    r"|我们|咱们|一起|一同|共同|对坐|相对而坐|两人|二人|彼此"
 )
 _STAGE_OR_BUILD = re.compile(
     r"(?i)\b(?:immature|slight|thin|young|grown|child|teen|adult|elder)\b"
@@ -692,13 +698,19 @@ def _named_in_moment(name: str, moment: str, directory: dict | None) -> bool:
     return any(label in moment for label in _identity_labels(name, directory))
 
 
+def _joint_presence(moment: str) -> bool:
+    return bool(_JOINT_PRESENCE.search(moment or ""))
+
+
 def _document_or_voice_only(name: str, moment: str, directory: dict | None) -> bool:
     """A letter-author or voice mention is not a physically staged body."""
     if not _named_in_moment(name, moment, directory):
         return False
     if not _DOCUMENT_OR_VOICE.search(moment or ""):
         return False
-    return not _POSE_OR_ACTION.search(moment or "")
+    if _joint_presence(moment) or _POSE_OR_ACTION.search(moment or ""):
+        return False
+    return True
 
 
 def physically_staged(person: Depiction, shot: ShotDecision, directory: dict | None = None) -> bool:
@@ -733,7 +745,23 @@ def physically_staged(person: Depiction, shot: ShotDecision, directory: dict | N
         _DOCUMENT_OR_VOICE.search(moment) and not _POSE_OR_ACTION.search(moment)
     ):
         return True
+    # Planned co-presence is physical even when the beat uses a plural pronoun
+    # or a shared action instead of repeating every name.
+    if name in visible_subjects and _joint_presence(moment):
+        return True
     return False
+
+
+def _fit_multi_person_shot(spec: PagePanelSpec, shot: ShotDecision) -> None:
+    """A multi-person action cannot be staged as an extreme close-up."""
+    tokens = [part.strip() for part in (spec.shot or "").split(",") if part.strip()]
+    if "extreme_close" not in {token.casefold() for token in tokens}:
+        return
+    if len(shot.people) < 2:
+        return
+    spec.shot = ",".join(
+        "medium" if token.casefold() == "extreme_close" else token for token in tokens
+    )
 
 
 def _strip_absent_name(action: str, name: str) -> str:
@@ -1350,6 +1378,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
         shot = decisions[spec.panel_id]
         if shot.complete:
             retain_counted_props(shot)
+            _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
         shot.inputs = fingerprint(state, spec, shot)
         spec.shot_decision = shot

@@ -112,4 +112,6 @@ def test_one_targeted_repair_leaves_other_decisions_and_reviews_untouched(tmp_pa
             assert "orbit" in execute("plan_pages", replan=replan)
         assert state.chat_calls == spent
         assert execute("export").startswith("export refused:")
-        assert state.image_calls == 1 and not state.export_path
+        # Ready first draws chain after a keep; the incomplete panel stays undrawn.
+        assert state.image_calls == 3 and not state.export_path
+        assert state.panel("orbit") is None

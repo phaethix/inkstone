@@ -47,6 +47,7 @@ from core.agent.gates import (
 from core.agent.grounding import counted_prop_phrases
 from core.agent.panel_review import (
     _DECADES,
+    _PUBLIC_VENUE,
     LATER_FACE,
     ReviewFailure,
     VisiblePerson,
@@ -324,7 +325,11 @@ Request a redraw when:
 - reconcile age and stage against the structured visible_people inventory. Do
   not reject a child-inventoried subject by claiming they were drawn as an adult.
 - readable characters on architectural fixtures, door plaques, signs or labels
-  are defects, even when no paper or book is shown.
+  are defects, even when no paper or book is shown. Unreadable gibberish, blurry
+  sign texture or weathered blank plaques are not readable text.
+- In a wide or extreme-wide public venue, distant unnamed background passersby
+  are atmosphere. Do not reject the cast for those figures alone. Still reject
+  any extra foreground or focal person.
 - judge a culturally dependent garment against the stated era and place.
 - for a CJK or mixed source, set ``latin_handwriting`` true ONLY when the
   pixels show clearly recognizable Western/Latin cursive letterforms, even if
@@ -456,11 +461,12 @@ def _locked_l1(character: CharacterAsset, row: BibleCharacter | None) -> str:
 
 
 def _find_spec(state: AgentState, panel_id: str) -> tuple[ComicPagePlan, PagePanelSpec] | None:
-    if state.pages is None:
+    if state.pages is None or not panel_id:
         return None
+    wanted = panel_id.casefold()
     for page in state.pages.pages:
         for spec in page.panels:
-            if spec.panel_id == panel_id:
+            if spec.panel_id == panel_id or spec.panel_id.casefold() == wanted:
                 return page, spec
     return None
 
@@ -839,6 +845,9 @@ _FIXTURE_RULE = (
     "no readable characters, numbers or words on architectural fixtures, "
     "door plaques, signs, labels or other surfaces"
 )
+_PUBLIC_SIGN_RULE = (
+    "keep signs, plaques and timetables blank or weathered without readable lettering"
+)
 _ERA_OUTFIT = (
     "render each stated outfit as clothing appropriate to the stated era and place; "
     "a culturally dependent garment follows that era and place"
@@ -846,6 +855,10 @@ _ERA_OUTFIT = (
 _SCRIPT_RULE = (
     "use only tiny abstract ink marks or CJK-style brush strokes; "
     "no Latin, Western or English cursive, no recognizable characters"
+)
+_HORIZONTAL_SCRIPT_RULE = (
+    "use only faint unreadable horizontal ink lines; "
+    "no readable characters, no dense vertical manuscript marks"
 )
 
 
@@ -3998,10 +4011,26 @@ def _cjk_source(state: AgentState) -> bool:
     return source_lettering_script(state.read_text() or state.source_text) in {"cjk", "mixed"}
 
 
+def _cjk_lettering(state: AgentState) -> bool:
+    """Held sheets follow the era when it is known, otherwise the source script."""
+    era = (state.era or "").strip()
+    if era:
+        if _has_cjk(era):
+            return True
+        if re.search(r"[A-Za-z]", era):
+            return False
+    return _cjk_source(state)
+
+
+def _script_rule(state: AgentState) -> str:
+    return _SCRIPT_RULE if _cjk_lettering(state) else _HORIZONTAL_SCRIPT_RULE
+
+
 _MARK_DESCRIPTION_RE = re.compile(
     r"(?i)\b(?:indecipherable|illegible|unreadable|abstract|brush marks?|"
-    r"handwriting-style marks?|dense(?:\s+\w+){0,3}\s+marks?)\b"
-    r"|无法辨认|不可读|手写痕迹|难以辨认"
+    r"handwriting-style marks?|dense(?:\s+\w+){0,3}\s+marks?|"
+    r"blurry|gibberish|weathered|texture|smudge)\b"
+    r"|无法辨认|不可读|手写痕迹|难以辨认|模糊"
 )
 _READABLE_LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 _READABLE_CJK_RE = re.compile(r"[\u3400-\u9fff]{2,}")
@@ -4070,6 +4099,11 @@ _INDOOR_SCENE_RE = re.compile(
     r"(?i)\b(?:indoor|indoors|bedroom|bedside|bed|cot|asleep|sleeping|study|room|"
     r"parlor|parlour|apartment|house|interior)\b"
     r"|室内|卧室|床|睡着|书房|房间|寓所|屋内"
+)
+_OUTDOOR_SCENE_RE = re.compile(
+    r"(?i)\b(?:outdoor|outdoors|outside|platform|station|street|alley|courtyard|"
+    r"plaza|square|dock|pier|bridge|park|harbor|harbour|promenade)\b"
+    r"|室外|户外|月台|站台|车站|街道|小巷|巷|庭院|广场|码头|桥|公园"
 )
 _OUTFIT_LOCK = (
     "wear each stated outfit exactly as written; do not add extra garments, "
@@ -4149,8 +4183,28 @@ def _camera_tokens(shot: str) -> list[str]:
     return [part.strip().casefold() for part in shot.split(",") if part.strip()]
 
 
+_WIDER_REDRAW = re.compile(
+    r"(?i)\b(?:face and shoulders|head and shoulders|half[- ]body|medium shot|"
+    r"pull back|show (?:the )?faces?)\b"
+    r"|脸和肩|面部和肩|半身"
+)
+
+
+def _multi_person_full_action(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    people = shot.people if shot and shot.people else spec.resolved_cast or {}
+    return len(people) > 1
+
+
+def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
+    tokens = _camera_tokens(spec.shot)
+    if "extreme_close" in tokens and _multi_person_full_action(spec):
+        return ["medium" if token == "extreme_close" else token for token in tokens]
+    return tokens
+
+
 def _detail_frame(spec: PagePanelSpec) -> bool:
-    return spec.role == "detail" or "extreme_close" in _camera_tokens(spec.shot)
+    return spec.role == "detail" or "extreme_close" in _effective_camera_tokens(spec)
 
 
 def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> bool:
@@ -4163,7 +4217,7 @@ def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> boo
 
 def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     """Expand camera shorthand without changing the source-grounded action."""
-    tokens = _camera_tokens(spec.shot)
+    tokens = _effective_camera_tokens(spec)
     cues = [_CAMERA_FRAMING[t] for t in tokens if t in PAGE_PLAN_SHOTS]
     if _detail_frame(spec):
         cues.append(
@@ -4179,7 +4233,12 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
 
 
 def _redraw_correction(
-    art: PanelArt | None, action: str, setting: str, identities: list[str], blank: bool
+    art: PanelArt | None,
+    action: str,
+    setting: str,
+    identities: list[str],
+    blank: bool,
+    script_rule: str = _SCRIPT_RULE,
 ) -> str:
     """Use only the rejected verdict and structured checks, never generated review prose.
 
@@ -4236,7 +4295,7 @@ def _redraw_correction(
     elif checks.get("readable_text"):
         instructions.append(_PRINT_RULE)
     if not blank and checks.get("handwriting_script"):
-        instructions.append(_SCRIPT_RULE)
+        instructions.append(script_rule)
     detail = checks.get("observation_mismatch") or checks.get("inspection_defects_present")
     if checks.get("action_or_framing_mismatch") or checks.get("action_consistent") is False:
         # When both checks fail, the detail clause already repeats the entire shot.
@@ -4283,20 +4342,31 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(_OUTFIT_LOCK)
         if state.era:
             parts.append(_ERA_OUTFIT)
-    scene = f"{setting} {action} {spec.setting_ref} {shot.source_beat}"
-    if _INDOOR_SCENE_RE.search(scene):
+    scene = f"{setting} {action} {spec.setting_ref}"
+    outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
+    if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
-    correction = _redraw_correction(state.panel(spec.panel_id), action, setting, identities, blank)
+    correction = _redraw_correction(
+        state.panel(spec.panel_id),
+        action,
+        setting,
+        identities,
+        blank,
+        script_rule=_script_rule(state),
+    )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
+    script_rule = _script_rule(state)
     if blank:
         if _BLANK_RULE not in correction:
             parts.append(_BLANK_RULE)
     elif depicts_writing(surfaces) or _PRINT_MEDIA.search(surfaces):
         if _PRINT_RULE not in correction:
             parts.append(_PRINT_RULE)
-        if _cjk_source(state) and _SCRIPT_RULE not in correction:
-            parts.append(_SCRIPT_RULE)
+        if script_rule not in correction:
+            parts.append(script_rule)
+    if outdoor and _PUBLIC_SIGN_RULE not in correction:
+        parts.append(_PUBLIC_SIGN_RULE)
     if _FIXTURE_RULE not in correction:
         parts.append(_FIXTURE_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
@@ -4364,7 +4434,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
         writing = False
-    cjk_writing = writing and _cjk_source(state)
+    cjk_writing = writing and _cjk_lettering(state)
     if cjk_writing:
         # A Chinese letter should not be filled with invented English prose.
         action = re.sub(r"(?i)\b(?:in\s+)?English\b", "", action or "")
@@ -4981,10 +5051,25 @@ async def _review_image(
     )
 
 
+def _align_panel_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -> None:
+    """Keep extreme_close off multi-person action, and honor a wider redraw crop."""
+    tokens = _camera_tokens(spec.shot)
+    if "extreme_close" not in tokens:
+        return
+    multi = _multi_person_full_action(spec)
+    if not multi and not _WIDER_REDRAW.search(note or ""):
+        return
+    replacement = "medium" if multi else "close"
+    spec.shot = ",".join(replacement if token == "extreme_close" else token for token in tokens)
+    if spec.shot_decision is not None:
+        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+
+
 async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str) -> str:
     if state.remaining_images() <= 0:
         return "image budget is spent; export the panels already drawn, or finish"
     ensure_shot(state, spec)
+    _align_panel_framing(state, spec, note)
     prompt = panel_prompt(state, spec, note)
     size = panel_size()
     try:
@@ -5613,8 +5698,14 @@ async def _render(
     if not panel_id:
         return "pass a panel_id" if redraw else "nothing left to draw"
     found = _find_spec(state, panel_id)
+    if found is None and not redraw:
+        pending = _pending_panel_id(state)
+        if pending:
+            panel_id = pending
+            found = _find_spec(state, panel_id)
     if found is None:
         return f"unknown panel {panel_id}"
+    panel_id = found[1].panel_id
     page, spec = found
     if _incomplete(spec):
         return _blocked_panel_refusal(state, spec)
@@ -5665,6 +5756,20 @@ async def _render(
                 extras.append(await _review(state, chat, other))
             if extras:
                 result += "; " + "; ".join(extras)
+        if not redraw and art.consistent:
+            chained = [result]
+            while ready := _undrawn_ready(state):
+                left = state.remaining_chats()
+                if left is not None and left < 2:
+                    break
+                if not state.remaining_images():
+                    break
+                nxt = ready[0]
+                chained.append(await _render(state, image, nxt, "", redraw=False, chat=chat))
+                peer = state.panel(nxt)
+                if peer is None or peer.consistent is not True:
+                    break
+            return "; ".join(chained)
         return result
     if ready := _undrawn_ready(state):
         return f"{message}; unreviewed; render_panel {ready[0]} before spending chat on review"
@@ -5711,14 +5816,16 @@ async def _compare_art(
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
     public_wide = wide_public_shot(camera, camera.action, camera.setting)
-    if public_wide:
-        extras = [
-            person
-            for person in report.visible_people
-            if not is_reflection(person) and not _inventory_name(person.name, camera, state)
-        ]
-        if extras and all(is_distant_atmosphere(person) for person in extras):
-            report.extra_person = False
+    extras = [
+        person
+        for person in report.visible_people
+        if not is_reflection(person) and not _inventory_name(person.name, camera, state)
+    ]
+    atmosphere_only = bool(
+        public_wide and extras and all(is_distant_atmosphere(person) for person in extras)
+    )
+    if atmosphere_only:
+        report.extra_person = False
     dropped_stage_claims = False
     if _inventory_confirms_stages(camera, report.visible_people, state):
         kept_defects = [defect for defect in inspection.defects if not stage_claim_defect(defect)]
@@ -5754,6 +5861,9 @@ async def _compare_art(
             inspection.cast_supported = True
             inspection.people_match = True
             inspection.observations_match = True
+    if atmosphere_only and not inspection.defects:
+        inspection.cast_supported = True
+        inspection.people_match = True
     if dropped_stage_claims and not inspection.defects:
         inspection.cast_supported = True
         inspection.people_match = True
@@ -5791,7 +5901,7 @@ async def _compare_art(
         if camera.blank_paper:
             defects.add("blank_surface_marks")
             issues.append("marks on a required blank surface")
-    if report.latin_handwriting and _cjk_source(state):
+    if report.latin_handwriting and _cjk_lettering(state):
         defects.add("handwriting_script")
         issues.append("wrong handwriting script")
     if report.action_consistent is False:
@@ -5801,14 +5911,8 @@ async def _compare_art(
         issues.append("reported identity or age conflict")
     if report.stage_consistent is False:
         issues.append("reported stage conflict")
-    if public_wide and report.extra_person:
-        extras = [
-            person
-            for person in report.visible_people
-            if not is_reflection(person) and not _inventory_name(person.name, camera, state)
-        ]
-        if extras and all(is_distant_atmosphere(person) for person in extras):
-            report.extra_person = False
+    if atmosphere_only:
+        report.extra_person = False
     if report.extra_person or report.missing_named:
         defects.add("cast_mismatch")
         issues.append("unconfirmed cast in the image")
@@ -6835,6 +6939,9 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             _unreviewed_panel_id(state) if action == "review_panel" else _pending_panel_id(state)
         )
         found = _find_spec(state, target)
+        if found is None and action == "render_panel":
+            target = _pending_panel_id(state)
+            found = _find_spec(state, target) if target else None
         if found and action in {"render_panel", "redraw_panel"} and _incomplete(found[1]):
             return _blocked_panel_refusal(state, found[1])
         if action == "review_panel":
@@ -6880,6 +6987,8 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             return _plan_status(state, [s for page in state.pages.pages for s in page.panels])
     if action == "render_panel":
         target = decision.panel_id or _pending_panel_id(state)
+        if target and _find_spec(state, target) is None:
+            target = _pending_panel_id(state)
         art = state.panel(target) if target else None
         if art and art.path:
             if art.consistent is None:
