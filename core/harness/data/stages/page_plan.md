@@ -28,7 +28,7 @@ Choose the token for what the page must do, not what is easy to draw. If none fi
 
 ## Panels
 
-Each panel is one drawn moment. `role` says what it does in the page's argument, `shape_hint` its shape, `shot` where the camera is, `action` what changes.
+Each panel is one drawn moment and one single continuous scene. Do not plan a Split:, split-panel, or inset-panel composition inside a single panel. `role` says what it does in the page's argument, `shape_hint` its shape, `shot` where the camera is, `action` what changes.
 
 `role`: `establishing` sets place and scale, usually first and wide. `action` is where something moves or breaks, usually where the page turns. `reaction` is a face receiving what another panel did; cut to it immediately after. `dialogue` makes the speaker the subject. `detail` is a small thing that matters, never the only panel on a page. `transition` is time passing or a held silence, small and often silent.
 

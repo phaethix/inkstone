@@ -4276,6 +4276,14 @@ _SPLIT_ACTION_RE = re.compile(
     r"(?i)\b(?:diagonal\s+split|split[- ]screen|split\s+panel|collage|triptych|"
     r"multi[- ]?(?:panel|scene))\b"
 )
+_SPLIT_PREFIX_RE = re.compile(r"(?i)^\s*split\s*:\s*")
+
+
+def _one_scene_action(text: str) -> str:
+    """Keep one continuous scene; drop a split-panel layout wrapper."""
+    cleaned = _SPLIT_PREFIX_RE.sub("", text or "")
+    cleaned = _SPLIT_ACTION_RE.sub("single scene", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;")
 
 
 _WARDROBE_CATALOG_RE = re.compile(r"(?i)(?:period[- ]accurate\s+)?[^.;]*\bwardrobe\s*:\s*[^.;]+")
@@ -4601,6 +4609,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+    drawn_action = _one_scene_action(drawn_action)
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = visual_text(neutral(drawn_setting))
     action = visual_text(neutral(_camera_action(spec, camera_shot)))
@@ -4694,7 +4703,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(setting)
     action = _without_style_bans(_art_only(_depicted_action(state, spec)), state.style_guide)
     if action:
-        action = _SPLIT_ACTION_RE.sub("single scene", action)
+        action = _one_scene_action(action)
     action = _strip_youth_words(action, cast)
     clean_note = _without_style_bans(
         _filter_redraw_note(state, spec, _art_only(note)),
@@ -5936,7 +5945,9 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         "Set each panel timeline. Use Name@stage for explicit life stages. "
         "Copy source_beat verbatim for each shot, including who owns any visible body part. "
         "Describe only this scene's source-stated clothing in action; put all "
-        "lettering in caption/dialogue/sfx, never in action or setting.\n" + state.knowledge_notes
+        "lettering in caption/dialogue/sfx, never in action or setting. "
+        "Every panel is one single continuous scene: do not plan Split:, "
+        "split-panel, or inset-panel compositions inside a single panel.\n" + state.knowledge_notes
     )
     inputs = json.dumps(
         [text, elements.model_dump(mode="json"), note, PANEL_BUDGET], sort_keys=True
@@ -5962,6 +5973,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         for page in pages.pages:
             _normalize_page_lettering(page, text)
             for spec in page.panels:
+                spec.action = _one_scene_action(spec.action)
                 spec.resolved_cast = None
                 spec.shot_decision = None
                 spec.staged_roles = []

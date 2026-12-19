@@ -123,9 +123,32 @@ def drawing_references(
     ]
     identifiers = re.compile("|".join(patterns), re.I) if patterns else None
 
+    possessive = re.compile(r"(?:她的|他的|她|他)$")
+
     def neutral(text: str) -> str:
         if not identifiers:
             return text
-        return identifiers.sub(lambda m: refs.get(m[0].casefold(), m[0]), text)
+        pieces = []
+        last = 0
+        for match in identifiers.finditer(text):
+            start = match.start()
+            prefix = text[last:start]
+            label = match.group(0)
+            tag = refs.get(label.casefold(), label)
+            if not label.isascii():
+                held = possessive.search(prefix)
+                if held:
+                    prefix = prefix[: held.start()]
+                    if prefix and not prefix[-1].isspace():
+                        tag = f" {tag}"
+                    end = match.end()
+                    trailing = text[end] if end < len(text) else ""
+                    if trailing and not trailing.isspace() and trailing not in "。．，,;；":
+                        tag = f"{tag} "
+            pieces.append(prefix)
+            pieces.append(tag)
+            last = match.end()
+        pieces.append(text[last:])
+        return "".join(pieces)
 
     return tags, neutral

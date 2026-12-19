@@ -290,8 +290,8 @@ and physical origin exactly as the cited sentences and planned beat state them.
 Never move pages, liquid or other objects onto a person's mouth or another body
 part unless that origin is stated. A translation must preserve the same physical
 action; do not invent anatomy.
-Rewrite any inset, split-screen or picture-in-picture plan as one uninterrupted
-scene. A directory label is only an identifier, never a cue for activity or props.
+Rewrite any inset, split-screen, Split: layout or picture-in-picture plan as one
+uninterrupted scene. A directory label is only an identifier, never a cue for activity or props.
 Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
 show only the physical surface with indecipherable marks or leave it blank.
 A written or handwritten page is not blank merely because readable words were
@@ -930,6 +930,134 @@ def _disagreement(shot: ShotDecision, cast: Cast) -> str:
     return ""
 
 
+_DEATH_OR_STAGE_SHIFT = re.compile(
+    r"(?i)\b(?:died|dies|dead|death|killed|funeral|became|becomes)\b"
+    r"|死了|去世|身亡|丧生|长大|成年"
+)
+_UNMATCHED_ACTOR = re.compile(
+    r"(?i)\b(?:girl|boy|child|woman|man|teen|daughter|son|mother|father|"
+    r"\d{1,2}-year-old)\b"
+    r"|女孩|男孩|孩子|女儿|儿子|女人|男人|母亲|父亲|[一二三四五六七八九十\d]{1,3}岁"
+)
+
+
+def _fill_beat_life(
+    cast: Cast, shot: ShotDecision, panel: dict, state: AgentState | None = None
+) -> None:
+    """Copy a valid beat life row onto other cited sentences in the same beat."""
+    source = panel.get("source") or {}
+    moment = list(panel.get("moment_ids") or shot.source_ids)
+    for person in cast.people:
+        if person.seen not in moment:
+            continue
+        have = {row.at for row in person.life}
+        template = next(
+            (
+                row
+                for row in person.life
+                if row.at in moment
+                and row.timeline in (shot.timeline, "unknown")
+                and row.period in ("depicted", "unknown")
+            ),
+            None,
+        )
+        age, stage = person.age, person.stage
+        if template is None and state is not None:
+            known_age, known_stage = _known_person_marks(state, person.name.strip())
+            age = age if age is not None else known_age
+            stage = stage or known_stage
+        if template is None and age is None and not stage:
+            continue
+        needed = set(moment)
+        needed.update(fact.at for fact in person.blocking if fact.at in moment)
+        for at in sorted(needed - have):
+            sentence = source.get(at) or ""
+            if sentence and _DEATH_OR_STAGE_SHIFT.search(sentence):
+                continue
+            person.life.append(
+                LifeCitation(
+                    at=at,
+                    timeline=template.timeline if template else shot.timeline,
+                    period=(
+                        template.period if template and template.period != "unknown" else "depicted"
+                    ),
+                    age=template.age if template else age,
+                    stage=template.stage if template else stage,
+                )
+            )
+
+
+def _omitted_blocking(shot: ShotDecision, panel: dict, name: str) -> BlockingSpan | None:
+    """Cite the omitted participant's own clause, including a role or age noun."""
+    source = panel.get("source") or {}
+    for at in shot.source_ids:
+        sentence = source.get(at) or ""
+        if name not in sentence and not _UNMATCHED_ACTOR.search(sentence):
+            continue
+        clause = _visible_action_clause(sentence) or sentence.strip(" .。")
+        if clause and clause in sentence:
+            return BlockingSpan(at=at, span=clause)
+    return _focus_blocking(shot, panel, name)
+
+
+def _restore_omitted_planned(
+    shot: ShotDecision,
+    cast: Cast,
+    panel: dict,
+    directory: dict | None,
+    state: AgentState | None = None,
+) -> Cast:
+    """Restore a planned bound participant staging omitted beside a visible actor."""
+    if shot.binding is None or not shot.source_ids:
+        return cast
+    planned = {name for name in panel.get("planned_characters") or [] if name}
+    staged = {
+        _roster_name(person.name.strip(), directory)
+        for person in cast.people
+        if person.seen in shot.source_ids
+    }
+    omitted = [
+        _roster_name(subject.name, directory)
+        for subject in shot.binding.subjects
+        if _roster_name(subject.name, directory) not in staged
+        and _roster_name(subject.name, directory) in planned
+    ]
+    if not omitted or not staged:
+        return cast
+    moment = " ".join(
+        filter(
+            None,
+            (
+                panel.get("planned_action"),
+                shot.action,
+                shot.source_beat,
+                shot.caption,
+            ),
+        )
+    )
+    unmatched = bool(_UNMATCHED_ACTOR.search(moment) or _joint_presence(moment))
+    if not unmatched and not (
+        len(omitted) == 1 and any(_named_in_moment(name, moment, directory) for name in omitted)
+    ):
+        return cast
+    if any(_document_or_voice_only(name, moment, directory) for name in omitted):
+        return cast
+    filled = cast.model_copy(deep=True)
+    for name in omitted:
+        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        person = _fallback_person(name, shot, age=age, stage=stage)
+        blocking = _omitted_blocking(shot, panel, name)
+        if blocking is not None:
+            person.blocking = [blocking]
+            person.seen = blocking.at
+        filled.people.append(person)
+    panel["life_candidates"] = {
+        person.name: list((panel.get("life_candidates") or {}).get(person.name) or [])
+        for person in filled.people
+    }
+    return filled
+
+
 def _missing_citations(panel: dict, cast: Cast) -> str:
     missing = []
     available = panel["source"].keys() | panel["nearby"].keys()
@@ -1373,7 +1501,9 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             if empty_stage:
                 cast = _restore_planned_cast(shot, cast, panel, directory, state)
             cast = _restore_planned_focus(shot, cast, panel, directory, state)
+            cast = _restore_omitted_planned(shot, cast, panel, directory, state)
             _prune_blocking(shot, cast, panel)
+            _fill_beat_life(cast, shot, panel, state)
             casts[key] = cast
             _apply_voice(shot, cast)
             panel["binding"] = shot.binding.model_dump()
@@ -1404,9 +1534,11 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         if not cast.people:
             cast = _restore_planned_cast(shot, cast, panel, directory, state)
         cast = _restore_planned_focus(shot, cast, panel, directory, state)
+        cast = _restore_omitted_planned(shot, cast, panel, directory, state)
         cast = _backfill_omitted_subjects(
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
+        _fill_beat_life(cast, shot, panel, state)
         if cast is casts[key]:
             continue
         _prune_blocking(shot, cast, panel)

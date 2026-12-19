@@ -314,8 +314,8 @@ def test_review_rejects_disputed_cast_without_restaging(tmp_path, monkeypatch, h
     state, spec, art = reviewed(tmp_path, monkeypatch, chat)
     assert set(spec.shot_decision.people) == {"沐禾", "领航员"}
     assert chat.calls.count("locate_shots") == 1
-    # Only planning may resolve the omitted subject. Pixels cannot revise the cast.
-    assert chat.calls.count("stage_shots") == 2
+    # Grounding may restore the omitted planned subject. Pixels cannot revise the cast.
+    assert chat.calls.count("stage_shots") == 1
     assert chat.calls.count("inspect_panel") == 1
     assert state.image_calls == 0
     assert not art.consistent and art.redraw_requested
