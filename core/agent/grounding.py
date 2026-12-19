@@ -1423,6 +1423,68 @@ def _recovered_span(span: str, sentence: str) -> str:
     return ""
 
 
+_CITE_STOP = {
+    "a",
+    "an",
+    "the",
+    "and",
+    "or",
+    "of",
+    "to",
+    "in",
+    "on",
+    "at",
+    "for",
+    "with",
+    "from",
+    "into",
+    "onto",
+    "by",
+    "as",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "her",
+    "his",
+    "their",
+    "its",
+}
+_CITE_PARTICLE = set("的了着过在和与或是有把被也就都又很更")
+
+
+def _reduced_stem(word: str) -> str:
+    folded = word.casefold()
+    for suffix in ("ing", "ed", "es", "s"):
+        if folded.endswith(suffix) and len(folded) - len(suffix) >= 3:
+            return folded[: -len(suffix)]
+    return folded
+
+
+def _citation_stems(text: str) -> set[str]:
+    """Collect content stems so a paraphrase can be checked against its source."""
+    stems: set[str] = set()
+    for word in re.findall(r"[A-Za-z]+", text or ""):
+        folded = word.casefold()
+        if folded in _CITE_STOP or len(folded) < 3:
+            continue
+        stems.add(_reduced_stem(folded))
+    chars = [
+        char for char in re.findall(r"[\u4e00-\u9fff]", text or "") if char not in _CITE_PARTICLE
+    ]
+    stems.update(chars)
+    stems.update(left + right for left, right in zip(chars, chars[1:], strict=False))
+    return stems
+
+
+def _pose_stems(text: str) -> set[str]:
+    stems: set[str] = set()
+    for match in _POSE_OR_ACTION.finditer(text or ""):
+        stems.update(_citation_stems(match.group(0)))
+    return stems
+
+
 def _paraphrase_fallback(span: str, sentence: str) -> str:
     """Replace a multi-word paraphrase with the cited drawable sentence."""
     words = re.findall(r"\w+", span or "")
@@ -1430,9 +1492,9 @@ def _paraphrase_fallback(span: str, sentence: str) -> str:
         return ""
     if not (_POSE_OR_ACTION.search(sentence) or drawable_blocking_span(sentence)):
         return ""
-    span_poses = {match.group(0).casefold() for match in _POSE_OR_ACTION.finditer(span)}
-    sentence_poses = {match.group(0).casefold() for match in _POSE_OR_ACTION.finditer(sentence)}
-    if span_poses - sentence_poses:
+    if not (_citation_stems(span) & _citation_stems(sentence)):
+        return ""
+    if _pose_stems(span) - _pose_stems(sentence):
         return ""
     return _cited_blocking_fallback(sentence)
 

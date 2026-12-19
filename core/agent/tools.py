@@ -4186,7 +4186,9 @@ _CAMERA_FRAMING = {
     "dutch": "Dutch angle (tilt the camera so the horizon is diagonal)",
 }
 _FACIAL_DETAIL = re.compile(
-    r"(?i)\b(?:face|head|eyes?|brows?|nose|mouth|lips?|cheeks?|chin|profile)\b|脸|面孔|头部|眼|眉|鼻|嘴|唇|下巴"
+    r"(?i)\b(?:face|head|eyes?|brows?|nose|mouth|lips?|cheeks?|chin|profile|"
+    r"expressions?|gaze|tears?|smile[sd]?|looks?)\b"
+    r"|脸|面|眼|眉|鼻|嘴|唇|下巴|表情|神情|泪"
 )
 
 
@@ -4246,8 +4248,15 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     return tokens
 
 
+def _face_shot(spec: PagePanelSpec) -> bool:
+    """A reaction or facial close-up must keep the face in frame."""
+    if spec.role == "reaction":
+        return True
+    return bool(_FACIAL_DETAIL.search(_shot_text(spec)))
+
+
 def _detail_frame(spec: PagePanelSpec) -> bool:
-    if _full_posture_action(spec):
+    if _full_posture_action(spec) or _face_shot(spec):
         return False
     return spec.role == "detail" or "extreme_close" in _effective_camera_tokens(spec)
 

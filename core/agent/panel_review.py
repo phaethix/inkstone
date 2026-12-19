@@ -612,8 +612,11 @@ _BACK_VIEW = re.compile(
     r"(?i)\b(?:from behind|seen from behind|back[- ]view|rear view|facing away)\b|背影|从背后"
 )
 _FACE_SHOWN = re.compile(
-    r"(?i)\b(?:face|eyes?|profile|smiles?|grin(?:s|ning)?)\b|脸|面孔|眼睛|微笑"
+    r"(?i)\b(?:face|eyes?|profile|smiles?|grin(?:s|ning)?|expressions?|gaze|tears?|"
+    r"looks?|mouth|lips?|brows?)\b"
+    r"|脸|面|眼|嘴|眉|表情|神情|泪|微笑"
 )
+_DETAIL_CROP = re.compile(r"(?i)\bextreme[-_ ]close(?:-up)?\b|crop tightly to the named detail")
 
 
 def _stage_visible(action: str) -> bool:
@@ -636,10 +639,11 @@ def _stage_visible(action: str) -> bool:
 def faceless_detail(action: str) -> bool:
     """True when the shot cannot support a fine-grained visual age estimate."""
     text = action or ""
+    hidden = bool(_FACE_HIDDEN.search(text))
     source = _FACE_HIDDEN.sub(" ", _CAMERA_CUE.sub(" ", text))
     if _FACE_SHOWN.search(source):
         return False
-    if _BACK_VIEW.search(source) or _FACE_HIDDEN.search(source):
+    if hidden or _DETAIL_CROP.search(text) or _BACK_VIEW.search(source):
         return True
     return not _stage_visible(source)
 

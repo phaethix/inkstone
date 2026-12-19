@@ -23,7 +23,7 @@ CANON = "Nia (narrator / traveler)"
 ALIAS = "traveler"
 WALK = "Nia walks along the path holding a basket."
 PUNCT = "Nia walks along the path, holding a basket."
-PARAPHRASE = "strolls down the lane carrying a crate"
+PARAPHRASE = "walking along the path and holding the basket"
 NEAR = "Nia's hands hold a sealed packet, 靠近 the candle."
 LEAN = "Nia leans back in the chair and reaches for the sealed packet."
 
