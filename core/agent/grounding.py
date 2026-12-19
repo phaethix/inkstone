@@ -17,6 +17,7 @@ from typing import Literal, get_args, get_origin
 from pydantic import BaseModel, Field, ValidationError
 
 from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
+from core.agent.gates import normalize_name
 from core.agent.panel_review import _diagnostic
 from core.agent.staging import body_part_visible
 from core.agent.state import AgentState
@@ -88,6 +89,9 @@ _COUNTED_PROP = re.compile(
     r"[a-z][a-z\-]*s?\b"
     r"|[一二两三四五六七八九十\d]+[支盏只条根把张个][\u4e00-\u9fff]{1,8}"
 )
+_GLOSS = re.compile(r"\s*[\(（][^)）]*[\)）]")
+_FIRST_PERSON = re.compile(r"(?<![A-Za-z])I(?:\b|')|我")
+_PANEL_KEY = re.compile(r"[^0-9a-z]+")
 
 
 def _sentences(source: str) -> dict[int, tuple[int, int]]:
@@ -558,18 +562,18 @@ def _validated_rows(schema, raw, panels, source, *, partial=False):
         if not rows:
             raise
     expected = {panel["panel_id"] for panel in panels}
+    expected_keys = {_panel_key(panel["panel_id"]): panel["panel_id"] for panel in panels}
     result = {}
     isolated = partial and schema is Casts
     isolated_error = None
     for index, row in enumerate(rows):
+        row.panel_id = _matched_panel_id(row.panel_id, panels, expected, expected_keys, len(rows))
         if row.panel_id not in expected or row.panel_id in result:
             raise _InvalidBatch(f"shots.{index}.panel_id: unknown_or_duplicate")
         if isinstance(row, Moment):
             if (row.first, row.last) != (0, 0):
                 if row.first not in source or row.last not in source or row.first > row.last:
                     raise _InvalidBatch(f"shots.{index}.first/last: invalid_source_range")
-                if row.binding is None:
-                    raise _InvalidBatch(f"shots.{index}.binding: missing_identity_binding")
             if row.binding and any(not person.name.strip() for person in row.binding.subjects):
                 raise _InvalidBatch(f"shots.{index}.binding.subjects.name: empty")
         if isinstance(row, Cast):
@@ -679,6 +683,143 @@ def _drop_reference(binding: ShotBinding, role: str) -> None:
     for subject in binding.subjects:
         if subject.reference == role:
             subject.reference = "other"
+
+
+def _strip_gloss(name: str) -> str:
+    return _GLOSS.sub("", name or "").strip()
+
+
+def _panel_key(panel_id: str) -> str:
+    return _PANEL_KEY.sub("", (panel_id or "").casefold())
+
+
+def _matched_panel_id(panel_id, panels, expected, expected_keys, row_count) -> str:
+    if panel_id in expected:
+        return panel_id
+    mapped = expected_keys.get(_panel_key(str(panel_id or "")))
+    if mapped:
+        return mapped
+    return panel_id
+
+
+def _name_index(state: AgentState) -> dict[str, str]:
+    index: dict[str, str] = {}
+
+    def add(label: str, canonical: str) -> None:
+        if not label or not canonical:
+            return
+        index[normalize_name(label)] = canonical
+        stripped = _strip_gloss(label)
+        if stripped:
+            index[normalize_name(stripped)] = canonical
+
+    for card in state.characters:
+        add(card.name, card.name)
+        for alias in card.aliases:
+            add(alias, card.name)
+    for row in state.bible.values():
+        add(row.name, row.name)
+        for alias in row.aliases:
+            add(alias, row.name)
+    for decision in state.alias_decisions:
+        if decision.decision == "merge":
+            add(decision.alias, decision.canonical)
+            add(decision.canonical, decision.canonical)
+    return index
+
+
+def _canonical_name(name: str, index: dict[str, str]) -> str:
+    raw = (name or "").strip()
+    if not raw:
+        return ""
+    for candidate in (raw, _strip_gloss(raw)):
+        mapped = index.get(normalize_name(candidate))
+        if mapped:
+            return mapped
+    return _strip_gloss(raw) or raw
+
+
+def _canonicalize_binding(binding: ShotBinding | None, index: dict[str, str]) -> ShotBinding | None:
+    if binding is None:
+        return None
+    binding = binding.model_copy(deep=True)
+    if binding.narrator:
+        binding.narrator = _canonical_name(binding.narrator, index)
+    if binding.addressee:
+        binding.addressee = _canonical_name(binding.addressee, index)
+    seen = set()
+    subjects = []
+    for subject in binding.subjects:
+        subject.name = _canonical_name(subject.name, index)
+        if not subject.name or subject.name in seen:
+            continue
+        seen.add(subject.name)
+        subjects.append(subject)
+    binding.subjects = subjects
+    return binding
+
+
+def _first_person_span(text: str) -> str:
+    match = _FIRST_PERSON.search(text or "")
+    return match.group(0) if match else ""
+
+
+def _planned_names(spec: PagePanelSpec, index: dict[str, str]) -> list[str]:
+    names = []
+    for raw in spec.characters:
+        name = _canonical_name(raw.split("@", 1)[0], index)
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _recover_binding(
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    sentences: dict[int, str],
+    index: dict[str, str],
+    neighbors: list[PagePanelSpec],
+) -> ShotBinding | None:
+    """Bind a grounded panel from its planned cast when locate left binding empty."""
+    if not shot.source_ids:
+        return None
+    planned = _planned_names(spec, index)
+    if not planned:
+        for neighbor in neighbors:
+            planned.extend(name for name in _planned_names(neighbor, index) if name not in planned)
+    moment = " ".join(sentences[i] for i in shot.source_ids if i in sentences)
+    pronoun = _first_person_span(unquoted(moment) or moment)
+    narrator = planned[0] if len(planned) == 1 else ""
+    if pronoun and narrator:
+        at = next(
+            (i for i in shot.source_ids if pronoun in sentences.get(i, "")), shot.source_ids[0]
+        )
+        return ShotBinding(
+            narrator=narrator,
+            narrator_at=at,
+            narrator_span=pronoun,
+            subjects=[ActionSubject(name=narrator, reference="narrator")],
+        )
+    if len(planned) == 1:
+        return ShotBinding(subjects=[ActionSubject(name=planned[0])])
+    return None
+
+
+def _known_person_marks(state: AgentState, name: str) -> tuple[int | None, str]:
+    panels = []
+    if state.pages is not None:
+        panels.extend(panel for page in state.pages.pages for panel in page.panels)
+    if state.pending_plan is not None:
+        panels.extend(panel for page in state.pending_plan.pages.pages for panel in page.panels)
+    for panel in panels:
+        person = None
+        if panel.shot_decision is not None:
+            person = panel.shot_decision.people.get(name)
+        if person is None and panel.resolved_cast:
+            person = panel.resolved_cast.get(name)
+        if person and (person.age is not None or person.stage):
+            return person.age, person.stage
+    return None, ""
 
 
 def _admit_binding(
@@ -868,8 +1009,25 @@ def _drop_absent_people(shot: ShotDecision, cast: Cast, directory: dict | None) 
     return filtered
 
 
+def _fallback_person(name: str, shot: ShotDecision, age=None, stage="") -> Depiction:
+    return Depiction(
+        name=name,
+        seen=shot.source_ids[0],
+        age=age,
+        stage=stage,
+        life=[
+            LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=age, stage=stage)
+            for at in shot.source_ids
+        ],
+    )
+
+
 def _backfill_omitted_subjects(
-    shot: ShotDecision, cast: Cast, directory: dict | None, planned_action: str = ""
+    shot: ShotDecision,
+    cast: Cast,
+    directory: dict | None,
+    planned_action: str = "",
+    state: AgentState | None = None,
 ) -> Cast:
     """Restore a bound participant that staging omitted but the planned beat still shows."""
     if shot.binding is None or not shot.source_ids:
@@ -883,14 +1041,8 @@ def _backfill_omitted_subjects(
     for name in bound:
         if name in staged or not _named_in_moment(name, planned, directory):
             continue
-        person = Depiction(
-            name=name,
-            seen=shot.source_ids[0],
-            life=[
-                LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None)
-                for at in shot.source_ids
-            ],
-        )
+        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        person = _fallback_person(name, shot, age=age, stage=stage)
         if physically_staged(person, shot, directory):
             added.append(person)
     if not added:
@@ -916,8 +1068,23 @@ class _StageCallCap:
         return await self.chat.chat_function_call(messages, tools, tool_choice)
 
 
-async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
+def _canonicalize_cast(cast: Cast, index: dict[str, str]) -> Cast:
+    filtered = cast.model_copy(deep=True)
+    seen = set()
+    people = []
+    for item in filtered.people:
+        item.name = _canonical_name(item.name, index)
+        if not item.name or item.name in seen:
+            continue
+        seen.add(item.name)
+        people.append(item)
+    filtered.people = people
+    return filtered
+
+
+async def _stage_shots(state, chat, panels, decisions, directory, source_ids, index=None):
     """Restage only disputed panels. A visibility check cannot change the moment."""
+    index = index or {}
     instructions = _STAGE
     confirmed = {}
     casts = {}
@@ -926,12 +1093,23 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
         if not panels or capped.used >= _STAGE_CALL_LIMIT:
             break
         if attempt:
+            required = ", ".join(panel["panel_id"] for panel in panels)
+            cast_line = "; ".join(
+                f"{panel['panel_id']}: "
+                + ", ".join(
+                    subject.get("name", "")
+                    for subject in (panel.get("binding") or {}).get("subjects", [])
+                    if subject.get("name")
+                )
+                for panel in panels
+            )
             instructions += (
                 "\nDecide from bodies physically visible in this framing. Never add a "
                 "subject just to match the previous binding. Never omit a visible owner. "
                 "For missing life entries add the cited rows rather than dropping or "
                 "changing a valid physical span. Correct invalid blocking spans using "
-                "only this same instant. Return one row for every requested panel_id."
+                "only this same instant. Return one row for every requested panel_id. "
+                f"Required panel_id values: {required}. Canonical cast: {cast_line}."
             )
         try:
             fresh = await _pass(
@@ -958,7 +1136,8 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
             if key not in casts:
                 disputed.append({**panel, "disagreement": "shots.panel_id: missing_required_panel"})
                 continue
-            cast = _drop_absent_people(shot, casts[key], directory)
+            cast = _canonicalize_cast(casts[key], index)
+            cast = _drop_absent_people(shot, cast, directory)
             _prune_blocking(shot, cast, panel)
             casts[key] = cast
             _apply_voice(shot, cast)
@@ -985,7 +1164,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
             continue
         shot = decisions[key]
         cast = _backfill_omitted_subjects(
-            shot, casts[key], directory, panel.get("planned_action", "")
+            shot, casts[key], directory, panel.get("planned_action", ""), state
         )
         if cast is casts[key]:
             continue
@@ -995,10 +1174,24 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
         casts[key] = cast
         _apply_blocking(shot, cast, panel)
         confirmed[key] = cast
+    index = index or {}
     for panel in panels:
         key = panel["panel_id"]
         if key in confirmed:
             continue
+        shot = decisions[key]
+        if key not in casts and shot.binding is not None and shot.source_ids:
+            people = []
+            for subject in shot.binding.subjects:
+                age, stage = _known_person_marks(state, subject.name)
+                people.append(_fallback_person(subject.name, shot, age=age, stage=stage))
+            cast = Cast(panel_id=key, people=people)
+            _prune_blocking(shot, cast, panel)
+            if not _disagreement(shot, cast) and not _blocking_error(shot, cast, panel):
+                casts[key] = cast
+                _apply_blocking(shot, cast, panel)
+                confirmed[key] = cast
+                continue
         decisions[key].disagreement = panel.get(
             "disagreement", "shots.panel_id: missing_required_panel"
         )
@@ -1403,6 +1596,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
         raise ValueError("cannot ground duplicate panel IDs")
     names = {card.name: card.aliases for card in state.characters}
     names.update({row.name: row.aliases for row in state.bible.values()})
+    index = _name_index(state)
     plans = [
         dict(
             panel_id=s.panel_id,
@@ -1476,7 +1670,14 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             if not shot.action and depicts_writing(unquoted(action)):
                 shot.action = "unmarked surface" if shot.blank_paper else "indecipherable writing"
         decisions[key] = shot
-        life_candidates = _admit_binding(shot, m.binding, sentences)
+        binding = _canonicalize_binding(m.binding, index)
+        if shot.source_ids and (binding is None or not binding.subjects):
+            binding = _recover_binding(spec, shot, sentences, index, specs) or binding
+        life_candidates = _admit_binding(shot, binding, sentences)
+        if shot.binding is None and shot.source_ids:
+            recovered = _recover_binding(spec, shot, sentences, index, specs)
+            if recovered is not None:
+                life_candidates = _admit_binding(shot, recovered, sentences)
         framed = f"{shot.action} {spec.action} {spec.shot}"
         if not shot.action or shot.binding is None:
             reason = "no drawable action" if not shot.action else "unresolved subject binding"
@@ -1512,7 +1713,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             )
         )
     if panels:
-        casts = await _stage_shots(state, chat, panels, decisions, names, sentences.keys())
+        casts = await _stage_shots(state, chat, panels, decisions, names, sentences.keys(), index)
         portraits = []
         for panel in panels:
             key = panel["panel_id"]

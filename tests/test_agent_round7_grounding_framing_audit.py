@@ -152,7 +152,8 @@ def test_one_malformed_stage_row_does_not_fail_the_sibling_panel(tmp_path):
 
     _, _, grounded = ground(tmp_path, SOURCE, panels, handler)
     assert grounded[0].shot_decision.complete
-    assert not grounded[1].shot_decision.complete
+    assert grounded[1].shot_decision.complete
+    assert list(grounded[1].shot_decision.people) == ["porter"]
 
 
 def test_secondary_nonverbatim_blocking_span_is_pruned(tmp_path):

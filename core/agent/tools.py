@@ -4199,10 +4199,10 @@ _WIDER_REDRAW = re.compile(
     r"|脸和肩|面部和肩|半身"
 )
 _FULL_BODY_POSE = re.compile(
-    r"(?i)\b(?:sits?|sitting|seated|stands?|standing|leans?|leaning|"
+    r"(?i)\b(?:sits?|sitting|seated|stands?|standing|leans?(?:\s+back)?|leaning|"
     r"lies|lying|kneels?|kneeling|walks?|walking|runs?|running|"
     r"crouch(?:es|ing)?)\b"
-    r"|坐|站|靠|躺|跪|走|跑|蹲"
+    r"|坐|站|躺|跪|走|跑|蹲|倚靠|靠背椅|往.{0,8}一靠"
 )
 
 

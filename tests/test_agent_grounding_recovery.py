@@ -252,7 +252,8 @@ def test_missing_stage_row_retries_only_the_absent_panel(tmp_path):
     ground(state, chat, left, right)
     assert chat.calls["stage_shots"] == 2
     assert left.shot_decision.complete
-    assert not right.shot_decision.complete
+    assert right.shot_decision.complete
+    assert list(right.shot_decision.people) == ["Nori"]
 
 
 @pytest.mark.parametrize("bad", ["not-json", "{}", "null", "42"])
@@ -287,6 +288,12 @@ def test_required_identity_and_ranges_are_not_repaired(tmp_path, field, value):
         return dict(shots=rows)
 
     chat.changes[step] = broken
+    if field == "binding" and value is None:
+        ground(state, chat, panel)
+        assert panel.shot_decision is not None
+        assert not panel.shot_decision.complete
+        assert panel.shot_decision.disagreement == "unresolved subject binding"
+        return
     with pytest.raises(grounding.GroundingFailure, match=field):
         ground(state, chat, panel)
     assert chat.calls[step] == 2 and panel.shot_decision is None

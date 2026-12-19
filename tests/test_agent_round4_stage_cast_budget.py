@@ -132,7 +132,8 @@ def test_unrecovered_stage_panel_does_not_fail_the_whole_batch(tmp_path):
     _, chat, grounded = ground(tmp_path, SOURCE, panels, handler)
     assert chat.calls.count("stage_shots") == 2
     assert grounded[0].shot_decision.complete
-    assert not grounded[1].shot_decision.complete
+    assert grounded[1].shot_decision.complete
+    assert list(grounded[1].shot_decision.people) == ["porter"]
 
 
 def test_stage_shots_never_spends_four_retries_on_one_gap(tmp_path):
