@@ -831,6 +831,7 @@ def _planned_names(spec: PagePanelSpec, index: dict[str, str]) -> list[str]:
 
 _LIFE_STAGES = {"child", "teen", "adult", "elder"}
 _GROUND_BATCH = 4
+_BATCH_MALFORMED_RETRIES = 1
 
 
 def _planned_stages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, str]:
@@ -1056,36 +1057,30 @@ def _reconcile_bound_marks(
             person.stage = _stage_for_age(person.age)
 
 
-def _wide_panel(panel: dict) -> bool:
-    role = (panel.get("planned_role") or "").casefold()
-    framing = (panel.get("shot") or "").casefold()
-    return role in {"establishing", "transition"} or any(
-        token in framing for token in ("wide", "establish", "long")
-    )
-
-
 def _reconcile_staging_subjects(
     shot: ShotDecision,
     cast: Cast,
     panel: dict,
     directory: dict | None,
 ) -> Cast:
-    """Align establishing extras so a background figure cannot deadlock the panel."""
+    """Drop unplanned staging extras, and bind planned extras, on every shot type."""
     expected = {subject.name for subject in shot.binding.subjects}
     visible = [person for person in cast.people if person.seen in shot.source_ids]
     extras = [person for person in visible if person.name.strip() not in expected]
-    if not extras or not _wide_panel(panel):
+    if not extras:
         return cast
     planned = set(panel.get("planned_characters") or [])
+    staged_names = {person.name.strip() for person in visible}
+    bound_present = expected <= staged_names
     drop: set[str] = set()
     added = False
     for person in extras:
         name = person.name.strip()
-        if name in planned:
+        if name in planned and bound_present:
             shot.binding.subjects.append(ActionSubject(name=name))
             expected.add(name)
             added = True
-        elif _wide_panel(panel):
+        elif name not in planned and bound_present:
             drop.add(name)
     if added:
         panel["life_candidates"] = {
@@ -1110,7 +1105,8 @@ def _recover_binding(
     """Bind a grounded panel from its planned cast when locate left binding empty."""
     if not shot.source_ids:
         return None
-    planned = _planned_names(spec, index)
+    own = _planned_names(spec, index)
+    planned = list(own)
     if not planned:
         for neighbor in neighbors:
             planned.extend(name for name in _planned_names(neighbor, index) if name not in planned)
@@ -1127,6 +1123,8 @@ def _recover_binding(
             narrator_span=pronoun,
             subjects=[ActionSubject(name=narrator, reference="narrator")],
         )
+    if own:
+        return ShotBinding(subjects=[ActionSubject(name=name) for name in own])
     if len(planned) == 1:
         return ShotBinding(subjects=[ActionSubject(name=planned[0])])
     return None
@@ -2610,14 +2608,42 @@ async def _ground_looks(state, chat, portraits, decisions):
             _describe(decisions[key], panel["facts"], verified[key].checks)
 
 
+def _batch_already_grounded(state: AgentState, spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    return bool(shot and shot.complete and current(state, spec))
+
+
 async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
-    """Commit a batch atomically. A failed call cannot publish a half-grounded cast."""
+    """Ground panels in batches. Retry only a malformed batch; keep finished ones."""
     if not specs:
+        return
+    pending = [spec for spec in specs if not _batch_already_grounded(state, spec)]
+    if not pending:
+        return
+    if len(pending) != len(specs):
+        await ground_shots(state, pending, chat)
         return
     if len(specs) > _GROUND_BATCH:
         for start in range(0, len(specs), _GROUND_BATCH):
             await ground_shots(state, specs[start : start + _GROUND_BATCH], chat)
         return
+    last_error = None
+    for attempt in range(_BATCH_MALFORMED_RETRIES + 1):
+        try:
+            await _ground_batch(state, specs, chat)
+            return
+        except GroundingFailure as exc:
+            last_error = exc
+            if not exc.malformed or attempt >= _BATCH_MALFORMED_RETRIES:
+                raise
+            if state.remaining_chats() == 0:
+                raise
+    if last_error is not None:
+        raise last_error
+
+
+async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
+    """Commit a batch atomically. A failed call cannot publish a half-grounded cast."""
     state.require_grounding = True
     source = state.read_text() or state.source_text
     spans = _sentences(source)
@@ -2795,6 +2821,28 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
                 _propagate_grounded_marks(state, shot)
     for spec in specs:
         shot = decisions[spec.panel_id]
+        if (
+            not shot.complete
+            and shot.source_ids
+            and shot.action
+            and (shot.binding is None or not shot.binding.subjects)
+        ):
+            recovered = _recover_binding(spec, shot, sentences, index, specs)
+            if recovered is not None and recovered.subjects:
+                _admit_binding(shot, recovered, sentences)
+                shot.disagreement = ""
+                for subject in shot.binding.subjects:
+                    if subject.name in shot.people:
+                        continue
+                    age, stage = _known_person_marks(state, subject.name, shot.timeline)
+                    person = _fallback_person(subject.name, shot, age=age, stage=stage)
+                    shot.people[subject.name] = PanelPerson(
+                        timeline=shot.timeline,
+                        label=subject.name,
+                        stage=person.stage,
+                        age=person.age,
+                    )
+                shot.complete = bool(shot.people)
         if shot.complete:
             _reconcile_bound_marks(state, spec, shot, index, names)
             retain_counted_props(shot)

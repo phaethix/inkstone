@@ -160,8 +160,8 @@ def test_plan_persists_cast_and_redraw_reuses_it(monkeypatch, tmp_path):
     assert art.redraw_requested and not art.consistent
     asyncio.run(_render(state, image, "kite", "", redraw=True))
     assert "stage: child" in art.prompt
-    # Freckles are the child card, not a sentence of this moment.
-    assert "freckles" not in art.prompt
+    # The child-stage face lock is the canonical appearance for this panel.
+    assert "freckles" in art.prompt
     assert image.calls == 2
 
 

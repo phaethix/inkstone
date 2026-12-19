@@ -241,7 +241,7 @@ def test_missing_required_row_fails_atomically(tmp_path):
     chat.changes["locate_shots"] = lambda rows, _: dict(shots=rows[:1])
     with pytest.raises(grounding.GroundingFailure, match="locate_shots"):
         ground(state, chat, left, right)
-    assert chat.calls["locate_shots"] == 2 and chat.calls["describe_shots"] == 0
+    assert chat.calls["locate_shots"] == 4 and chat.calls["describe_shots"] == 0
     for panel in (left, right):
         assert panel.shot_decision is panel.resolved_cast is None
         with pytest.raises(ValueError, match="ground"):
@@ -267,7 +267,7 @@ def test_wrong_container_twice_is_not_an_empty_cast(tmp_path, bad):
     chat.changes["stage_shots"] = lambda rows, _: dict(shots=bad)
     with pytest.raises(grounding.GroundingFailure, match="list_type"):
         ground(state, chat, panel)
-    assert state.chat_calls == 3 and panel.shot_decision is None
+    assert state.chat_calls == 6 and panel.shot_decision is None
 
 
 @pytest.mark.parametrize(
@@ -301,7 +301,7 @@ def test_required_identity_and_ranges_are_not_repaired(tmp_path, field, value):
         return
     with pytest.raises(grounding.GroundingFailure, match=field):
         ground(state, chat, panel)
-    assert chat.calls[step] == 2 and panel.shot_decision is None
+    assert chat.calls[step] == 4 and panel.shot_decision is None
 
 
 def test_invalid_life_address_is_not_promoted_to_a_stage_or_look(tmp_path):

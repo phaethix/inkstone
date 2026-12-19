@@ -161,7 +161,10 @@ reject any unrequested foreground or focal person. Do not set cast_supported
 false merely because distant unnamed background passersby appear.
 Reconcile age and stage
 against the structured visible_people inventory: do not claim a child-inventoried
-subject was drawn as an adult. Never assume the prompt was drawn."""
+subject was drawn as an adult. When a grounded age is in the tween or early-teen
+band, treat child and teen as compatible and judge age by relative stature and
+facial maturity compared with any adult in the same frame. A genuine
+adult-versus-child mismatch is still a defect. Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -405,14 +408,22 @@ def inventory_issues(
         if not person.focus:
             observed_stage = (observation.apparent_stage or "").strip()
             if person.stage and observed_stage and observed_stage != person.stage:
-                if conflict != "stage":
-                    categories.add("stage_unconfirmed")
-                issues.append(f"{name}: stage not confirmed")
+                if not tween_stages_compatible(person, observed_stage):
+                    if conflict != "stage":
+                        categories.add("stage_unconfirmed")
+                    issues.append(f"{name}: stage not confirmed")
             elif person.stage and not observed_stage and not faceless:
                 if conflict != "stage":
                     categories.add("stage_unconfirmed")
                 issues.append(f"{name}: stage not confirmed")
-            stage_matches = bool(person.stage and observed_stage and observed_stage == person.stage)
+            stage_matches = bool(
+                person.stage
+                and observed_stage
+                and (
+                    observed_stage == person.stage
+                    or tween_stages_compatible(person, observed_stage)
+                )
+            )
             if (
                 not faceless
                 and person.age is not None
@@ -547,6 +558,17 @@ def _observed_life_stages(low: int, high: int) -> set[str]:
     return {_life_stage_for_age(age) for age in range(low, high + 1)}
 
 
+_TWEEN_AGES = range(11, 16)
+
+
+def tween_stages_compatible(person: PanelPerson, stage: str) -> bool:
+    """Child and teen labels can both fit a grounded tween or early-teen age."""
+    observed = (stage or "").casefold().strip()
+    if person.age is None or person.age not in _TWEEN_AGES:
+        return False
+    return person.stage in YOUNG and observed in YOUNG
+
+
 def _life_stage_mismatch(person: PanelPerson, low: int, high: int) -> bool:
     stated = _stated_life_stage(person)
     if not stated:
@@ -556,6 +578,14 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int) -> bool:
         return "elder" not in observed and "adult" not in observed
     if stated == "adult":
         return observed.isdisjoint({"adult", "elder"})
+    if (
+        person.age is not None
+        and person.age in _TWEEN_AGES
+        and stated in YOUNG
+        and observed
+        and observed <= YOUNG
+    ):
+        return False
     return stated not in observed
 
 
@@ -564,7 +594,8 @@ def appearance_conflict(
 ) -> str:
     stage = (visible.apparent_stage or "").casefold().strip()
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
-        return "stage"
+        if not tween_stages_compatible(person, stage):
+            return "stage"
     ages = _age_range(str(visible.apparent_age))
     if ages:
         low, high = ages

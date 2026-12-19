@@ -50,7 +50,8 @@ class Ridge:
             key = panel["panel_id"]
             at = 2 if key == "climb" else 1
             if step == "locate_shots":
-                if len(self.locates) > 1:
+                recheck = any("staged_subjects" in panel for panel in panels)
+                if recheck and key in self.recheck:
                     row = self.recheck[key]
                 else:
                     row = moment(["Vela"] if key == "solo" else PAIR, at)
@@ -145,7 +146,7 @@ def test_malformed_recheck_is_single_and_atomic(tmp_path):
     state = AgentState(out_dir=str(tmp_path), source_text=SOURCE)
     with pytest.raises(grounding.GroundingFailure) as raised:
         asyncio.run(grounding.ground_shots(state, panels, reader))
-    assert raised.value.malformed and len(reader.locates) == 2
+    assert raised.value.malformed and len(reader.locates) == 4
     assert all(p.shot_decision is None and p.resolved_cast is None for p in panels)
 
 

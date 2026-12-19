@@ -70,6 +70,7 @@ from core.agent.panel_review import (
     stage_claim_defect,
     staged_figure_count,
     subject_issues,
+    tween_stages_compatible,
     wide_public_shot,
 )
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
@@ -297,6 +298,10 @@ The panel's own time and each person's own stage are the authority:
 - Each named person has a stage in the panel (child, teen, adult, elder, or
   unstated). Judge that person at that stage. Do not apply one person's stage to
   another person who happens to share a gender or be in the same scene.
+- When a grounded age is in the tween or early-teen band, child and teen are
+  compatible labels for that same person. Judge each figure's age and stage by
+  relative stature and facial maturity compared with any adult in the same
+  frame. A genuine adult-versus-child mismatch is still a defect.
 - If the stated appearance gives hair, outfit, face or age for this person at
   this time, compare against it. If a detail is not stated, any reasonable
   choice is acceptable and is not a defect. Do not require a specific number,
@@ -3793,6 +3798,14 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
     return changed
 
 
+def _review_person(
+    state: AgentState, name: str, person: PanelPerson, shot: ShotDecision | None
+) -> PanelPerson:
+    if shot and shot.grounded:
+        return _with_bible_anchors(state, name, person)
+    return person
+
+
 def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
     """Put bible stage anchors on the draw prompt without rewriting the shot."""
     row = bible_row(state, name)
@@ -3802,6 +3815,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             if grounding._narrative_look(getattr(filled, field)):
                 setattr(filled, field, "")
         return filled
+    shared = filled.stage not in YOUNG
     for field, mapping, fallback in (
         ("face", row.stage_faces, row.face_lock),
         ("hair", row.stage_hair, row.hair_lock),
@@ -3809,18 +3823,25 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
     ):
         current = getattr(filled, field)
         narrative = grounding._narrative_look(current)
+        value = _timed_lock(mapping, fallback, filled, shared=shared)
+        if field in {"face", "hair"}:
+            if value and not grounding._narrative_look(value):
+                if field == "face":
+                    value = strip_age_phrases(value)
+                setattr(filled, field, value)
+            elif narrative:
+                setattr(filled, field, "")
+            continue
         if current and not narrative:
             continue
-        if not current and field != "face":
-            value = _timed_lock(mapping, fallback, filled, shared=True)
+        if not current:
+            locked = _timed_lock(mapping, fallback, filled, shared=True)
         elif narrative:
-            value = _timed_lock(mapping, fallback, filled, shared=True) or (
-                fallback if field == "face" else ""
-            )
+            locked = _timed_lock(mapping, fallback, filled, shared=True) or ""
         else:
             continue
-        if value and not grounding._narrative_look(value):
-            setattr(filled, field, value)
+        if locked and not grounding._narrative_look(locked):
+            setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
     return filled
@@ -4543,8 +4564,16 @@ _CAMERA_FRAMING = {
     "extreme_wide": "extreme wide shot (the environment dominates; any figures are small)",
     "wide": "wide shot",
     "medium": "medium shot",
-    "close": "close-up shot (tight crop on the subject, background secondary)",
-    "extreme_close": "extreme close-up (only the specified detail fills the frame)",
+    "close": (
+        "close-up shot (tight crop on the subject, background secondary); "
+        "tight framing on the face, hands, or named object; "
+        "no full-body or wide composition"
+    ),
+    "extreme_close": (
+        "extreme close-up (only the specified detail fills the frame); "
+        "tight framing on the named detail; "
+        "no full-body composition and no medium or wide composition"
+    ),
     "over_shoulder": "over-the-shoulder shot (look forward from just behind shoulder height)",
     "low_angle": "low angle (camera below the subject looking up)",
     "high_angle": "high angle (camera above the subject looking down)",
@@ -5039,12 +5068,19 @@ def _observation_matches_stage(observation: str, person: PanelPerson) -> bool:
     stages = {item.lower() for item in re.findall(r"(?i)\b(child|teen|adult|elder)\b", text)}
     ages = [int(number) for number in re.findall(r"\b(\d{1,3})\b", text)]
     if person.stage and stages and person.stage not in stages:
-        return False
+        if not any(tween_stages_compatible(person, stage) for stage in stages):
+            return False
     if person.age is not None:
         other = [age for age in ages if 0 < age < 120 and age != person.age]
         if other and person.age not in ages:
             return False
-    named_stage = bool(person.stage and person.stage in stages)
+    named_stage = bool(
+        person.stage
+        and (
+            person.stage in stages
+            or any(tween_stages_compatible(person, stage) for stage in stages)
+        )
+    )
     named_age = person.age is not None and person.age in ages
     if person.stage or person.age is not None:
         return named_stage or named_age
@@ -5457,7 +5493,8 @@ async def _review_image(
         draw_prompt = art.prompt
     appearance = (
         "\n".join(
-            f"- {person.label or name}: {_appearance(person, reviewing=True)}"
+            f"- {person.label or name}: "
+            f"{_appearance(_review_person(state, name, person, shot), reviewing=True)}"
             for name, person in cast.items()
         )
         or "- (no named character in the panel spec)"
@@ -6180,6 +6217,11 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     try:
         await grounding.ground_shots(state, specs, chat)
     except grounding.GroundingFailure as exc:
+        for spec in specs:
+            if spec.shot_decision and spec.shot_decision.grounded:
+                spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if state.pending_plan is not None:
+            state.pending_plan.pages = pages.model_copy(deep=True)
         return f"grounding failed: {exc}; draft saved, retry plan_pages or use replan=true"
     _keep_existing_plans(state, pages)
     state.pending_plan = None
@@ -6315,7 +6357,8 @@ def _inventory_confirms_stages(
             return False
         stage = (observation.apparent_stage or "").casefold().strip()
         if person.stage and stage not in {person.stage}:
-            return False
+            if not tween_stages_compatible(person, stage):
+                return False
     return True
 
 

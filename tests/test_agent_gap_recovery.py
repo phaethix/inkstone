@@ -75,7 +75,14 @@ def test_missing_shots_leaves_one_retry_across_resume(tmp_path, recover):
     assert "stage_shots: shots: missing" in result and "no repair was applied" in result
     assert "plan_pages" in result and "repair exhausted" not in result
     assert not state.partial_repair_used and state.pages.model_dump() == plan
-    assert [step for step, _, _ in chat.calls] == ["locate_shots", "stage_shots", "stage_shots"]
+    assert [step for step, _, _ in chat.calls] == [
+        "locate_shots",
+        "stage_shots",
+        "stage_shots",
+        "locate_shots",
+        "stage_shots",
+        "stage_shots",
+    ]
     assert "top-level" in chat.calls[-1][2] and "array" in chat.calls[-1][2]
     path = tmp_path / "resume.json"
     state.save(path)
