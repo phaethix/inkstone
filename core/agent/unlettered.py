@@ -22,10 +22,69 @@ _WRITING = re.compile(
 )
 
 
+_BLANK_SURFACE = re.compile(
+    r"(?i)\b(?:blank|unmarked)\b"
+    r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|marks)\b"
+    r"|\bnothing written\b"
+    r"|空白|没写字|没有字|无字|不写字"
+)
+_HANDWRITTEN_MARKS = re.compile(
+    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|brush strokes?|"
+    r"indecipherable (?:handwritten )?marks|written marks|shaky marks)\b"
+    r"|手写|笔迹|字迹|潦草|手写痕迹|无法辨认的[^。；;]{0,12}(?:手写|痕迹|笔迹)"
+)
+_BLANK_PHRASE = re.compile(
+    r"(?i)(?:,\s*)?(?:the\s+)?(?:page|paper|surface|sheet|note|chart)?\s*"
+    r"(?:is\s+|was\s+)?(?:completely\s+)?(?:blank|unmarked)\b"
+    r"|纸面为空白|为空白|空白"
+)
+
+
 def depicts_writing(text: str) -> bool:
     # "the letter writer" is a person, not a letter in the picture.
     text = re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", text)
     return bool(_WRITING.search(text))
+
+
+def blank_surface_claim(text: str) -> bool:
+    return bool(_BLANK_SURFACE.search(text or ""))
+
+
+def handwritten_marks(text: str) -> bool:
+    return bool(_HANDWRITTEN_MARKS.search(text or ""))
+
+
+def surface_is_blank(
+    action: str = "",
+    setting: str = "",
+    source: str = "",
+    *,
+    flagged: bool = False,
+    extra: str = "",
+) -> bool:
+    """A handwritten or otherwise marked page is not a required blank surface.
+
+    An explicit blank source still wins over decorative marks invented later.
+    """
+    source = source or ""
+    drawn = f"{action} {setting} {extra}"
+    if blank_surface_claim(source) and not handwritten_marks(source):
+        return True
+    if handwritten_marks(drawn) or handwritten_marks(source):
+        return False
+    return bool(flagged or blank_surface_claim(drawn) or blank_surface_claim(source))
+
+
+def without_blank_claims(text: str) -> str:
+    """Drop contradictory blank-surface wording from a written page."""
+    original = text or ""
+    if not _BLANK_PHRASE.search(original):
+        return original
+    cleaned = _BLANK_PHRASE.sub(" ", original)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+,", ",", cleaned)
+    cleaned = re.sub(r",\s*,", ",", cleaned)
+    return cleaned.strip(" ,;:")
 
 
 def unquoted(text: str) -> str:

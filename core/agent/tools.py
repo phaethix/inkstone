@@ -50,6 +50,7 @@ from core.agent.panel_review import (
     ReviewFailure,
     VisiblePerson,
     _stage_visible,
+    allowed_unnamed_people,
     appearance_conflict,
     has_excess_people,
     has_unplanned_text,
@@ -58,6 +59,7 @@ from core.agent.panel_review import (
     observed_people,
     prompt_conflicts,
     review_call,
+    staged_figure_count,
     subject_issues,
 )
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
@@ -83,6 +85,7 @@ from core.agent.staging import (
     YOUNG,
     Subject,
     bind_stages,
+    body_part_visible,
     depicted_subjects,
     mentions,
     named_ages,
@@ -107,7 +110,13 @@ from core.agent.state import (
     now_iso,
 )
 from core.agent.unlettered import art_only as _art_only
-from core.agent.unlettered import depicts_writing, unquoted, visual_text
+from core.agent.unlettered import (
+    depicts_writing,
+    surface_is_blank,
+    unquoted,
+    visual_text,
+    without_blank_claims,
+)
 from core.api.provider_error import ProviderHTTPError
 from core.comic.export import ExportEngine
 from core.comic.interventions import append_intervention
@@ -298,7 +307,8 @@ Request a redraw when:
   child/teen or to a past scene that has no stated age;
 - an extra person appears who is not in the named cast and is not staged by the
   action. Set ``extra_person`` to true; do not remove a person the action
-  actually stages.
+  actually stages. Include a visible hand, thumb or other body part as a person.
+  Do not list a reflection in glass or a mirror as a person.
 - for a CJK or mixed source, set ``latin_handwriting`` true ONLY when the
   pixels show clearly recognizable Western/Latin cursive letterforms, even if
   no complete word is readable. Set it false for CJK-style strokes or abstract,
@@ -717,12 +727,6 @@ _HIDE_HEAD_NOTE_RE = re.compile(
     r"|\b(?:in|into)\s+(?:deep\s+)?shadow\b|\bshadowed\b"
     r"|遮住.{0,12}(?:头|脸|头发)|(?:头|脸|头发).{0,12}(?:阴影|遮住|藏起)|阴影"
 )
-_BLANK_PAPER_RE = re.compile(
-    r"(?i)\b(?:blank|unmarked)\b"
-    r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|marks)\b"
-    r"|\bnothing written\b"
-    r"|空白|没写字|没有字|无字|不写字"
-)
 _PRINT_MEDIA = re.compile(
     r"(?i)(?:papers?|books?)\b|\b(?:print(?:ed|ing)?|pages?|broadsheets?|magazines?|"
     r"posters?|pamphlets?|flyers?|leaflets?|periodicals?|headlines?|signage|signs?)\b"
@@ -742,13 +746,52 @@ _SCRIPT_RULE = (
 
 def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
     """The panel itself asks for blank paper, an unmarked prop, or no writing."""
-    blob = " ".join(
-        part for part in (spec.action, spec.setting_ref, spec.lettering_notes, note) if part
-    )
     shot = spec.shot_decision
+    action = spec.action
+    setting = spec.setting_ref
+    source = spec.source_beat or ""
+    flagged = False
+    extra = " ".join(part for part in (spec.lettering_notes, note) if part)
     if shot and shot.grounded:
-        blob = unquoted(f"{blob} {shot.action} {shot.setting}")
-    return bool(_BLANK_PAPER_RE.search(blob))
+        # The frozen shot is the authority. A planner line that only asked for
+        # handwriting is not evidence that a rewritten blank chart is marked.
+        action = unquoted(shot.action)
+        setting = unquoted(shot.setting)
+        source = shot.source_beat or source
+        flagged = shot.blank_paper
+    else:
+        extra = " ".join(part for part in (spec.action, extra) if part)
+    return surface_is_blank(action, setting, source, flagged=flagged, extra=extra)
+
+
+def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
+    """Prompt and review share one reconciled action, setting and blank flag."""
+    blank = _requires_blank_paper(spec)
+    action = shot.action
+    setting = shot.setting
+    if not blank:
+        action = without_blank_claims(action) or action
+        setting = without_blank_claims(setting) or setting
+    return action, setting, blank
+
+
+def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) -> str:
+    framed = shot.action or action
+    if shot.people:
+        named = ", ".join(tags.values())
+        if staged_figure_count(framed):
+            return (
+                f"named people in the image: {named}; "
+                "other figures only as the action stages them; no other people"
+            )
+        return "the only people in the image are: " + named
+    if (
+        body_part_visible(framed)
+        or staged_figure_count(framed)
+        or allowed_unnamed_people(shot, framed)
+    ):
+        return "show only the body parts or figures the action requires; no other people"
+    return "no people in the image; scenery only"
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -3970,8 +4013,19 @@ def _redraw_correction(
         return ""
     checks = art.review_checks
     instructions = []
+    framed = action
     if identities:
-        instructions.append("show exactly the specified people once each, no others")
+        if staged_figure_count(framed):
+            instructions.append(
+                "show exactly the specified named people once each, "
+                "plus only figures the action stages"
+            )
+        else:
+            instructions.append("show exactly the specified people once each, no others")
+    elif body_part_visible(framed) or staged_figure_count(framed):
+        instructions.append(
+            "show the body part or figures the action requires; do not add other people"
+        )
     else:
         instructions.append("keep the entire frame free of people")
     if checks.get("cast_mismatch") or checks.get("extra_person") or checks.get("missing_named"):
@@ -4034,14 +4088,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
         identities.append(identity)
         parts.append(f"identity: {identity}")
-    if shot.people:
-        parts.append("the only people in the image are: " + ", ".join(tags.values()))
-    else:
-        parts.append("no people in the image; scenery only")
     # Older checkpoints may still contain literal lettering in either field.
-    setting = visual_text(neutral(shot.setting))
-    action = visual_text(neutral(_camera_action(spec, shot)))
-    blank = shot.blank_paper or _requires_blank_paper(spec)
+    drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+    camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
+    setting = visual_text(neutral(drawn_setting))
+    action = visual_text(neutral(_camera_action(spec, camera_shot)))
+    parts.append(_people_constraint(shot, tags, action))
     correction = _redraw_correction(state.panel(spec.panel_id), action, setting, identities, blank)
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
@@ -4659,9 +4711,15 @@ async def _review_image(
         shot = camera_view(shot)
     cast = shot.people if shot else {}
     if shot and shot.grounded:
-        action, setting, source_beat = _camera_action(spec, shot), shot.setting, shot.source_beat
+        drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+        camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
+        action, setting, source_beat = (
+            _camera_action(spec, camera_shot),
+            drawn_setting,
+            shot.source_beat,
+        )
         draw_prompt = "Use the stated shot, not any earlier draw prompt."
-        if shot.blank_paper or _requires_blank_paper(spec):
+        if blank:
             draw_prompt += " The blank surface must be completely unmarked."
     else:
         action = _without_style_bans(_art_only(shot.action if shot else ""), state.style_guide)
@@ -4681,6 +4739,12 @@ async def _review_image(
     characters_line = ", ".join(person.label or name for name, person in cast.items()) or "(none)"
     if spec and spec.staged_roles:
         characters_line += "; the action also stages: " + ", ".join(spec.staged_roles)
+    elif (
+        shot
+        and shot.grounded
+        and (staged_figure_count(action) or (not cast and body_part_visible(action)))
+    ):
+        characters_line += "; include every body part or unnamed figure the action stages"
     messages = [
         {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
         {
@@ -5393,8 +5457,11 @@ async def _compare_art(
     report = await _review_image(chat, state, art, image=image, reserve=reserve)
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
+    drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
+    camera.action = drawn_action
+    camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
-    camera.blank_paper = shot.blank_paper or _requires_blank_paper(spec)
+    camera.blank_paper = blank
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
     defects = report._defects
     issues = inventory_issues(
@@ -5409,8 +5476,23 @@ async def _compare_art(
     if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
         defects.add("readable_text")
         issues.append("readable text in unlettered art")
+    observed = "; ".join(
+        part for part in (report.note, report.visible_action, *report.issues) if part
+    )
+    cjk_or_abstract = bool(
+        re.search(
+            r"(?i)\b(?:cjk|chinese-style|chinese style|abstract|indecipherable)\b"
+            r"|汉字|中文|毛笔|手写痕迹",
+            observed,
+        )
+    ) and not _has_unnegated_match(_LATIN_HANDWRITING_NOTE_RE, observed)
+    if inspection.handwriting == "latin_cursive":
+        report.latin_handwriting = True
+    elif inspection.handwriting in {"cjk", "abstract"}:
+        report.latin_handwriting = False
+    elif inspection.handwriting is None and cjk_or_abstract:
+        report.latin_handwriting = False
     if inspection.handwriting is not None:
-        report.latin_handwriting = inspection.handwriting == "latin_cursive"
         if camera.blank_paper:
             defects.add("blank_surface_marks")
             issues.append("marks on a required blank surface")

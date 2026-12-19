@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from core.agent.budget import ChatBudgetExceeded, provider_stop
 from core.agent.gates import alias_is_blocked, is_pronoun_alias
-from core.agent.staging import BODY, YOUNG, mentions
+from core.agent.staging import BODY, YOUNG, body_part_visible, mentions
 from core.agent.state import AgentState, BibleCharacter
 from core.api import ToolArgumentsError, ToolCallMissing
 from core.api.provider_error import ProviderHTTPError
@@ -137,8 +137,14 @@ Never demand legible handwriting. Check required unmarked surfaces separately.
 Classify handwriting from the pixels alone: latin_cursive only for clearly
 recognizable Western cursive letterforms even if no word is readable, abstract
 for indecipherable marks without identifiable script, cjk for CJK-style strokes,
-null otherwise. Abstract marks are not a script defect, but any marks
-on a required blank surface are a defect. Never assume the prompt was drawn."""
+null otherwise. Do not infer Latin script from a Western setting, era or period.
+Dense CJK-style manuscript strokes are cjk even when individual characters are
+unreadable. Looped or connected marks that are not recognizable Latin letterforms
+are abstract, not latin_cursive. Abstract marks are not a script defect, but any
+marks on a required blank surface are a defect. A handwritten or otherwise marked
+page is not a blank surface. A visible body part required by the action is a
+depicted person. An unnamed figure the action itself stages is supported. A
+reflection in glass or a mirror is not a person. Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding"})
     messages = [
         {"role": "system", "content": instructions},
@@ -201,6 +207,38 @@ def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) ->
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+_REFLECTION = re.compile(
+    r"(?i)\b(?:reflection|reflected|mirror(?:ed)?(?:\s+image)?)\b|倒影|反射|镜中"
+)
+_STAGED_FIGURE = re.compile(
+    r"(?i)(?<!any )\b(?:figures?|silhouettes?)\b"
+    r"|\b(?:blurred (?:moving )?(?:person|figure)|moving figure)\b"
+    r"|人影|身影|剪影"
+)
+_UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
+
+
+def is_reflection(person: VisiblePerson) -> bool:
+    blob = " ".join(
+        part
+        for part in (person.name, person.action, person.outfit, person.face, person.hair)
+        if part
+    )
+    return bool(_REFLECTION.search(blob))
+
+
+def staged_figure_count(action: str) -> int:
+    return len(_STAGED_FIGURE.findall(action or ""))
+
+
+def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
+    text = action or shot.action
+    allowed = staged_figure_count(text)
+    if not shot.people and body_part_visible(text):
+        allowed = max(allowed, 1)
+    return allowed
+
+
 def inventory_issues(
     shot: ShotDecision,
     visible: list[VisiblePerson],
@@ -225,14 +263,41 @@ def inventory_issues(
     if not inspection.observations_match:
         categories.add("observation_mismatch")
         issues.append("observations disagree with the image or shot")
-    seen = {_inventory_name(person.name, shot, state): person for person in visible}
-    if (
-        not inspection.people_match
-        or len(seen) != len(visible)
+    framed = [person for person in visible if not is_reflection(person)]
+    seen: dict[str, VisiblePerson] = {}
+    unnamed: list[VisiblePerson] = []
+    outsiders: list[VisiblePerson] = []
+    duplicates = False
+    for person in framed:
+        key = _inventory_name(person.name, shot, state)
+        if key:
+            if key in seen:
+                duplicates = True
+            seen[key] = person
+            continue
+        label = person.name.strip().casefold()
+        if label in _UNKNOWN_PERSON or _STAGED_FIGURE.search(person.action or ""):
+            unnamed.append(person)
+        else:
+            outsiders.append(person)
+    allowed = allowed_unnamed_people(shot, shot.action or action)
+    missing_body = (
+        not shot.people and body_part_visible(shot.action or action) and not unnamed and not seen
+    )
+    presence_mismatch = (
+        duplicates
+        or bool(outsiders)
         or seen.keys() != shot.people.keys()
-    ):
+        or len(unnamed) > allowed
+        or missing_body
+    )
+    explained = bool(unnamed) or len(framed) != len(visible)
+    if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
         issues.append("visible inventory does not confirm exactly the depicted people")
+    if missing_body:
+        categories.add("action_or_framing_mismatch")
+        issues.append("visible body part required by the shot is missing")
     for name, person in shot.people.items():
         observation = seen.get(name)
         if observation is None:

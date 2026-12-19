@@ -34,9 +34,17 @@ _PAST = re.compile(
 )
 _PRESENT = re.compile(r"\b(?:present(?:-day)?|now|today|currently)\b|现在|如今|今天|当下", re.I)
 BODY = re.compile(
-    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|arms?|feet|body|profile)\b"
-    r"|脸庞?|面孔|双眼|眼睛|手指|手掌|小手|双手|身体|身躯"
+    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|thumbs?|palms?|arms?|feet|profile)\b"
+    r"|(?<!half-)(?<!full-)\bbody\b"
+    r"|脸庞?|面孔|双眼|眼睛|手指|手掌|小手|双手|拇指|手部|身体|身躯"
 )
+
+
+def body_part_visible(text: str) -> bool:
+    """True when the framed action itself shows a body or body part."""
+    return bool(BODY.search(text or ""))
+
+
 _ROLE = re.compile(
     r"(?i)\b(?:schoolgirl|schoolboy|girl|boy|child|kid|son|daughter|teen(?:ager)?|adolescent)\b"
     r"|小?女孩|小?男孩|儿子|女儿|儿童|孩子|少女|少年"

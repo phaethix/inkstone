@@ -18,8 +18,15 @@ from pydantic import BaseModel, Field, ValidationError
 
 from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
 from core.agent.panel_review import _diagnostic
+from core.agent.staging import body_part_visible
 from core.agent.state import AgentState
-from core.agent.unlettered import depicts_writing, unquoted, visual_text
+from core.agent.unlettered import (
+    depicts_writing,
+    surface_is_blank,
+    unquoted,
+    visual_text,
+    without_blank_claims,
+)
 from core.comic.visual_bible import _stage_for_age
 from core.schemas import (
     ActionSubject,
@@ -213,9 +220,11 @@ Rewrite any inset, split-screen or picture-in-picture plan as one uninterrupted
 scene. A directory label is only an identifier, never a cue for activity or props.
 Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
 show only the physical surface with indecipherable marks or leave it blank.
-Leave visual_action null ONLY for an already faithful, unlettered visual paraphrase.
+A written or handwritten page is not blank merely because readable words were
+removed; keep indecipherable marks and set blank_paper false. Leave visual_action
+null ONLY for an already faithful, unlettered visual paraphrase.
 Never draw dialogue, lettering, an age statement, a feeling, or an offscreen narrator.
-Set setting to just the depicted environment, blank_paper true for unmarked surfaces.
+Set setting to just the depicted environment, blank_paper true only for unmarked surfaces.
 After locating the instant, determine grammatical voice ONLY from the selected
 sentences, outside dialogue. For third-person narration leave both viewpoint
 identities and spans empty; use reference=other. Never import a voice from the
@@ -1004,11 +1013,20 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             action = spec.action if m.visual_action is None else m.visual_action
             shot.action = visual_text(action)
             shot.setting = visual_text(m.setting)
-            shot.blank_paper = m.blank_paper
+            shot.blank_paper = surface_is_blank(
+                shot.action,
+                shot.setting,
+                shot.source_beat,
+                flagged=m.blank_paper,
+            )
+            if not shot.blank_paper:
+                shot.action = without_blank_claims(shot.action) or shot.action
+                shot.setting = without_blank_claims(shot.setting) or shot.setting
             if not shot.action and depicts_writing(unquoted(action)):
-                shot.action = "unmarked surface" if m.blank_paper else "indecipherable writing"
+                shot.action = "unmarked surface" if shot.blank_paper else "indecipherable writing"
         decisions[key] = shot
         life_candidates = _admit_binding(shot, m.binding, sentences)
+        framed = f"{shot.action} {spec.action} {spec.shot}"
         if not shot.action or shot.binding is None:
             reason = "no drawable action" if not shot.action else "unresolved subject binding"
             if not shot.source_ids:
@@ -1020,6 +1038,10 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             if not shot.source_ids and previous and not previous.complete:
                 shot.disagreement = previous.disagreement or reason
             logger.warning("Incomplete panel %r: %s", key, reason)
+            continue
+        if not shot.binding.subjects and body_part_visible(framed):
+            shot.disagreement = "a visible body part requires its owner in the framed cast"
+            logger.warning("Incomplete panel %r: %s", key, shot.disagreement)
             continue
         ids = sorted(set(shot.source_ids + shot.context_ids).union(*life_candidates.values()))
         panels.append(
