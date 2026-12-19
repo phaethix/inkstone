@@ -531,6 +531,11 @@ def _stated_life_stage(person: PanelPerson) -> str:
 def _age_slack(person: PanelPerson, low: int, high: int) -> int:
     young_stated = person.stage in YOUNG or (person.age is not None and person.age <= 19)
     young_seen = high <= 19
+    grown_stated = person.stage in {"adult", "elder"} or (
+        person.age is not None and person.age >= 20
+    )
+    if grown_stated and young_seen:
+        return 0
     if young_stated or young_seen:
         return _YOUNG_AGE_SLACK
     return _ADULT_AGE_SLACK
@@ -609,7 +614,6 @@ _BACK_VIEW = re.compile(
 _FACE_SHOWN = re.compile(
     r"(?i)\b(?:face|eyes?|profile|smiles?|grin(?:s|ning)?)\b|脸|面孔|眼睛|微笑"
 )
-_DETAIL_CROP = re.compile(r"(?i)extreme close-up|crop tightly to the named detail")
 
 
 def _stage_visible(action: str) -> bool:
@@ -635,7 +639,7 @@ def faceless_detail(action: str) -> bool:
     source = _FACE_HIDDEN.sub(" ", _CAMERA_CUE.sub(" ", text))
     if _FACE_SHOWN.search(source):
         return False
-    if _FACE_HIDDEN.search(text) or _BACK_VIEW.search(source) or _DETAIL_CROP.search(text):
+    if _BACK_VIEW.search(source) or _FACE_HIDDEN.search(source):
         return True
     return not _stage_visible(source)
 

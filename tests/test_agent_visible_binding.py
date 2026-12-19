@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from core.agent import grounding, tools
+from core.agent import grounding
 from core.agent.budget import CountingChat
 from core.agent.state import AgentState
 from core.schemas import ComicPagePlan, ComicPagePlanSet, PagePanelSpec
@@ -100,19 +100,12 @@ def test_one_visibility_recheck_only_for_overlisted_subjects(tmp_path):
     assert all(p["shot"] == "extreme_close" and p["disagreement"] for p in reader.locates[-1])
 
 
-def test_visible_omission_stays_blocked_and_feedback_survives_resume(tmp_path):
+def test_visible_omission_is_restored_when_the_planned_beat_names_them(tmp_path):
     reader = Ridge()
-    state, (climb, solo) = scene(tmp_path, reader, "climb", "solo")
-    assert not climb.complete and not climb.people and solo.complete
-    assert len(reader.locates) == 2
-    path = tmp_path / "saved.json"
-    state.save(path)
-    state = AgentState.load(path)
-    asyncio.run(tools._plan_pages(state, CountingChat(reader, state)))
-    repair = reader.locates[2]
-    assert len(repair) == 1 and repair[0]["panel_id"] == "climb"
-    assert "staged subjects" in repair[0]["disagreement"] and "Bex" in repair[0]["disagreement"]
-    assert state.partial_repair_used and not state.pages.pages[0].panels[0].shot_decision.complete
+    _, (climb, solo) = scene(tmp_path, reader, "climb", "solo")
+    assert climb.complete and set(climb.people) == {"Vela", "Bex"}
+    assert solo.complete
+    assert len(reader.stages) == 2
 
 
 @pytest.mark.parametrize(

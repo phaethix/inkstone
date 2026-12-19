@@ -4198,6 +4198,31 @@ _WIDER_REDRAW = re.compile(
     r"pull back|show (?:the )?faces?)\b"
     r"|脸和肩|面部和肩|半身"
 )
+_FULL_BODY_POSE = re.compile(
+    r"(?i)\b(?:sits?|sitting|seated|stands?|standing|leans?|leaning|"
+    r"lies|lying|kneels?|kneeling|walks?|walking|runs?|running|"
+    r"crouch(?:es|ing)?)\b"
+    r"|坐|站|靠|躺|跪|走|跑|蹲"
+)
+
+
+def _shot_text(spec: PagePanelSpec) -> str:
+    shot = spec.shot_decision
+    return " ".join(
+        filter(
+            None,
+            (
+                spec.action,
+                shot.action if shot else "",
+                shot.source_beat if shot else "",
+            ),
+        )
+    )
+
+
+def _full_posture_action(spec: PagePanelSpec) -> bool:
+    """A seated, standing or multi-step body action cannot be a headless crop."""
+    return bool(_FULL_BODY_POSE.search(_shot_text(spec)))
 
 
 def _multi_person_full_action(spec: PagePanelSpec) -> bool:
@@ -4206,15 +4231,32 @@ def _multi_person_full_action(spec: PagePanelSpec) -> bool:
     return len(people) > 1
 
 
+def _promoted_shot_token(spec: PagePanelSpec) -> str:
+    return "medium" if _multi_person_full_action(spec) else "close"
+
+
 def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     tokens = _camera_tokens(spec.shot)
-    if "extreme_close" in tokens and _multi_person_full_action(spec):
-        return ["medium" if token == "extreme_close" else token for token in tokens]
+    if "extreme_close" in tokens and (
+        _multi_person_full_action(spec) or _full_posture_action(spec)
+    ):
+        replacement = _promoted_shot_token(spec)
+        return [replacement if token == "extreme_close" else token for token in tokens]
     return tokens
 
 
 def _detail_frame(spec: PagePanelSpec) -> bool:
+    if _full_posture_action(spec):
+        return False
     return spec.role == "detail" or "extreme_close" in _effective_camera_tokens(spec)
+
+
+def _camera_prefix_tokens(action: str) -> tuple[list[str], str]:
+    prefix, separator, rest = (action or "").partition(";")
+    tokens = _camera_tokens(prefix)
+    if separator and tokens and all(token in PAGE_PLAN_SHOTS for token in tokens):
+        return tokens, rest.strip()
+    return [], action or ""
 
 
 def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> bool:
@@ -4234,12 +4276,12 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
             "crop tightly to the named detail; do not pull back to a half-body or full-body view; "
             "keep faces out of frame unless explicitly shown in the action"
         )
+    _, action = _camera_prefix_tokens(shot.action)
     if not cues:
-        return shot.action
-    # Blocking repairs already carry the camera token; faithful plans may not.
-    prefix, separator, rest = shot.action.partition(";")
-    action = rest.strip() if separator and _camera_tokens(prefix) == tokens else shot.action
-    return "; ".join([*cues, action])
+        return action or shot.action
+    # Blocking repairs already carry a camera token; drop a mismatched prefix
+    # so the prompt never mixes close-up, extreme_close and a detail crop.
+    return "; ".join([*cues, action or shot.action])
 
 
 def _redraw_correction(
@@ -4329,6 +4371,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     shot = camera_view(ensure_shot(state, spec))
     if not shot.complete:
         raise ValueError(f"{spec.panel_id}: no confirmed source moment; replan the panel")
+    _sync_shot_framing(state, spec)
+    shot = camera_view(spec.shot_decision or shot)
     tags, neutral = drawing_references(state, shot)
     visible_action = neutral(shot.action)
     parts = [style]
@@ -4981,6 +5025,9 @@ async def _review_image(
     found = _find_spec(state, art.panel_id)
     spec = found[1] if found else None
     shot = ensure_shot(state, spec) if spec else None
+    if spec is not None:
+        _sync_shot_framing(state, spec)
+        shot = spec.shot_decision or shot
     if shot and shot.grounded:
         shot = camera_view(shot)
     cast = shot.people if shot else {}
@@ -5061,18 +5108,39 @@ async def _review_image(
     )
 
 
+def _sync_shot_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -> None:
+    """Keep spec.shot, the grounded camera prefix and the crop cues in agreement."""
+    shot = spec.shot_decision
+    tokens = _camera_tokens(spec.shot)
+    prefix_tokens, body = _camera_prefix_tokens(shot.action if shot else "")
+    full = _full_posture_action(spec)
+    multi = _multi_person_full_action(spec)
+    wider = bool(_WIDER_REDRAW.search(note or ""))
+    changed = False
+    if "extreme_close" in tokens and (multi or full or wider):
+        replacement = "medium" if multi else "close"
+        spec.shot = ",".join(replacement if token == "extreme_close" else token for token in tokens)
+        tokens = _camera_tokens(spec.shot)
+        changed = True
+    elif "extreme_close" in prefix_tokens and (multi or full or wider) and not tokens:
+        spec.shot = _promoted_shot_token(spec)
+        tokens = _camera_tokens(spec.shot)
+        changed = True
+    if full and spec.role == "detail":
+        spec.role = "action"
+        changed = True
+    if shot is not None and prefix_tokens:
+        desired = _effective_camera_tokens(spec) or tokens or prefix_tokens
+        if prefix_tokens != desired:
+            shot.action = "; ".join(filter(None, [", ".join(desired), body]))
+            changed = True
+    if changed and shot is not None:
+        shot.inputs = grounding.fingerprint(state, spec, shot)
+
+
 def _align_panel_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -> None:
     """Keep extreme_close off multi-person action, and honor a wider redraw crop."""
-    tokens = _camera_tokens(spec.shot)
-    if "extreme_close" not in tokens:
-        return
-    multi = _multi_person_full_action(spec)
-    if not multi and not _WIDER_REDRAW.search(note or ""):
-        return
-    replacement = "medium" if multi else "close"
-    spec.shot = ",".join(replacement if token == "extreme_close" else token for token in tokens)
-    if spec.shot_decision is not None:
-        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+    _sync_shot_framing(state, spec, note)
 
 
 async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str) -> str:
@@ -5817,6 +5885,8 @@ async def _compare_art(
 ) -> PanelReview:
     """Inspect the same pixels twice against a frozen decision. Never restage in review."""
     shot = ensure_shot(state, spec)
+    _sync_shot_framing(state, spec)
+    shot = spec.shot_decision or shot
     report = await _review_image(chat, state, art, image=image, reserve=reserve)
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)

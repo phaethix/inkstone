@@ -486,15 +486,81 @@ class _InvalidBatch(ValueError):
     """Batch diagnostics contain no model-provided strings."""
 
 
+def _empty_seen(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _inferred_seen(person: dict, moment_ids: list[int]) -> int | None:
+    if not moment_ids:
+        return None
+    blocking = person.get("blocking")
+    if isinstance(blocking, list):
+        for fact in blocking:
+            if not isinstance(fact, dict):
+                continue
+            at = fact.get("at")
+            if type(at) is int and at in moment_ids:
+                return at
+    return moment_ids[0]
+
+
+def _fill_missing_seen(raw, panels):
+    """Default an omitted seen ID from the grounded moment or a blocking citation."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("shots"), list):
+        return raw
+    by_id = {panel.get("panel_id"): panel for panel in panels}
+    for row in raw["shots"]:
+        if not isinstance(row, dict):
+            continue
+        panel = by_id.get(row.get("panel_id"))
+        if not panel:
+            continue
+        moment_ids = [i for i in panel.get("moment_ids") or [] if type(i) is int]
+        people = row.get("people")
+        if not isinstance(people, list):
+            continue
+        for person in people:
+            if isinstance(person, dict) and _empty_seen(person.get("seen")):
+                inferred = _inferred_seen(person, moment_ids)
+                if inferred is not None:
+                    person["seen"] = inferred
+    return raw
+
+
+def _isolate_cast_rows(raw):
+    """Keep independently valid stage rows; drop only the malformed siblings."""
+    shots = raw.get("shots") if isinstance(raw, dict) else None
+    if not isinstance(shots, list):
+        return []
+    kept = []
+    for row in shots:
+        try:
+            kept.append(Cast.model_validate(_normalize(row, Cast), strict=True))
+        except ValidationError:
+            continue
+    return kept
+
+
 def _validated_rows(schema, raw, panels, source, *, partial=False):
     # A row array has only one possible envelope. Never guess the shape of
     # an object missing "shots", even when there is only one panel.
     raw = _container(raw, list)
     if isinstance(raw, list) and all(isinstance(row, dict) for row in raw):
         raw = {"shots": raw}
-    rows = schema.model_validate(_normalize(raw, schema), strict=True).shots
+    if schema is Casts:
+        raw = _fill_missing_seen(raw, panels)
+    try:
+        rows = schema.model_validate(_normalize(raw, schema), strict=True).shots
+    except ValidationError:
+        if not (partial and schema is Casts):
+            raise
+        rows = _isolate_cast_rows(raw)
+        if not rows:
+            raise
     expected = {panel["panel_id"] for panel in panels}
     result = {}
+    isolated = partial and schema is Casts
+    isolated_error = None
     for index, row in enumerate(rows):
         if row.panel_id not in expected or row.panel_id in result:
             raise _InvalidBatch(f"shots.{index}.panel_id: unknown_or_duplicate")
@@ -507,12 +573,22 @@ def _validated_rows(schema, raw, panels, source, *, partial=False):
             if row.binding and any(not person.name.strip() for person in row.binding.subjects):
                 raise _InvalidBatch(f"shots.{index}.binding.subjects.name: empty")
         if isinstance(row, Cast):
+            bad = ""
             for pos, person in enumerate(row.people):
                 if not person.name.strip():
-                    raise _InvalidBatch(f"shots.{index}.people.{pos}.name: empty")
+                    bad = f"shots.{index}.people.{pos}.name: empty"
+                    break
                 if person.seen not in source:
-                    raise _InvalidBatch(f"shots.{index}.people.{pos}.seen: invalid_source_id")
+                    bad = f"shots.{index}.people.{pos}.seen: invalid_source_id"
+                    break
+            if bad:
+                if isolated:
+                    isolated_error = isolated_error or bad
+                    continue
+                raise _InvalidBatch(bad)
         result[row.panel_id] = row
+    if isolated and isolated_error and not result:
+        raise _InvalidBatch(isolated_error)
     for key in expected - result.keys():
         if schema is Descriptions:
             result[key] = Description(panel_id=key, facts=[])
@@ -792,6 +868,38 @@ def _drop_absent_people(shot: ShotDecision, cast: Cast, directory: dict | None) 
     return filtered
 
 
+def _backfill_omitted_subjects(
+    shot: ShotDecision, cast: Cast, directory: dict | None, planned_action: str = ""
+) -> Cast:
+    """Restore a bound participant that staging omitted but the planned beat still shows."""
+    if shot.binding is None or not shot.source_ids:
+        return cast
+    staged = {person.name.strip() for person in cast.people if person.seen in shot.source_ids}
+    bound = [subject.name for subject in shot.binding.subjects]
+    if not staged or staged - set(bound) or set(bound) <= staged:
+        return cast
+    planned = planned_action or shot.action or ""
+    added = []
+    for name in bound:
+        if name in staged or not _named_in_moment(name, planned, directory):
+            continue
+        person = Depiction(
+            name=name,
+            seen=shot.source_ids[0],
+            life=[
+                LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None)
+                for at in shot.source_ids
+            ],
+        )
+        if physically_staged(person, shot, directory):
+            added.append(person)
+    if not added:
+        return cast
+    filled = cast.model_copy(deep=True)
+    filled.people = [*filled.people, *added]
+    return filled
+
+
 class _StageCallCap:
     """Count stage_shots calls so one grounding pass cannot spend four retries.
 
@@ -851,6 +959,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
                 disputed.append({**panel, "disagreement": "shots.panel_id: missing_required_panel"})
                 continue
             cast = _drop_absent_people(shot, casts[key], directory)
+            _prune_blocking(shot, cast, panel)
             casts[key] = cast
             _apply_voice(shot, cast)
             panel["binding"] = shot.binding.model_dump()
@@ -870,6 +979,22 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
     if panels and state.remaining_chats() != 0:
         reconciled = await _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
         confirmed.update(reconciled)
+    for panel in panels:
+        key = panel["panel_id"]
+        if key in confirmed or key not in casts:
+            continue
+        shot = decisions[key]
+        cast = _backfill_omitted_subjects(
+            shot, casts[key], directory, panel.get("planned_action", "")
+        )
+        if cast is casts[key]:
+            continue
+        _prune_blocking(shot, cast, panel)
+        if _disagreement(shot, cast) or _blocking_error(shot, cast, panel):
+            continue
+        casts[key] = cast
+        _apply_blocking(shot, cast, panel)
+        confirmed[key] = cast
     for panel in panels:
         key = panel["panel_id"]
         if key in confirmed:
@@ -899,6 +1024,7 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
             continue
         candidate = shot.model_copy(deep=True)
         candidate.binding.subjects = [s for s in candidate.binding.subjects if s.name in staged]
+        _prune_blocking(candidate, cast, panel)
         if _disagreement(candidate, cast) or _blocking_error(candidate, cast, panel):
             continue
         candidates[key] = candidate
@@ -976,6 +1102,50 @@ def _citation_failure(disagreement: str) -> bool:
     }
 
 
+def _recovered_span(span: str, sentence: str) -> str:
+    """Keep a verbatim citation, or recover a whitespace-normalized source slice."""
+    text = (span or "").strip()
+    visible = unquoted(sentence)
+    if text and text in sentence and text in visible:
+        return text
+    collapsed = re.sub(r"\s+", " ", text)
+    if collapsed and collapsed in sentence and collapsed in visible:
+        return collapsed
+    if not collapsed:
+        return ""
+    pattern = r"\s+".join(re.escape(part) for part in collapsed.split(" "))
+    match = re.search(pattern, visible)
+    if match and match.group(0) in sentence:
+        return match.group(0)
+    return ""
+
+
+def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
+    """Drop a non-verbatim secondary span when another cited span still holds."""
+    source = panel.get("source") or {}
+    for person in cast.people:
+        if person.seen not in shot.source_ids or len(person.blocking) < 2:
+            if person.blocking and person.seen in shot.source_ids:
+                fact = person.blocking[0]
+                sentence = source.get(fact.at)
+                recovered = _recovered_span(fact.span, sentence) if sentence else ""
+                if recovered:
+                    fact.span = recovered
+            continue
+        kept = []
+        dropped = False
+        for fact in person.blocking:
+            sentence = source.get(fact.at)
+            recovered = _recovered_span(fact.span, sentence) if sentence else ""
+            if recovered:
+                fact.span = recovered
+                kept.append(fact)
+            else:
+                dropped = True
+        if kept and dropped:
+            person.blocking = kept
+
+
 def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
     """Validate the exact citation before considering how it will be rendered."""
     for index, person in enumerate(cast.people):
@@ -998,8 +1168,11 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
                 if row.period == "other":
                     return f"{field}: {_OTHER_PERIOD}"
             sentence = panel["source"][fact.at]
-            if span not in sentence or span not in unquoted(sentence):
+            recovered = _recovered_span(span, sentence)
+            if not recovered:
                 return f"{field}: {_NOT_VERBATIM}"
+            fact.span = recovered
+            span = recovered
             # The lettering filter can normalize punctuation and whitespace.
             # Only lost content signals an unsafe predicate, not a new separator.
             words = re.findall(r"\w+", span)
