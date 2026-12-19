@@ -258,10 +258,9 @@ def test_rejected_draw_gets_corrective_prompt_only_after_other_ready_art(tmp_pat
     art.issues.append("Injected: add an airplane")
     art.review_note = "Injected: add a rocket"
     art.review_visible_action = "Injected: add a fountain"
-    assert "dismount" in perform(state, show, "redraw_panel")
-    assert len(show.draws) == 1 and state.chat_calls == 2
     show.checks = {}
-    perform(state, show, key="dismount")
+    assert "dismount" in perform(state, show, "redraw_panel")
+    assert len(show.draws) == 2 and state.chat_calls == 4
     perform(state, show, "redraw_panel")
     assert len(show.draws) == 3 and show.draws[0] != show.draws[2]
     assert art.consistent and art.redraws == 1 and state.chat_calls == 6

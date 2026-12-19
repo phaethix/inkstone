@@ -41,7 +41,33 @@ logger = logging.getLogger(__name__)
 
 _BOUNDARY = re.compile(r"""[。！？!?]+[”’」』"']*|\.+[”’"']*(?=\s|$)|\n+""")
 _CONTEXT_RADIUS = 6
-_MOUTH_ORIGIN = re.compile(r"(?i)\b(?:mouth|lips?)\b|嘴里|口中|从口中|从嘴里|口腔")
+_ANATOMY_GROUPS = (
+    re.compile(r"(?i)\b(?:mouth|lips?|oral)\b|嘴里|口中|从口中|从嘴里|口腔|嘴巴?"),
+    re.compile(r"(?i)\b(?:eyes?|gaze)\b|眼睛|双眼|抬眼|目光"),
+    re.compile(r"(?i)\b(?:hands?|palms?|fingers?|thumbs?)\b|掌心|双手|手指|手掌|小手|手部|手里"),
+    re.compile(r"(?i)\b(?:faces?|cheeks?)\b|脸庞?|面孔|脸颊"),
+    re.compile(r"(?i)\bheads?\b|头部|脑袋"),
+    re.compile(r"(?i)\barms?\b|手臂|胳膊"),
+    re.compile(r"(?i)\b(?:feet|foot)\b|脚掌|双脚"),
+    re.compile(r"(?i)\b(?:body|torso)\b|身体|身躯"),
+)
+_POSE_OR_ACTION = re.compile(
+    r"(?i)\b(?:stands?|standing|sits?|sitting|lies|lying|kneels?|kneeling|"
+    r"crouch(?:es|ing)?|leans?|leaning|walks?|walking|runs?|running|"
+    r"holds?|holding|waits?|waiting|looks?|looking|reads?|reading|"
+    r"buys?|buying|folded|folding|hangs?|hanging|scratches|scratching|"
+    r"dances?|dancing|waves?|waving|cross(?:es|ing)?|opens?|opening|"
+    r"tears?|tearing|crouches)\b"
+    r"|站|坐|躺|跪|蹲|靠|走|跑|拿|持|握|等|看|读|买|折|挂|挥|撕|打开"
+)
+_STAGE_OR_BUILD = re.compile(
+    r"(?i)\b(?:immature|slight|thin|young|grown|child|teen|adult|elder)\b"
+    r"|年幼|幼小|孩子|少女|少年|瘦弱|纤细|瘦小|尚未|长成"
+)
+_FACIAL_FEATURE = re.compile(
+    r"(?i)\b(?:eyes?|brows?|nose|mouth|lips?|cheeks?|chin|scar|freckles?|wrinkles?)\b"
+    r"|眼|眉|鼻|嘴|唇|颊|疤"
+)
 _TIME_OR_PERSON_COUNT = re.compile(
     r"(?i)\b(?:hours?|days?|nights?|years?|weeks?|minutes?|seconds?|pages?|"
     r"people|persons?|men|women|children|figures?)\b"
@@ -820,10 +846,33 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
     return ""
 
 
+_WARDROBE_TRAIT = re.compile(
+    r"(?i)\b(?:wear(?:s|ing)?|dressed|outfit|clothes|garment|robe|dress|coat|mourning)\b"
+    r"|穿着|衣服|丧服"
+)
+
+
+def drawable_blocking_span(span: str) -> bool:
+    """A blocking citation must be a visible pose or action, not a trait phrase."""
+    text = span or ""
+    if _POSE_OR_ACTION.search(text):
+        return True
+    if _WARDROBE_TRAIT.search(text) or _STAGE_OR_BUILD.search(text):
+        return False
+    return True
+
+
 def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
     """Replace a disputed action as a unit only after the entire cast validates."""
     visible = [p for p in cast.people if p.seen in shot.source_ids]
     if not any(p.blocking for p in visible):
+        return
+    if any(
+        not drawable_blocking_span(fact.span) and not drawable_blocking_span(fact.predicate)
+        for person in visible
+        for fact in person.blocking
+    ):
+        # Appearance, wardrobe or stage phrases are not a drawable beat.
         return
     parts = [visual_text(panel["shot"])]
     for person in visible:
@@ -837,8 +886,10 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
 def faithful_visual_action(rewritten: str, planner: str, source: str) -> str:
     """Drop a rewrite that invents an ungrounded anatomical origin or body part."""
     evidence = f"{planner or ''} {source or ''}"
-    if _MOUTH_ORIGIN.search(rewritten or "") and not _MOUTH_ORIGIN.search(evidence):
-        return planner or rewritten
+    text = rewritten or ""
+    for group in _ANATOMY_GROUPS:
+        if group.search(text) and not group.search(evidence):
+            return planner or rewritten
     return rewritten
 
 
@@ -954,10 +1005,16 @@ def _describe(shot: ShotDecision, facts: list[dict], checks: list[LookCheck]) ->
         if check.verdict == "literal" and phrase != span:
             continue
         owner, field = fact["owner"], fact["field"]
+        if (
+            field == "face"
+            and _STAGE_OR_BUILD.search(phrase)
+            and not _FACIAL_FEATURE.search(phrase)
+        ):
+            continue
         person = shot.people[owner]
         if not getattr(person, field):
             setattr(person, field, phrase)
-            shot.evidence[owner][field] = fact["sentence"]
+            shot.evidence.setdefault(owner, {})[field] = fact["sentence"]
             shot.look_spans.setdefault(owner, {})[field] = span
 
 

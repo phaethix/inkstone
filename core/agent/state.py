@@ -652,6 +652,7 @@ class AgentState(BaseModel):
                 "blocked_reason": self.gates.blocked_reason,
             },
             "pending_question": self.pending_question,
+            "next_step": _prompt_next_step(self),
             "exported": bool(self.export_path),
             "export_format": self.export_format,
             "stop_reason": self.stop_reason,
@@ -680,3 +681,9 @@ class AgentState(BaseModel):
             ],
         }
         return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _prompt_next_step(state: AgentState) -> str:
+    from core.agent.tools import production_next_step
+
+    return production_next_step(state)

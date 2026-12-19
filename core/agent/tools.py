@@ -50,18 +50,24 @@ from core.agent.panel_review import (
     LATER_FACE,
     ReviewFailure,
     VisiblePerson,
+    _inventory_name,
     _stage_visible,
     allowed_unnamed_people,
     appearance_conflict,
+    atmosphere_defect,
     has_excess_people,
     has_unplanned_text,
     inspect_panel,
     inventory_issues,
+    is_distant_atmosphere,
+    is_reflection,
     observed_people,
     prompt_conflicts,
     review_call,
+    stage_claim_defect,
     staged_figure_count,
     subject_issues,
+    wide_public_shot,
 )
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
 from core.agent.panel_scene import camera_view, drawing_references
@@ -312,7 +318,14 @@ Request a redraw when:
 - an extra person appears who is not in the named cast and is not staged by the
   action. Set ``extra_person`` to true; do not remove a person the action
   actually stages. Include a visible hand, thumb or other body part as a person.
-  Do not list a reflection in glass or a mirror as a person.
+  Do not list a reflection in glass or a mirror as a person. In a wide or
+  extreme-wide public venue, distant anonymous background figures are atmosphere,
+  not extra people; still flag any unrequested foreground or focal person.
+- reconcile age and stage against the structured visible_people inventory. Do
+  not reject a child-inventoried subject by claiming they were drawn as an adult.
+- readable characters on architectural fixtures, door plaques, signs or labels
+  are defects, even when no paper or book is shown.
+- judge a culturally dependent garment against the stated era and place.
 - for a CJK or mixed source, set ``latin_handwriting`` true ONLY when the
   pixels show clearly recognizable Western/Latin cursive letterforms, even if
   no complete word is readable. Set it false for CJK-style strokes or abstract
@@ -371,6 +384,9 @@ Actions:
   panel is the only remaining planned panel. Never spend a second redraw when
   remaining chat is needed to review unreviewed panels or finish the run.
   Never draw or redraw an incomplete panel, or offer to redraw undrawn art.
+  Drawing already reviews the new image. Do not call review_panel unless a drawn
+  panel is still unreviewed. Do not re-render a panel that is already drawn.
+  Do not call letter_pages, check_structure or export while a redraw is pending.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -806,14 +822,23 @@ _HIDE_HEAD_NOTE_RE = re.compile(
 )
 _PRINT_MEDIA = re.compile(
     r"(?i)(?:papers?|books?)\b|\b(?:print(?:ed|ing)?|pages?|broadsheets?|magazines?|"
-    r"posters?|pamphlets?|flyers?|leaflets?|periodicals?|headlines?|signage|signs?)\b"
-    r"|印刷|出版物|刊物|书页|海报|杂志|招牌|报刊"
+    r"posters?|pamphlets?|flyers?|leaflets?|periodicals?|headlines?|signage|signs?|"
+    r"plaques?|labels?|fixtures?)\b"
+    r"|印刷|出版物|刊物|书页|海报|杂志|招牌|报刊|牌匾|门牌"
 )
 _BLANK_RULE = "leave the blank surface completely unmarked"
 _PRINT_RULE = (
     "on printed or written surfaces, visible means only the surface and its marks are in view; "
     "use blurred lines, abstract texture or decorative, indecipherable marks only; "
     "no readable characters, headlines, numbers or words in any script"
+)
+_FIXTURE_RULE = (
+    "no readable characters, numbers or words on architectural fixtures, "
+    "door plaques, signs, labels or other surfaces"
+)
+_ERA_OUTFIT = (
+    "render each stated outfit as clothing appropriate to the stated era and place; "
+    "a culturally dependent garment follows that era and place"
 )
 _SCRIPT_RULE = (
     "use only tiny abstract ink marks or CJK-style brush strokes; "
@@ -860,6 +885,12 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
             return (
                 f"named people in the image: {named}; "
                 "other figures only as the action stages them; no other people"
+            )
+        if wide_public_shot(shot, f"{framed} {action}", shot.setting):
+            return (
+                f"named foreground people in the image: {named}; "
+                "distant anonymous background figures may appear as public atmosphere; "
+                "no other foreground or focal people"
             )
         return "the only people in the image are: " + named
     if (
@@ -4163,6 +4194,14 @@ def _redraw_correction(
                 "show exactly the specified named people once each, "
                 "plus only figures the action stages"
             )
+        elif wide_public_shot(
+            ShotDecision(action=action, setting=setting), f"{action} {setting}", setting
+        ):
+            instructions.append(
+                "show the specified named foreground people once each; "
+                "distant anonymous background atmosphere is allowed; "
+                "no other foreground people"
+            )
         else:
             instructions.append("show exactly the specified people once each, no others")
     elif body_part_visible(framed) or staged_figure_count(framed):
@@ -4239,6 +4278,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     parts.append(_people_constraint(shot, tags, action))
     if any(person.outfit for person in shot.people.values()):
         parts.append(_OUTFIT_LOCK)
+        if state.era:
+            parts.append(_ERA_OUTFIT)
     scene = f"{setting} {action} {spec.setting_ref} {shot.source_beat}"
     if _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
@@ -4253,6 +4294,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(_PRINT_RULE)
         if _cjk_source(state) and _SCRIPT_RULE not in correction:
             parts.append(_SCRIPT_RULE)
+    if _FIXTURE_RULE not in correction:
+        parts.append(_FIXTURE_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     return ". ".join(parts)
 
@@ -5384,6 +5427,27 @@ def _low_confidence_candidate(merge) -> AliasCandidate:
     )
 
 
+def production_next_step(state: AgentState) -> str:
+    """The single next production tool the director should call."""
+    if replacements := _unreviewed_redraws(state):
+        return f"review_panel {replacements[0]}"
+    if state.remaining_images() and (ready := _pending_panel_id(state)):
+        return f"render_panel {ready}"
+    if unreviewed := _unreviewed_panel_id(state):
+        return f"review_panel {unreviewed}"
+    if redraws := _pending_redraws(state):
+        return f"redraw_panel {redraws[0]}"
+    if state.pages is None:
+        return "plan_pages"
+    if not state.lettering:
+        return "letter_pages"
+    if state.structure is None:
+        return "check_structure"
+    if not state.export_path:
+        return "export"
+    return "finish"
+
+
 def _gap_next_step(state: AgentState) -> str:
     """A gap never becomes drawable just because its repair was spent."""
     if replacements := _unreviewed_redraws(state):
@@ -5604,6 +5668,29 @@ async def _render(
     return message + "; it is unreviewed until review_panel runs on it"
 
 
+def _inventory_confirms_stages(
+    shot: ShotDecision, visible: list[VisiblePerson], state: AgentState
+) -> bool:
+    """True when every named subject is inventoried at the grounded stage."""
+    seen: dict[str, VisiblePerson] = {}
+    for person in visible:
+        if is_reflection(person):
+            continue
+        key = _inventory_name(person.name, shot, state)
+        if key:
+            seen[key] = person
+    if seen.keys() != shot.people.keys():
+        return False
+    for name, person in shot.people.items():
+        observation = seen[name]
+        if appearance_conflict(person, observation):
+            return False
+        stage = (observation.apparent_stage or "").casefold().strip()
+        if person.stage and stage not in {person.stage}:
+            return False
+    return True
+
+
 async def _compare_art(
     state: AgentState, chat, spec: PagePanelSpec, art: PanelArt, image: str, *, reserve: int = 0
 ) -> PanelReview:
@@ -5620,11 +5707,36 @@ async def _compare_art(
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
+    public_wide = wide_public_shot(camera, camera.action, camera.setting)
+    if public_wide:
+        extras = [
+            person
+            for person in report.visible_people
+            if not is_reflection(person) and not _inventory_name(person.name, camera, state)
+        ]
+        if extras and all(is_distant_atmosphere(person) for person in extras):
+            report.extra_person = False
+    dropped_stage_claims = False
+    if _inventory_confirms_stages(camera, report.visible_people, state):
+        kept_defects = [
+            defect for defect in inspection.defects if not stage_claim_defect(defect)
+        ]
+        dropped_stage_claims = kept_defects != inspection.defects
+        inspection.defects = kept_defects
+        report.issues = [issue for issue in report.issues if not stage_claim_defect(issue)]
+        if report.note and stage_claim_defect(report.note):
+            report.note = ""
+        if dropped_stage_claims:
+            report.stage_consistent = True
+            if report.age_consistent is False:
+                report.age_consistent = True
     raw_defects = list(inspection.defects)
     inspection.defects = [
         defect
         for defect in inspection.defects
-        if not _omitted_source_prop(defect, camera) and not _indecipherable_mark_defect(defect)
+        if not _omitted_source_prop(defect, camera)
+        and not _indecipherable_mark_defect(defect)
+        and not (public_wide and atmosphere_defect(defect))
     ]
     if raw_defects and not inspection.defects:
         if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
@@ -5632,6 +5744,19 @@ async def _compare_art(
             inspection.observations_match = True
         if all(_indecipherable_mark_defect(defect) for defect in raw_defects):
             inspection.observations_match = True
+        if public_wide and all(
+            atmosphere_defect(defect)
+            or _omitted_source_prop(defect, camera)
+            or _indecipherable_mark_defect(defect)
+            for defect in raw_defects
+        ):
+            inspection.cast_supported = True
+            inspection.people_match = True
+            inspection.observations_match = True
+    if dropped_stage_claims and not inspection.defects:
+        inspection.cast_supported = True
+        inspection.people_match = True
+        inspection.observations_match = True
     defects = report._defects
     issues = inventory_issues(
         camera,
@@ -5656,10 +5781,7 @@ async def _compare_art(
         )
     ) and not _has_unnegated_match(_LATIN_HANDWRITING_NOTE_RE, observed)
     if inspection.handwriting == "latin_cursive":
-        if cjk_or_abstract:
-            report.latin_handwriting = False
-        else:
-            report.latin_handwriting = True
+        report.latin_handwriting = True
     elif inspection.handwriting in {"cjk", "abstract"}:
         report.latin_handwriting = False
     elif inspection.handwriting is None and cjk_or_abstract:
@@ -5678,6 +5800,14 @@ async def _compare_art(
         issues.append("reported identity or age conflict")
     if report.stage_consistent is False:
         issues.append("reported stage conflict")
+    if public_wide and report.extra_person:
+        extras = [
+            person
+            for person in report.visible_people
+            if not is_reflection(person) and not _inventory_name(person.name, camera, state)
+        ]
+        if extras and all(is_distant_atmosphere(person) for person in extras):
+            report.extra_person = False
     if report.extra_person or report.missing_named:
         defects.add("cast_mismatch")
         issues.append("unconfirmed cast in the image")
@@ -6710,6 +6840,12 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             # Imported, pre-grounding artwork needs an initial source decision.
             # Never re-ground a frozen shot, or unrelated panels, to review pixels.
             if not found:
+                if ready := _undrawn_ready(state):
+                    return await _render(state, image, ready[0], "", redraw=False, chat=chat)
+                if redraws := _pending_redraws(state):
+                    return await _redraw_with_prerequisite_reviews(
+                        state, chat, image, redraws[0], ""
+                    )
                 return "draw a planned panel before reviewing it"
             spec = found[1]
             if grounding.current(state, spec):
@@ -6742,18 +6878,50 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
                 return _blocked_panel_refusal(state, found[1])
             return _plan_status(state, [s for page in state.pages.pages for s in page.panels])
     if action == "render_panel":
+        target = decision.panel_id or _pending_panel_id(state)
+        art = state.panel(target) if target else None
+        if art and art.path:
+            if art.consistent is None:
+                return await _review(state, chat, target)
+            if ready := _undrawn_ready(state):
+                return await _render(state, image, ready[0], "", redraw=False, chat=chat)
+            if redraws := _pending_redraws(state):
+                return await _redraw_with_prerequisite_reviews(
+                    state, chat, image, redraws[0], decision.note
+                )
         return await _render(
             state, image, decision.panel_id, decision.note, redraw=False, chat=chat
         )
     if action == "review_panel":
+        if not _unreviewed_panel_id(state) and not (
+            decision.panel_id and (art := state.panel(decision.panel_id)) and art.consistent is None
+        ):
+            if ready := _undrawn_ready(state):
+                return await _render(state, image, ready[0], "", redraw=False, chat=chat)
+            if redraws := _pending_redraws(state):
+                return await _redraw_with_prerequisite_reviews(
+                    state, chat, image, redraws[0], ""
+                )
         return await _review(state, chat, decision.panel_id)
     if action == "redraw_panel":
+        target = decision.panel_id or ""
+        if ready := [key for key in _undrawn_ready(state) if key != target]:
+            return await _render(state, image, ready[0], "", redraw=False, chat=chat)
         return await _redraw_with_prerequisite_reviews(
             state, chat, image, decision.panel_id, decision.note
         )
     if action == "resolve_alias":
         return _resolve_alias(state, decision)
     if action == "letter_pages":
+        if _pending_redraws(state) or _unreviewed_panel_id(state) or _undrawn_ready(state):
+            if unreviewed := _unreviewed_panel_id(state):
+                return await _review(state, chat, unreviewed)
+            if ready := _undrawn_ready(state):
+                return await _render(state, image, ready[0], "", redraw=False, chat=chat)
+            if redraws := _pending_redraws(state):
+                return await _redraw_with_prerequisite_reviews(
+                    state, chat, image, redraws[0], ""
+                )
         return _letter_pages(state)
     if action == "check_structure":
         return _check_structure(state)

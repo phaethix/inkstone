@@ -139,7 +139,10 @@ Readable characters, including headlines and numbers, are defects. Dense tiny
 brush strokes or indecipherable marks that cannot be read as words are not
 readable_text. On printed or written surfaces, abstract lines and indecipherable
 marks are compliant unlettered art, not a defect. Never demand legible handwriting.
-Check required unmarked surfaces separately.
+Readable characters on architectural fixtures, door plaques, signs or labels are
+also defects. Check required unmarked surfaces separately.
+Judge a culturally dependent garment against the stated era and place, not a
+default regional reading of the source-language term.
 Classify handwriting from the pixels alone: latin_cursive only for clearly
 recognizable Western cursive letterforms even if no word is readable, abstract
 for indecipherable marks without identifiable script, cjk for CJK-style strokes,
@@ -150,8 +153,12 @@ Latin letterforms are abstract, not latin_cursive. Abstract marks are not a
 script defect, but any marks on a required blank surface are a defect. A
 handwritten or otherwise marked page is not a blank surface. A visible body part
 required by the action is a depicted person. An unnamed figure the action itself
-stages is supported. A reflection in glass or a mirror is not a person. Never
-assume the prompt was drawn."""
+stages is supported. A reflection in glass or a mirror is not a person. In a
+wide or extreme-wide public venue, distant anonymous background figures are
+atmosphere, not extra people; still require every named foreground subject and
+reject any unrequested foreground or focal person. Reconcile age and stage
+against the structured visible_people inventory: do not claim a child-inventoried
+subject was drawn as an adult. Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -223,6 +230,61 @@ _STAGED_FIGURE = re.compile(
     r"|人影|身影|剪影"
 )
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
+_WIDE_SHOT = re.compile(r"(?i)\b(?:extreme[_ ]wide|wide shot)\b|extreme_wide")
+_PUBLIC_VENUE = re.compile(
+    r"(?i)\b(?:station|terminal|concourse|platform|railway|hall|lobby|market|square|"
+    r"plaza|street|avenue|harbor|harbour|dock|pier|park|fair|festival|arena|stadium|"
+    r"theat(?:er|re)|museum|gallery|airport|depot|bazaar|promenade|foyer)\b"
+    r"|车站|大厅|广场|街道|市场|码头|机场|公园|剧场|博物馆|候车"
+)
+_DISTANT_ATMOSPHERE = re.compile(
+    r"(?i)\b(?:distant|background|far[- ]off|small figures?|passing|passers[- ]?by|"
+    r"commuters?|pedestrians?|crowd|bystanders?|atmosphere|anonymous)\b"
+    r"|远处|背景|路人|行人|人群|无名"
+)
+_FOREGROUND_EXTRA = re.compile(
+    r"(?i)\b(?:foreground|close[- ]up|nearby|beside|next to|in front|focal|"
+    r"prominent|facing|standing beside)\b"
+    r"|前景|近处|旁边|身旁"
+)
+_ATMOSPHERE_DEFECT = re.compile(
+    r"(?i)\b(?:distant|background|crowd|passers[- ]?by|commuters?|atmosphere|"
+    r"extra (?:people|figures)|unnamed (?:people|figures))\b"
+    r"|远处|背景|路人|人群"
+)
+_STAGE_CLAIM_DEFECT = re.compile(
+    r"(?i)\b(?:adult|grown[- ]?up|woman|man|instead of|immature|child|girl|boy|"
+    r"wrong (?:age|stage)|too (?:young|old))\b"
+    r"|成年|成人|女人|男人|孩子|女孩|少女|少年"
+)
+
+
+def wide_public_shot(shot: ShotDecision, action: str = "", setting: str = "") -> bool:
+    """Wide or extreme-wide framing in a public venue."""
+    framed = f"{action or shot.action} {setting or shot.setting}"
+    return bool(_WIDE_SHOT.search(framed) and _PUBLIC_VENUE.search(framed))
+
+
+def is_distant_atmosphere(person: VisiblePerson) -> bool:
+    """Anonymous distant figures that belong to a wide public establishing shot."""
+    blob = " ".join(
+        part
+        for part in (person.name, person.action, person.outfit, person.face, person.hair)
+        if part
+    )
+    if _FOREGROUND_EXTRA.search(blob):
+        return False
+    if _DISTANT_ATMOSPHERE.search(blob):
+        return True
+    return person.name.strip().casefold() in _UNKNOWN_PERSON
+
+
+def atmosphere_defect(defect: str) -> bool:
+    return bool(_ATMOSPHERE_DEFECT.search(defect or ""))
+
+
+def stage_claim_defect(defect: str) -> bool:
+    return bool(_STAGE_CLAIM_DEFECT.search(defect or ""))
 
 
 def is_reflection(person: VisiblePerson) -> bool:
@@ -271,9 +333,11 @@ def inventory_issues(
         categories.add("observation_mismatch")
         issues.append("observations disagree with the image or shot")
     framed = [person for person in visible if not is_reflection(person)]
+    public_wide = wide_public_shot(shot, action or shot.action, shot.setting)
     seen: dict[str, VisiblePerson] = {}
     unnamed: list[VisiblePerson] = []
     outsiders: list[VisiblePerson] = []
+    atmosphere: list[VisiblePerson] = []
     duplicates = False
     for person in framed:
         key = _inventory_name(person.name, shot, state)
@@ -281,6 +345,9 @@ def inventory_issues(
             if key in seen:
                 duplicates = True
             seen[key] = person
+            continue
+        if public_wide and is_distant_atmosphere(person):
+            atmosphere.append(person)
             continue
         label = person.name.strip().casefold()
         if label in _UNKNOWN_PERSON or _STAGED_FIGURE.search(person.action or ""):
@@ -298,7 +365,7 @@ def inventory_issues(
         or len(unnamed) > allowed
         or missing_body
     )
-    explained = bool(unnamed) or len(framed) != len(visible)
+    explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible)
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
         issues.append("visible inventory does not confirm exactly the depicted people")
