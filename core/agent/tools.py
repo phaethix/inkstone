@@ -44,6 +44,7 @@ from core.agent.gates import (
     refresh_gates,
     resolve_alias,
 )
+from core.agent.grounding import counted_prop_phrases
 from core.agent.panel_review import (
     _DECADES,
     LATER_FACE,
@@ -271,7 +272,8 @@ that same action on the person when you can tell whose action it is. Set
 action_consistent=false for the wrong subject, pose, action or shot.
 Report what is visible, not the intended age from the prompt.
 Transcribe every readable string in readable_text. Return [] for decorative
-unreadable marks. Overlay lettering is added later, not part of the art.
+unreadable marks, dense brush strokes and indecipherable handwriting that cannot
+be read as words. Overlay lettering is added later, not part of the art.
 
 The panel's own time and each person's own stage are the authority:
 - A character's name or role label is an identifier, not this panel's age. A
@@ -295,7 +297,9 @@ Request a redraw when:
 - a named character is the wrong species;
 - the image clearly contradicts an appearance fact stated for that person at
   this panel's stage and time;
-- the image clearly contradicts the panel action or setting;
+- the image clearly contradicts the panel action or setting. The Action and
+  Setting are the authority for required props, counts and placements. Do not
+  reject the image for a source-beat detail omitted from the Action and Setting;
 - the stated locked gender is male but the visible person is clearly female,
   or the stated locked gender is female but the visible person is clearly male.
   A review note that names the character correctly does not excuse this;
@@ -311,9 +315,10 @@ Request a redraw when:
   Do not list a reflection in glass or a mirror as a person.
 - for a CJK or mixed source, set ``latin_handwriting`` true ONLY when the
   pixels show clearly recognizable Western/Latin cursive letterforms, even if
-  no complete word is readable. Set it false for CJK-style strokes or abstract,
-  indecipherable marks without recognizable script. Do not infer a script from
-  the setting, era or direction of the strokes. If uncertain, use null.
+  no complete word is readable. Set it false for CJK-style strokes or abstract
+  marks without recognizable script. Indecipherable marks alone are not CJK
+  and are not Latin. Do not infer a script from the setting, era, location or
+  direction of the strokes. If uncertain, use null.
 
 Set ``gender_consistent``, ``age_consistent`` and ``stage_consistent`` to false
 for a real contradiction; otherwise true or null. Do not use a structured flag
@@ -357,10 +362,14 @@ Actions:
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
   Each check may retry malformed output once. A review cannot change the shot.
-  Automatic review reserves a decision and two checks per remaining ready drawing.
+  Automatic review reserves a decision and two checks per remaining ready drawing
+  and per already drawn unreviewed panel.
   Only call review_panel for an unreviewed image. Never repeat a current verdict.
   Review an unreviewed replacement before drawing anything else. Draw every ready
-  panel before any redraw. Review other panels before a second redraw.
+  panel and give each its initial review before any redraw. Do not redraw while
+  another planned panel is still incomplete, undrawn or unreviewed, unless this
+  panel is the only remaining planned panel. Never spend a second redraw when
+  remaining chat is needed to review unreviewed panels or finish the run.
   Never draw or redraw an incomplete panel, or offer to redraw undrawn art.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
@@ -471,9 +480,77 @@ def _undrawn_ready(state: AgentState) -> list[str]:
     ]
 
 
-def _review_reserve(state: AgentState) -> int:
-    # One director decision and the two mandatory checks per affordable first draw.
-    return 3 * min(state.remaining_images(), len(_undrawn_ready(state)))
+def _review_reserve(state: AgentState, panel_id: str = "") -> int:
+    # One director decision and the two mandatory checks per affordable first draw,
+    # plus two checks for every other drawn panel that still lacks a verdict.
+    pending_draws = min(state.remaining_images(), len(_undrawn_ready(state)))
+    unreviewed = sum(
+        1
+        for art in state.panels
+        if art.path and art.consistent is None and art.panel_id != panel_id
+    )
+    return 3 * pending_draws + 2 * unreviewed
+
+
+def _incomplete_other_ids(state: AgentState, panel_id: str) -> list[str]:
+    if state.pages is None:
+        return []
+    return [
+        spec.panel_id
+        for page in state.pages.pages
+        for spec in page.panels
+        if spec.panel_id != panel_id and _incomplete(spec)
+    ]
+
+
+def _finish_chat_reserve(state: AgentState) -> int:
+    """Director turns still needed to letter, check, export and finish."""
+    if state.export_path:
+        return 1
+    return 4
+
+
+def _redraw_refusal(state: AgentState, panel_id: str, art: PanelArt) -> str:
+    """Keep redraws behind first draws and initial reviews of every other panel."""
+    planned = state.planned_panel_ids()
+    only_remaining = len(planned) == 1 and planned[0] == panel_id
+    if ready := [key for key in _undrawn_ready(state) if key != panel_id]:
+        return f"render_panel {ready[0]} before redrawing {panel_id}; draw ready panels first"
+    if unreviewed := _unreviewed_other_panel_ids(state, panel_id):
+        if art.redraws >= 1:
+            shown = ", ".join(unreviewed[:3])
+            return (
+                f"{panel_id} already has a redraw; finish or review the other planned "
+                f"panel(s) before another redraw ({shown}). Next: "
+                f"{_redraw_hint(state, [panel_id])}. Do not spend the image "
+                "budget on one panel while other panels are unreviewed"
+            )
+        return f"review_panel {unreviewed[0]} before redrawing {panel_id}"
+    incomplete = _incomplete_other_ids(state, panel_id)
+    if incomplete and not only_remaining and not state.partial_repair_used:
+        shown = ", ".join(incomplete[:3])
+        return (
+            f"{panel_id} cannot redraw while other planned panel(s) remain incomplete "
+            f"({shown}); finish ready draws and reviews, then repair the gaps"
+        )
+    if art.redraws >= 1:
+        remaining = state.remaining_chats()
+        need = 2 + _finish_chat_reserve(state)
+        if remaining is not None and remaining < need:
+            return (
+                f"{panel_id} already has a redraw; remaining chat is needed to review "
+                "panels or finish structure, lettering and export"
+            )
+        pending = _pending_other_panel_ids(state, panel_id)
+        if pending:
+            shown = ", ".join(pending[:3])
+            return (
+                f"{panel_id} already has a redraw; finish or review the other planned "
+                f"panel(s) before another redraw ({shown}). Next: "
+                f"{_redraw_hint(state, [panel_id])}. Do not spend the image "
+                "budget on one panel while other panels are unreviewed"
+            )
+    return ""
 
 
 def _unreviewed_panel_id(state: AgentState) -> str:
@@ -3887,6 +3964,56 @@ def _cjk_source(state: AgentState) -> bool:
     return source_lettering_script(state.read_text() or state.source_text) in {"cjk", "mixed"}
 
 
+_MARK_DESCRIPTION_RE = re.compile(
+    r"(?i)\b(?:indecipherable|illegible|unreadable|abstract|brush marks?|"
+    r"handwriting-style marks?|dense(?:\s+\w+){0,3}\s+marks?)\b"
+    r"|无法辨认|不可读|手写痕迹|难以辨认"
+)
+_READABLE_LATIN_RE = re.compile(r"[A-Za-z]{2,}")
+_READABLE_CJK_RE = re.compile(r"[\u3400-\u9fff]{2,}")
+
+
+def _readable_strings(lines: list[str] | None) -> list[str]:
+    """Keep only strings a viewer can actually read as words."""
+    kept = []
+    for line in lines or []:
+        text = (line or "").strip()
+        if not text or _MARK_DESCRIPTION_RE.search(text):
+            continue
+        if (
+            _READABLE_LATIN_RE.search(text)
+            or _READABLE_CJK_RE.search(text)
+            or re.search(r"\d{2,}", text)
+        ):
+            kept.append(text)
+    return kept
+
+
+def _indecipherable_mark_defect(defect: str) -> bool:
+    """Indecipherable marks are compliant unlettered art, not readable text."""
+    text = defect or ""
+    if not _MARK_DESCRIPTION_RE.search(text):
+        return False
+    if not re.search(r"(?i)readable|lettering|text|characters|文字|可读", text):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", text)
+    if any(_readable_strings([item]) for item in quoted):
+        return False
+    return not re.search(r"\b[A-Z]{2,}\b", text)
+
+
+def _omitted_source_prop(defect: str, shot) -> bool:
+    """Never reject a missing prop that the grounded camera view itself omitted."""
+    grounded = f"{shot.action} {shot.setting}".casefold()
+    source = shot.source_beat or ""
+    haystack = (defect or "").casefold()
+    for prop in counted_prop_phrases(source):
+        key = prop.casefold()
+        if key in haystack and key not in grounded:
+            return True
+    return False
+
+
 def _depicts_writing(spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     if shot and shot.grounded:
@@ -3904,14 +4031,30 @@ _SPLIT_ACTION_RE = re.compile(
 )
 
 
+_WARDROBE_CATALOG_RE = re.compile(r"(?i)(?:period[- ]accurate\s+)?[^.;]*\bwardrobe\s*:\s*[^.;]+")
+_INDOOR_SCENE_RE = re.compile(
+    r"(?i)\b(?:indoor|indoors|bedroom|bedside|bed|cot|asleep|sleeping|study|room|"
+    r"parlor|parlour|apartment|house|interior)\b"
+    r"|室内|卧室|床|睡着|书房|房间|寓所|屋内"
+)
+_OUTFIT_LOCK = (
+    "wear each stated outfit exactly as written; do not add extra garments, "
+    "hats, coats or layers from the general style"
+)
+_INDOOR_OUTFIT = (
+    "indoor scene: do not add outdoor hats or coats unless the stated outfit includes them"
+)
+
+
 def _sanitize_style_guide(text: str) -> str:
-    """A single panel prompt must not advertise split/multi-scene layouts."""
+    """A single panel prompt must not advertise split layouts or a wardrobe menu."""
     cleaned = re.sub(
         r"\([^)]*\)",
         lambda match: "" if _COMPOSITION_STYLE_RE.search(match.group(0)) else match.group(0),
         text or "",
     )
     cleaned = _COMPOSITION_STYLE_RE.sub("", cleaned)
+    cleaned = _WARDROBE_CATALOG_RE.sub("", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
@@ -4094,6 +4237,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     setting = visual_text(neutral(drawn_setting))
     action = visual_text(neutral(_camera_action(spec, camera_shot)))
     parts.append(_people_constraint(shot, tags, action))
+    if any(person.outfit for person in shot.people.values()):
+        parts.append(_OUTFIT_LOCK)
+    scene = f"{setting} {action} {spec.setting_ref} {shot.source_beat}"
+    if _INDOOR_SCENE_RE.search(scene):
+        parts.append(_INDOOR_OUTFIT)
     correction = _redraw_correction(state.panel(spec.panel_id), action, setting, identities, blank)
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
@@ -4757,7 +4905,8 @@ async def _review_image(
                         f"Timeline: "
                         f"{(spec.timeline or 'present') if spec is not None else 'present'}\n"
                         f"Action: {action or '(none)'}\n"
-                        f"Source beat: {source_beat}\n"
+                        "Source beat (context only; required props are those "
+                        f"in Action and Setting): {source_beat}\n"
                         f"Setting: {setting or '(none)'}\n"
                         f"Characters: {characters_line}\n"
                         f"Source script: {script}\n"
@@ -5423,17 +5572,8 @@ async def _render(
             return f"{panel_id} already used {state.max_redraws} redraws"
         if not art.redraw_requested and not note.strip():
             return f"{panel_id} was not flagged for redraw; pass note to explain why"
-        if ready := _undrawn_ready(state):
-            return f"render_panel {ready[0]} before redrawing {panel_id}; draw ready panels first"
-        pending = _pending_other_panel_ids(state, panel_id)
-        if art.redraws >= 1 and pending:
-            shown = ", ".join(pending[:3])
-            return (
-                f"{panel_id} already has a redraw; finish or review the other planned "
-                f"panel(s) before another redraw ({shown}). Next: "
-                f"{_redraw_hint(state, [panel_id])}. Do not spend the image "
-                "budget on one panel while other panels are unreviewed"
-            )
+        if refusal := _redraw_refusal(state, panel_id, art):
+            return refusal
     elif art.path:
         return f"{panel_id} is already drawn; review it or redraw it"
     message = await _draw(state, image, spec, art, note)
@@ -5442,8 +5582,23 @@ async def _render(
     if redraw:
         art.redraws += 1
     remaining = state.remaining_chats()
-    if chat is not None and (remaining is None or remaining >= 2 + _review_reserve(state)):
-        return f"{message}; {await _review(state, chat, panel_id)}"
+    review_ready = remaining is None or remaining >= 2 + _review_reserve(state, panel_id)
+    if chat is not None and review_ready:
+        result = f"{message}; {await _review(state, chat, panel_id)}"
+        if not _undrawn_ready(state):
+            extras = []
+            seen = {panel_id}
+            while other := _unreviewed_panel_id(state):
+                if other in seen:
+                    break
+                left = state.remaining_chats()
+                if left is not None and left < 2:
+                    break
+                seen.add(other)
+                extras.append(await _review(state, chat, other))
+            if extras:
+                result += "; " + "; ".join(extras)
+        return result
     if ready := _undrawn_ready(state):
         return f"{message}; unreviewed; render_panel {ready[0]} before spending chat on review"
     return message + "; it is unreviewed until review_panel runs on it"
@@ -5463,6 +5618,20 @@ async def _compare_art(
     camera.action = _camera_action(spec, camera)
     camera.blank_paper = blank
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
+    inspection.readable_text = _readable_strings(inspection.readable_text)
+    report.readable_text = _readable_strings(report.readable_text)
+    raw_defects = list(inspection.defects)
+    inspection.defects = [
+        defect
+        for defect in inspection.defects
+        if not _omitted_source_prop(defect, camera) and not _indecipherable_mark_defect(defect)
+    ]
+    if raw_defects and not inspection.defects:
+        if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
+            inspection.action_matches = True
+            inspection.observations_match = True
+        if all(_indecipherable_mark_defect(defect) for defect in raw_defects):
+            inspection.observations_match = True
     defects = report._defects
     issues = inventory_issues(
         camera,
@@ -5481,13 +5650,16 @@ async def _compare_art(
     )
     cjk_or_abstract = bool(
         re.search(
-            r"(?i)\b(?:cjk|chinese-style|chinese style|abstract|indecipherable)\b"
-            r"|汉字|中文|毛笔|手写痕迹",
+            r"(?i)\b(?:cjk|chinese-style|chinese style|abstract)\b"
+            r"|汉字|中文|毛笔",
             observed,
         )
     ) and not _has_unnegated_match(_LATIN_HANDWRITING_NOTE_RE, observed)
     if inspection.handwriting == "latin_cursive":
-        report.latin_handwriting = True
+        if cjk_or_abstract:
+            report.latin_handwriting = False
+        else:
+            report.latin_handwriting = True
     elif inspection.handwriting in {"cjk", "abstract"}:
         report.latin_handwriting = False
     elif inspection.handwriting is None and cjk_or_abstract:
@@ -5563,14 +5735,19 @@ async def _review(state: AgentState, chat, panel_id: str) -> str:
             if art.reviewed_shot:
                 state.lettering = [p for p in state.lettering if p.page_id != art.page_id]
                 state.structure = None
-            reserve = _review_reserve(state)
+            reserve = _review_reserve(state, panel_id)
             remaining = state.remaining_chats()
             if reserve and remaining is not None and remaining < reserve + 2:
                 # An unreviewed replacement already blocks every other draw.
                 if not art.redraws:
                     art.consistent = None
                     art.reviewed_shot = ""
-                    return f"review deferred; render_panel {_undrawn_ready(state)[0]} first"
+                    if ready := _undrawn_ready(state):
+                        return f"review deferred; render_panel {ready[0]} first"
+                    others = _unreviewed_other_panel_ids(state, panel_id)
+                    if others:
+                        other = others[0]
+                        return f"review deferred; review_panel {other} first"
                 reserve = 0
             review = await _compare_art(state, chat, spec, art, image, reserve=reserve)
         else:

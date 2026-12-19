@@ -41,6 +41,17 @@ logger = logging.getLogger(__name__)
 
 _BOUNDARY = re.compile(r"""[。！？!?]+[”’」』"']*|\.+[”’"']*(?=\s|$)|\n+""")
 _CONTEXT_RADIUS = 6
+_MOUTH_ORIGIN = re.compile(r"(?i)\b(?:mouth|lips?)\b|嘴里|口中|从口中|从嘴里|口腔")
+_TIME_OR_PERSON_COUNT = re.compile(
+    r"(?i)\b(?:hours?|days?|nights?|years?|weeks?|minutes?|seconds?|pages?|"
+    r"people|persons?|men|women|children|figures?)\b"
+    r"|小时|分钟|天|夜|年|岁|页|人|位|名"
+)
+_COUNTED_PROP = re.compile(
+    r"(?i)\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"[a-z][a-z\-]*s?\b"
+    r"|[一二两三四五六七八九十\d]+[支盏只条根把张个][\u4e00-\u9fff]{1,8}"
+)
 
 
 def _sentences(source: str) -> dict[int, tuple[int, int]]:
@@ -216,6 +227,12 @@ pose, orientation, consciousness, limb and eye positions and actual activity.
 If ANY is missing or contradicted, replace the action in visual_action. Props
 alone cannot stand in for a person. Keep framing, supported setting and clothing;
 remove actions from other instants. Use only stated details visible in that framing.
+Keep every concrete visible prop, count and placement from the cited sentences.
+When rewriting or translating visual_action, keep each object source, body part
+and physical origin exactly as the cited sentences and planned beat state them.
+Never move pages, liquid or other objects onto a person's mouth or another body
+part unless that origin is stated. A translation must preserve the same physical
+action; do not invent anatomy.
 Rewrite any inset, split-screen or picture-in-picture plan as one uninterrupted
 scene. A directory label is only an identifier, never a cue for activity or props.
 Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
@@ -814,6 +831,40 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
         name = person.name.strip()
         parts.append(f"{name}: {', '.join(predicates)}" if predicates else name)
     shot.action = "; ".join(filter(None, parts))
+    retain_counted_props(shot)
+
+
+def faithful_visual_action(rewritten: str, planner: str, source: str) -> str:
+    """Drop a rewrite that invents an ungrounded anatomical origin or body part."""
+    evidence = f"{planner or ''} {source or ''}"
+    if _MOUTH_ORIGIN.search(rewritten or "") and not _MOUTH_ORIGIN.search(evidence):
+        return planner or rewritten
+    return rewritten
+
+
+def counted_prop_phrases(text: str) -> list[str]:
+    """Physical counted objects, excluding times, ages and people."""
+    found = []
+    for match in _COUNTED_PROP.finditer(text or ""):
+        phrase = match.group(0).strip()
+        if phrase and not _TIME_OR_PERSON_COUNT.search(phrase):
+            found.append(phrase)
+    return found
+
+
+def retain_counted_props(shot: ShotDecision) -> None:
+    """Keep cited counted props that blocking or a rewrite dropped from the view."""
+    framed = f"{shot.action} {shot.setting}".casefold()
+    extras = []
+    for clause in re.split(r"[.;。；\n]", shot.source_beat or ""):
+        clause = clause.strip(" ,，")
+        props = counted_prop_phrases(clause)
+        if not props or any(prop.casefold() in framed for prop in props):
+            continue
+        extras.append(clause)
+        framed = f"{framed} {clause.casefold()}"
+    if extras:
+        shot.setting = "; ".join(filter(None, [shot.setting, *extras]))
 
 
 def _bind(
@@ -1011,6 +1062,8 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             shot.context_ids = sorted(set(m.context) & sentences.keys())
             shot.source_beat = source[spans[m.first][0] : spans[m.last][1]].strip()
             action = spec.action if m.visual_action is None else m.visual_action
+            if m.visual_action is not None:
+                action = faithful_visual_action(action, spec.action, shot.source_beat)
             shot.action = visual_text(action)
             shot.setting = visual_text(m.setting)
             shot.blank_paper = surface_is_blank(
@@ -1098,6 +1151,8 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             await _ground_looks(state, chat, portraits, decisions)
     for spec in specs:
         shot = decisions[spec.panel_id]
+        if shot.complete:
+            retain_counted_props(shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
         shot.inputs = fingerprint(state, spec, shot)
         spec.shot_decision = shot

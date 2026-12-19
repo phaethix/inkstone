@@ -121,31 +121,38 @@ async def inspect_panel(
 ) -> PixelInspection:
     name = "inspect_panel"
     tool = to_tool_schema(PixelInspection, name, "Check a comic image against a grounded shot")
-    instructions = """Inspect the actual image. First check cast_supported from the source
-moment and camera action alone: false if a depicted person is missing from the decision
+    instructions = """Inspect the actual image. First check cast_supported from the camera
+action and setting alone: false if a depicted person is missing from the decision
 or an offscreen person was included. Do not change a correct cast to fit the picture.
 Then check action_matches (subject, framing, pose, action and setting), people_match
 (all and only those people, their own stage, age, gender, visible face, hair and
 clothing), and observations_match (the supplied observations are supported by the
 pixels AND agree with the shot). Compare meaning across languages. A partial view
 does not require an unseen face. Missing evidence is not a match. List real defects
-only. Report a clothing conflict only when the image shows a different garment.
-Transcribe every readable string; lettering comes later. Readable characters,
-including headlines and numbers, are defects. On printed or written surfaces,
-abstract lines and indecipherable marks are compliant unlettered art, not a defect.
-Never demand legible handwriting. Check required unmarked surfaces separately.
+only. The grounded action and setting are the authority for required props, counts
+and placements. Do not reject the image for omitting a prop that the action and
+setting do not state. Report a clothing conflict only when the image shows a
+different garment than the stated outfit. Wear the stated outfit; extra layers
+from a general era wardrobe are a defect when an outfit is stated.
+Transcribe only strings a viewer can actually read as words; lettering comes later.
+Readable characters, including headlines and numbers, are defects. Dense tiny
+brush strokes or indecipherable marks that cannot be read as words are not
+readable_text. On printed or written surfaces, abstract lines and indecipherable
+marks are compliant unlettered art, not a defect. Never demand legible handwriting.
+Check required unmarked surfaces separately.
 Classify handwriting from the pixels alone: latin_cursive only for clearly
 recognizable Western cursive letterforms even if no word is readable, abstract
 for indecipherable marks without identifiable script, cjk for CJK-style strokes,
-null otherwise. Do not infer Latin script from a Western setting, era or period.
-Dense CJK-style manuscript strokes are cjk even when individual characters are
-unreadable. Looped or connected marks that are not recognizable Latin letterforms
-are abstract, not latin_cursive. Abstract marks are not a script defect, but any
-marks on a required blank surface are a defect. A handwritten or otherwise marked
-page is not a blank surface. A visible body part required by the action is a
-depicted person. An unnamed figure the action itself stages is supported. A
-reflection in glass or a mirror is not a person. Never assume the prompt was drawn."""
-    facts = shot.model_dump(exclude={"inputs", "caption", "binding"})
+null otherwise. Do not infer Latin script from a Western setting, era, location
+or period. Dense CJK-style manuscript strokes are cjk even when individual
+characters are unreadable. Looped or connected marks that are not recognizable
+Latin letterforms are abstract, not latin_cursive. Abstract marks are not a
+script defect, but any marks on a required blank surface are a defect. A
+handwritten or otherwise marked page is not a blank surface. A visible body part
+required by the action is a depicted person. An unnamed figure the action itself
+stages is supported. A reflection in glass or a mirror is not a person. Never
+assume the prompt was drawn."""
+    facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
         {
