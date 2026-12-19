@@ -316,6 +316,19 @@ def staged_figure_count(action: str) -> int:
     return len(_STAGED_FIGURE.findall(action or ""))
 
 
+_CAMERA_BODY_FRAMING = re.compile(
+    r"(?i)(?:close-up shot \(tight crop on the subject, background secondary\);?\s*)?"
+    r"tight framing on the face, hands, or named object;?\s*"
+    r"|(?:extreme close-up \(only the specified detail fills the frame\);?\s*)"
+)
+
+
+def _body_part_text(action: str, shot_action: str) -> str:
+    """Ignore camera boilerplate that names a face or hands on every close-up."""
+    text = (action or "").strip() or (shot_action or "")
+    return _CAMERA_BODY_FRAMING.sub(" ", text)
+
+
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     text = action or shot.action
     allowed = staged_figure_count(text)
@@ -361,10 +374,12 @@ def inventory_issues(
             unnamed.append(person)
         else:
             outsiders.append(person)
-    allowed = allowed_unnamed_people(shot, shot.action or action)
-    missing_body = (
-        not shot.people and body_part_visible(shot.action or action) and not unnamed and not seen
-    )
+    # Camera framing can mention a face or hands on a scenery insert. Judge a
+    # required body part from the observed action, then the grounded action.
+    body_text = _body_part_text(action, shot.action)
+    allowed = allowed_unnamed_people(shot, body_text)
+    missing_body = not shot.people and body_part_visible(body_text) and not unnamed and not seen
+    empty_insert = not shot.people and not framed and not missing_body
     presence_mismatch = (
         duplicates
         or bool(outsiders)
@@ -389,7 +404,7 @@ def inventory_issues(
     if not inspection.observations_match:
         categories.add("observation_mismatch")
         issues.append("observations disagree with the image or shot")
-    explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible)
+    explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible) or empty_insert
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
         issues.append("visible inventory does not confirm exactly the depicted people")

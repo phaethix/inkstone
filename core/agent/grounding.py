@@ -970,6 +970,51 @@ def _bible_stage(
     return inferred
 
 
+def _grounded_stage_evidence(
+    name: str,
+    spec: PagePanelSpec,
+    shot: ShotDecision | None,
+    person: PanelPerson | None,
+    directory: dict | None,
+) -> str:
+    """Stage or age stated for this person, not a planner tag."""
+    if person is not None and person.age is not None:
+        return _stage_for_age(person.age)
+    if shot is not None:
+        supported = _source_stage_for(name, shot, directory)
+        if supported:
+            return supported
+    named = _named_beat_text(name, spec.source_beat, directory)
+    return infer_stage_from_text(named) or ""
+
+
+def _present_timeline_stage(
+    state: AgentState,
+    spec: PagePanelSpec,
+    name: str,
+    planned: str,
+    *,
+    shot: ShotDecision | None = None,
+    person: PanelPerson | None = None,
+    directory: dict | None = None,
+) -> str:
+    """Prefer the bible's present stage over a stale planner tag with no source evidence."""
+    timeline = (shot.timeline if shot is not None else "") or spec.timeline or ""
+    if timeline != "present" or not planned:
+        return ""
+    mapping = _bible_stage_map(state, name)
+    if len(mapping) <= 1:
+        return ""
+    if not any(times - {""} for times in mapping.values()):
+        return ""
+    if _grounded_stage_evidence(name, spec, shot, person, directory):
+        return ""
+    planned_times = mapping.get(planned, set())
+    if "present" in planned_times:
+        return ""
+    return _stage_for_timeline(mapping, "present")
+
+
 def resolve_panel_stage(
     state: AgentState,
     spec: PagePanelSpec,
@@ -984,7 +1029,16 @@ def resolve_panel_stage(
     canonical = _canonical_name(name, index) or name
     planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
     if planned:
-        return planned
+        timed = _present_timeline_stage(
+            state,
+            spec,
+            canonical,
+            planned,
+            shot=shot,
+            person=person,
+            directory=directory,
+        )
+        return timed or planned
     locked = single_bible_stage(state, canonical) or single_bible_stage(state, name)
     if locked:
         return locked
@@ -1052,9 +1106,16 @@ def _reconcile_bound_marks(
     planned = _planned_stages(spec, index)
     for name, person in shot.people.items():
         planned_stage = planned.get(name) or ""
-        locked = (
-            planned_stage if planned_stage in {"child", "teen"} else single_bible_stage(state, name)
+        resolved = resolve_panel_stage(
+            state, spec, name, shot=shot, person=person, directory=directory
         )
+        locked = ""
+        if planned_stage in {"child", "teen"} and resolved == planned_stage:
+            locked = planned_stage
+        elif not planned_stage:
+            locked = single_bible_stage(state, name)
+        elif resolved and resolved != planned_stage:
+            locked = resolved
         if locked:
             if person.stage != locked:
                 person.stage = locked
@@ -2288,6 +2349,41 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
             return
 
 
+def _outside_moment_only(disagreement: str) -> bool:
+    reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
+    return bool(reasons) and all("outside the depicted moment" in part for part in reasons)
+
+
+def _restore_failed_out_of_moment_search(
+    shot: ShotDecision, previous: ShotDecision | None, spec: PagePanelSpec
+) -> bool:
+    """Keep the last bound moment when a repair search returns no sentences."""
+    if shot.source_ids or previous is None or previous.complete:
+        return False
+    if not _outside_moment_only(previous.disagreement):
+        return False
+    if not previous.source_ids or previous.binding is None or not previous.binding.subjects:
+        return False
+    shot.source_ids = list(previous.source_ids)
+    shot.context_ids = list(previous.context_ids)
+    shot.source_beat = previous.source_beat
+    shot.timeline = previous.timeline or shot.timeline
+    shot.action = previous.action or spec.action
+    shot.setting = previous.setting
+    shot.binding = previous.binding.model_copy(deep=True)
+    shot.disagreement = ""
+    return True
+
+
+def _recover_repeated_out_of_moment(shot: ShotDecision, prior: str) -> bool:
+    """A second outside-moment citation should not leave a bound panel undrawable."""
+    if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
+        return False
+    if not _outside_moment_only(shot.disagreement) or not _outside_moment_only(prior):
+        return False
+    return True
+
+
 def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
     """Drop a non-verbatim secondary span when another cited span still holds."""
     source = panel.get("source") or {}
@@ -2697,6 +2793,10 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
     sentences = {i: source[a:b].strip() for i, (a, b) in spans.items()}
     if len({s.panel_id for s in specs}) != len(specs):
         raise ValueError("cannot ground duplicate panel IDs")
+    prior_disagreement = {
+        spec.panel_id: (spec.shot_decision.disagreement if spec.shot_decision else "")
+        for spec in specs
+    }
     names = {card.name: card.aliases for card in state.characters}
     names.update({row.name: row.aliases for row in state.bible.values()})
     index = _name_index(state)
@@ -2773,7 +2873,11 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             if not shot.action and depicts_writing(unquoted(action)):
                 shot.action = "unmarked surface" if shot.blank_paper else "indecipherable writing"
         decisions[key] = shot
-        binding = _canonicalize_binding(m.binding, index)
+        previous = spec.shot_decision
+        if _restore_failed_out_of_moment_search(shot, previous, spec):
+            binding = shot.binding
+        else:
+            binding = _canonicalize_binding(m.binding, index)
         if shot.source_ids and (binding is None or not binding.subjects):
             binding = _recover_binding(spec, shot, sentences, index, specs) or binding
         life_candidates = _admit_binding(shot, binding, sentences)
@@ -2877,6 +2981,21 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 _propagate_grounded_marks(state, shot)
     for spec in specs:
         shot = decisions[spec.panel_id]
+        if _recover_repeated_out_of_moment(shot, prior_disagreement.get(spec.panel_id, "")):
+            shot.disagreement = ""
+            if not shot.people and shot.binding and shot.binding.subjects:
+                for subject in shot.binding.subjects:
+                    age, stage = _known_person_marks(state, subject.name, shot.timeline)
+                    person = _fallback_person(subject.name, shot, age=age, stage=stage)
+                    shot.people[subject.name] = PanelPerson(
+                        timeline=shot.timeline,
+                        label=subject.name,
+                        stage=person.stage,
+                        age=person.age,
+                    )
+            if not shot.action:
+                shot.action = _bound_drawable_action(spec, shot) or shot.source_beat
+            shot.complete = bool(shot.people and shot.source_ids and shot.action)
         if (
             not shot.complete
             and shot.source_ids

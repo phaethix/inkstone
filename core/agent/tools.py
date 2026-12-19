@@ -1233,7 +1233,12 @@ def _subject(state: AgentState, name: str, refs: list[str]) -> Subject:
 
 
 def _timed_lock(
-    mapping: dict[str, str], fallback: str, person: PanelPerson, *, shared: bool
+    mapping: dict[str, str],
+    fallback: str,
+    person: PanelPerson,
+    *,
+    shared: bool,
+    cross_timeline: bool = False,
 ) -> str:
     stage, timeline = person.stage, person.timeline
     timed = _stage_value(mapping, f"{stage}@{timeline}")
@@ -1241,14 +1246,23 @@ def _timed_lock(
         timed = _stage_value(mapping, f"default@{timeline}")
     if timed:
         return timed
-    if any(key.startswith((f"{stage}@", "default@")) for key in mapping):
+    if any(key.startswith((f"{stage}@", "default@")) for key in mapping) and not cross_timeline:
         return ""
     value = _stage_value(mapping, stage)
     if not value and shared and not (_real_stage_keys(mapping) - {"default"}):
         value = _stage_value(mapping, "default") or fallback
-    if _is_placeholder_lock(value) or time_hint(value) not in {"", timeline}:
-        return ""
-    return value
+    if value and not _is_placeholder_lock(value) and time_hint(value) in {"", timeline}:
+        return value
+    if cross_timeline:
+        for key in mapping:
+            key_stage, _, key_timeline = (key or "").partition("@")
+            if key_stage.strip().lower() == (stage or "").strip().lower() and key_timeline:
+                other = _stage_value(mapping, key)
+                if other:
+                    return other
+        if fallback and not _is_placeholder_lock(fallback):
+            return fallback
+    return ""
 
 
 _SOURCE_SENTENCE = re.compile(r"[^.!?。！？;；\n]+[.!?。！？;；\n]?")
@@ -3151,12 +3165,27 @@ def _held_object(text: str) -> bool:
 
 
 _IN_HAND = re.compile(r"(?i)\bin (?:(?:his|her|their|the|a|an)\s+)?hands?\b")
+_PASSIVE_HELD = re.compile(r"(?i)\b(?:held|carried|clutched|gripped)\b(?!\s+back\b)")
+_SCENE_SETTING = re.compile(
+    r"(?i)\b(?:sitting|standing|crouched|kneeling|lying)\s+(?:at|in|on|by)\b"
+    r"|\b(?:desk|table)\s+with\b"
+    r"|\b(?:apartment|room)\s+interior\b"
+    r"|\binterior\s+with\b"
+    r"|\b(?:candlelight|lamplight)\b"
+    r"|\bsewn\s+onto\b"
+)
 
 
 def _transient_look_clause(clause: str) -> bool:
     """A held object or scene action, not a permanent face or hair trait."""
     text = clause or ""
-    return bool(_held_object(text) or _IN_HAND.search(text) or _cjk_action_clause(text))
+    return bool(
+        _held_object(text)
+        or _IN_HAND.search(text)
+        or _PASSIVE_HELD.search(text)
+        or _SCENE_SETTING.search(text)
+        or _cjk_action_clause(text)
+    )
 
 
 def strip_transient_look(field: str, value: str) -> str:
@@ -3791,12 +3820,17 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         if person.age is not None:
             supported = supported or _stage_for_age(person.age)
         planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
-        locked = (
-            planned if planned in {"child", "teen"} else grounding.single_bible_stage(state, name)
-        )
+        resolved = grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
+        locked = ""
+        if planned in {"child", "teen"} and resolved == planned:
+            locked = planned
+        elif not planned:
+            locked = grounding.single_bible_stage(state, name)
+        elif resolved and resolved != planned:
+            locked = resolved
         intended = locked or (
             supported
-            or grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
+            or resolved
             or subject.explicit
             or (subject.default if not person.stage else "")
         )
@@ -3847,7 +3881,9 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
     ):
         current = getattr(filled, field)
         narrative = grounding._narrative_look(current)
-        value = _timed_lock(mapping, fallback, filled, shared=shared)
+        value = _timed_lock(
+            mapping, fallback, filled, shared=shared, cross_timeline=field in {"face", "hair"}
+        )
         if field in {"face", "hair"}:
             if value and not grounding._narrative_look(value):
                 if field == "face":
