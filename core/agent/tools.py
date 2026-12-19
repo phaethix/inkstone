@@ -863,6 +863,7 @@ _WRITTEN_PROP = re.compile(
 )
 _ERA_OUTFIT = (
     "render each stated outfit as clothing appropriate to the stated era and place; "
+    "casual or athletic clothing stays era-appropriate and must not become modern streetwear; "
     "a culturally dependent garment follows that era and place"
 )
 _SCRIPT_RULE = "faint unreadable texture"
@@ -3756,7 +3757,6 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
     changed = False
     for name, person in shot.people.items():
         subject = _subject(state, name, spec.characters)
-        intended = subject.explicit or subject.default
         named = " ".join(
             sentence
             for sentence in re.split(r"(?<=[。！？.!?])\s*", shot.source_beat or "")
@@ -3765,11 +3765,13 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         supported = infer_stage_from_text(named) or ""
         if person.age is not None:
             supported = supported or _stage_for_age(person.age)
-        if supported and person.stage == supported:
-            pass
-        elif (
-            intended and person.stage != intended and not (supported and person.stage == supported)
-        ):
+        intended = (
+            supported
+            or grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
+            or subject.explicit
+            or (subject.default if not person.stage else "")
+        )
+        if intended and person.stage != intended:
             person.stage = intended
             if person.age is not None and _stage_for_age(person.age) != intended:
                 person.age = None
@@ -3794,18 +3796,33 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
 def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
     """Put bible stage anchors on the draw prompt without rewriting the shot."""
     row = bible_row(state, name)
-    if row is None:
-        return person
     filled = person.model_copy(deep=True)
+    if row is None:
+        for field in ("face", "hair", "outfit"):
+            if grounding._narrative_look(getattr(filled, field)):
+                setattr(filled, field, "")
+        return filled
     for field, mapping, fallback in (
+        ("face", row.stage_faces, row.face_lock),
         ("hair", row.stage_hair, row.hair_lock),
         ("outfit", row.stage_outfits, row.outfit_lock),
     ):
-        if getattr(filled, field):
+        current = getattr(filled, field)
+        narrative = grounding._narrative_look(current)
+        if current and not narrative:
             continue
-        value = _timed_lock(mapping, fallback, filled, shared=True)
-        if value:
+        if not current and field != "face":
+            value = _timed_lock(mapping, fallback, filled, shared=True)
+        elif narrative:
+            value = _timed_lock(mapping, fallback, filled, shared=True) or (
+                fallback if field == "face" else ""
+            )
+        else:
+            continue
+        if value and not grounding._narrative_look(value):
             setattr(filled, field, value)
+        elif narrative:
+            setattr(filled, field, "")
     return filled
 
 
@@ -4368,6 +4385,72 @@ def _panel_budget(state: AgentState) -> int:
     return max(1, int(budget))
 
 
+def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
+    """Write Name@stage on multi-stage characters when the planner omitted it."""
+    for page in pages.pages:
+        for spec in page.panels:
+            if not spec.timeline and page.timeline:
+                spec.timeline = page.timeline
+            rewritten = []
+            for raw in spec.characters:
+                base = (raw or "").split("@", 1)[0]
+                if "@" in (raw or ""):
+                    rewritten.append(raw)
+                    continue
+                name = grounding._canonical_name(base, grounding._name_index(state)) or base
+                if len(grounding.bible_stages(state, name)) <= 1:
+                    rewritten.append(raw)
+                    continue
+                stage = grounding.resolve_panel_stage(state, spec, name)
+                rewritten.append(f"{base}@{stage}" if stage else raw)
+            spec.characters = rewritten
+
+
+def _repack_target_pages(pages: ComicPagePlanSet, target_pages: int) -> ComicPagePlanSet:
+    """Redistribute ordered panels across exactly ``target_pages`` pages."""
+    if target_pages <= 0 or not pages.pages:
+        return pages
+    panels = [spec for page in pages.pages for spec in page.panels]
+    if not panels or len(pages.pages) == target_pages:
+        return pages
+    count = target_pages if len(panels) >= target_pages else len(panels)
+    if count == len(pages.pages):
+        return pages
+    boxes = [box for page in pages.pages for box in page.lettering_boxes]
+    base, extra = divmod(len(panels), count)
+    rebuilt = []
+    start = 0
+    for index in range(count):
+        size = base + (1 if index < extra else 0)
+        chunk = panels[start : start + size]
+        start += size
+        ids = {spec.panel_id for spec in chunk}
+        source = next(
+            (page for page in pages.pages if any(spec.panel_id in ids for spec in page.panels)),
+            pages.pages[0],
+        )
+        rebuilt.append(
+            ComicPagePlan(
+                page_id=f"page{index + 1}",
+                purpose=source.purpose,
+                layout_intent=_one_scene_layout(source.layout_intent),
+                timeline=chunk[0].timeline or source.timeline,
+                panels=chunk,
+                lettering_boxes=[box for box in boxes if box.panel_id in ids],
+                reference_characters=list(
+                    dict.fromkeys(
+                        name.split("@", 1)[0] for spec in chunk for name in spec.characters
+                    )
+                ),
+                setting_refs=list(
+                    dict.fromkeys(spec.setting_ref for spec in chunk if spec.setting_ref)
+                ),
+                covers_beats=list(dict.fromkeys(beat for spec in chunk for beat in spec.beat_ids)),
+            )
+        )
+    return pages.model_copy(update={"pages": rebuilt})
+
+
 def _excerpt_limit(state: AgentState) -> int | None:
     if getattr(state, "full_chapter", False) or getattr(state, "target_pages", 0):
         return None
@@ -4691,6 +4774,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     visible_action = neutral(shot.action)
     parts = [style]
     identities = []
+    if not state.era:
+        state.era = _source_period(state)
     if state.era:
         parts.append(f"era: {state.era}; use period details only where unspecified")
     for name, person in shot.people.items():
@@ -4710,8 +4795,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     parts.append(_people_constraint(shot, tags, action))
     if any(person.outfit for person in shot.people.values()):
         parts.append(_OUTFIT_LOCK)
-        if state.era:
-            parts.append(_ERA_OUTFIT)
+        parts.append(_ERA_OUTFIT)
     scene = f"{setting} {action} {spec.setting_ref}"
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
@@ -6037,8 +6121,14 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     if not text.strip():
         return "read a chapter before planning pages"
     elements = _elements(state)
+    target = int(getattr(state, "target_pages", 0) or 0)
+    page_rule = ""
+    if target:
+        page_rule = f"Produce exactly {target} pages, about {PANELS_PER_PAGE} panels per page. "
     note = (
-        "Set each panel timeline. Use Name@stage for explicit life stages. "
+        page_rule + "Set each panel timeline. Use Name@stage for explicit life stages. "
+        "When a character has more than one life stage, write Name@stage on that "
+        "panel, inferred from the panel timeline and any stated age or youth cue. "
         "Copy source_beat verbatim for each shot, including who owns any visible body part. "
         "Describe only this scene's source-stated clothing in action; put all "
         "lettering in caption/dialogue/sfx, never in action or setting. "
@@ -6048,7 +6138,9 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         "layout divided by a seam.\n" + state.knowledge_notes
     )
     budget = _panel_budget(state)
-    inputs = json.dumps([text, elements.model_dump(mode="json"), note, budget], sort_keys=True)
+    inputs = json.dumps(
+        [text, elements.model_dump(mode="json"), note, budget, target], sort_keys=True
+    )
     digest = hashlib.sha256(inputs.encode()).hexdigest()
     if not replan and state.pending_plan and state.pending_plan.inputs == digest:
         pages = state.pending_plan.pages.model_copy(deep=True)
@@ -6075,11 +6167,15 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
                 spec.resolved_cast = None
                 spec.shot_decision = None
                 spec.staged_roles = []
+        _stamp_plan_stages(state, pages)
+        pages = _repack_target_pages(pages, target)
         state.pending_plan = PendingPlan(inputs=digest, pages=pages.model_copy(deep=True))
     for page in pages.pages:
         page.layout_intent = _one_scene_layout(page.layout_intent)
         for spec in page.panels:
             spec.action = _one_scene_action(spec.action)
+    _stamp_plan_stages(state, pages)
+    pages = _repack_target_pages(pages, target)
     specs = [spec for page in pages.pages for spec in page.panels]
     try:
         await grounding.ground_shots(state, specs, chat)

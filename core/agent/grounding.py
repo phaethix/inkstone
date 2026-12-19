@@ -802,6 +802,24 @@ def _first_person_span(text: str) -> str:
     return match.group(0) if match else ""
 
 
+_NARRATIVE_LOOK = re.compile(
+    r"(?i)\b(?:remember(?:ed|s)?|thought|felt|wondered|realized|knew|"
+    r"stood|walked|turned|burned)\b"
+    r"|记得|想起|觉得|站在|走过"
+)
+
+
+def _narrative_look(text: str) -> bool:
+    """A first-person or narrative clause is not a physical appearance lock."""
+    blob = (text or "").strip()
+    if not blob:
+        return False
+    if _FIRST_PERSON.search(blob):
+        return True
+    words = re.findall(r"[A-Za-z\u3400-\u9fff]+", blob)
+    return len(words) >= 12 and bool(_NARRATIVE_LOOK.search(blob))
+
+
 def _planned_names(spec: PagePanelSpec, index: dict[str, str]) -> list[str]:
     names = []
     for raw in spec.characters:
@@ -827,21 +845,149 @@ def _planned_stages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, str
     return stages
 
 
-def _bible_stage(state: AgentState, name: str) -> str:
+def _bible_stage_map(state: AgentState, name: str) -> dict[str, set[str]]:
+    """Life stages on the bible, each with the timeline tags that name it."""
+    row = state.bible.get(name)
+    mapping: dict[str, set[str]] = {}
+    if row is None:
+        return mapping
+    for store in (row.stage_faces, row.stage_hair, row.stage_outfits):
+        for key, value in (store or {}).items():
+            if not (key or "").strip() or not (value or "").strip():
+                continue
+            stage, _, timeline = key.partition("@")
+            stage = stage.strip().lower()
+            timeline = timeline.strip().lower()
+            if stage in _LIFE_STAGES:
+                mapping.setdefault(stage, set()).add(timeline)
+    return mapping
+
+
+def bible_stages(state: AgentState, name: str) -> set[str]:
+    return set(_bible_stage_map(state, name))
+
+
+def _match_bible_stage(cue: str, stages: set[str]) -> str:
+    if not cue:
+        return ""
+    if not stages or cue in stages:
+        return cue
+    if cue in {"child", "teen"}:
+        if cue == "teen" and "teen" in stages:
+            return "teen"
+        if "child" in stages:
+            return "child"
+        if "teen" in stages:
+            return "teen"
+    if cue in {"adult", "elder"} and cue in stages:
+        return cue
+    return cue
+
+
+def _stage_for_timeline(mapping: dict[str, set[str]], timeline: str) -> str:
+    if timeline not in {"past", "present", "liminal"}:
+        return ""
+    matched = {stage for stage, times in mapping.items() if timeline in times}
+    if len(matched) == 1:
+        return next(iter(matched))
+    return ""
+
+
+def _stage_cue_text(
+    name: str,
+    spec: PagePanelSpec | None,
+    shot: ShotDecision | None,
+    directory: dict | None,
+) -> str:
+    people: list[str] = []
+    if shot is not None:
+        people = list(shot.people)
+    if spec is not None and not people:
+        people = [item.split("@", 1)[0] for item in spec.characters if item]
+    parts: list[str] = []
+    if spec is not None:
+        parts.append(spec.action)
+        named = _named_beat_text(name, spec.source_beat, directory)
+        if named:
+            parts.append(named)
+        elif len(people) <= 1:
+            parts.append(spec.source_beat)
+            parts.append(spec.caption or "")
+    if shot is not None:
+        parts.append(shot.action)
+        named = _named_beat_text(name, shot.source_beat, directory)
+        if named:
+            parts.append(named)
+        elif len(shot.people) <= 1:
+            parts.append(shot.source_beat)
+    return " ".join(part for part in parts if part)
+
+
+def _bible_stage(
+    state: AgentState,
+    name: str,
+    *,
+    timeline: str = "",
+    cue_text: str = "",
+    age: int | None = None,
+) -> str:
+    mapping = _bible_stage_map(state, name)
+    stages = set(mapping)
+    cue = infer_stage_from_text(cue_text) or ""
+    if not cue and age is not None:
+        cue = _stage_for_age(age)
+    if cue:
+        return _match_bible_stage(cue, stages)
+    timed = _stage_for_timeline(mapping, timeline)
+    if timed:
+        return timed
+    if len(stages) == 1:
+        return next(iter(stages))
     row = state.bible.get(name)
     card = _card_for(state, name)
-    keys = set()
-    if row is not None:
-        for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
-            keys.update(key.split("@", 1)[0].strip().lower() for key in mapping if key)
-        keys &= _LIFE_STAGES
-        if len(keys) == 1:
-            return next(iter(keys))
     role = (row.role if row is not None else "") or (card.role if card is not None else "")
     face = (row.face_lock if row is not None else "") or (
         card.l1_prompt if card is not None else ""
     )
-    return infer_stage_from_text(role) or infer_stage_from_text(face) or ""
+    inferred = infer_stage_from_text(role) or infer_stage_from_text(face) or ""
+    if inferred and (not stages or inferred in stages):
+        return inferred
+    if len(stages) > 1 and "adult" in stages:
+        return "adult"
+    return inferred
+
+
+def resolve_panel_stage(
+    state: AgentState,
+    spec: PagePanelSpec,
+    name: str,
+    *,
+    shot: ShotDecision | None = None,
+    person: PanelPerson | None = None,
+    directory: dict | None = None,
+) -> str:
+    """Pick a life stage from the plan, panel cues, then the panel timeline."""
+    index = _name_index(state)
+    canonical = _canonical_name(name, index) or name
+    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
+    if planned:
+        return planned
+    timeline = (shot.timeline if shot is not None else "") or spec.timeline or ""
+    age = person.age if person is not None else None
+    cue_text = _stage_cue_text(canonical, spec, shot, directory)
+    cue = infer_stage_from_text(cue_text) or ""
+    if not cue and age is not None:
+        cue = _stage_for_age(age)
+    mapping = _bible_stage_map(state, canonical)
+    stages = set(mapping)
+    if cue:
+        return _match_bible_stage(cue, stages)
+    timed = _stage_for_timeline(mapping, timeline)
+    if timed:
+        return timed
+    if len(stages) == 1:
+        return next(iter(stages))
+    return ""
 
 
 def _named_beat_text(name: str, beat: str, directory: dict | None) -> str:
@@ -886,10 +1032,12 @@ def _reconcile_bound_marks(
     index: dict[str, str],
     directory: dict | None,
 ) -> None:
-    """Keep planned or bible stage when grounding borrowed another person's cue."""
+    """Keep planned, cued, or timeline stage when grounding borrowed another cue."""
     planned = _planned_stages(spec, index)
     for name, person in shot.people.items():
-        intended = planned.get(name) or _bible_stage(state, name)
+        intended = planned.get(name) or resolve_panel_stage(
+            state, spec, name, shot=shot, person=person, directory=directory
+        )
         supported = _source_stage_for(name, shot, directory)
         if person.age is not None:
             supported = supported or _stage_for_age(person.age)
@@ -984,7 +1132,7 @@ def _recover_binding(
     return None
 
 
-def _known_person_marks(state: AgentState, name: str) -> tuple[int | None, str]:
+def _known_person_marks(state: AgentState, name: str, timeline: str = "") -> tuple[int | None, str]:
     panels = []
     if state.pages is not None:
         panels.extend(panel for page in state.pages.pages for panel in page.panels)
@@ -996,8 +1144,14 @@ def _known_person_marks(state: AgentState, name: str) -> tuple[int | None, str]:
             person = panel.shot_decision.people.get(name)
         if person is None and panel.resolved_cast:
             person = panel.resolved_cast.get(name)
-        if person and (person.age is not None or person.stage):
-            return person.age, person.stage
+        if not person or (person.age is None and not person.stage):
+            continue
+        person_timeline = person.timeline or (
+            panel.shot_decision.timeline if panel.shot_decision is not None else panel.timeline
+        )
+        if timeline and person_timeline and person_timeline != timeline:
+            continue
+        return person.age, person.stage
     return None, ""
 
 
@@ -1104,7 +1258,7 @@ def _fill_beat_life(
         )
         age, stage = person.age, person.stage
         if template is None and state is not None:
-            known_age, known_stage = _known_person_marks(state, person.name.strip())
+            known_age, known_stage = _known_person_marks(state, person.name.strip(), shot.timeline)
             age = age if age is not None else known_age
             stage = stage or known_stage
         if template is None and age is None and not stage:
@@ -1185,7 +1339,9 @@ def _restore_omitted_planned(
         return cast
     filled = cast.model_copy(deep=True)
     for name in omitted:
-        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        age, stage = (
+            _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
+        )
         person = _fallback_person(name, shot, age=age, stage=stage)
         blocking = _omitted_blocking(shot, panel, name)
         if blocking is not None:
@@ -1378,7 +1534,9 @@ def _restore_planned_cast(
         return cast
     people = []
     for name in names:
-        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        age, stage = (
+            _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
+        )
         person = _fallback_person(name, shot, age=age, stage=stage)
         if physically_staged(person, shot, directory) or name in (
             panel.get("planned_characters") or []
@@ -1421,7 +1579,9 @@ def _restore_planned_focus(
     people = []
     planned_action = panel.get("planned_action") or shot.action or ""
     for name in planned:
-        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        age, stage = (
+            _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
+        )
         person = _fallback_person(name, shot, age=age, stage=stage)
         blocking = _focus_blocking(shot, panel, name)
         if blocking is not None:
@@ -1536,7 +1696,9 @@ def _backfill_omitted_subjects(
             continue
         if not _named_in_moment(name, moment, directory):
             continue
-        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        age, stage = (
+            _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
+        )
         person = _fallback_person(name, shot, age=age, stage=stage)
         blocking = _blocking_from_beat(shot, panel)
         if blocking is not None:
@@ -1713,7 +1875,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 continue
             people = []
             for subject in shot.binding.subjects:
-                age, stage = _known_person_marks(state, subject.name)
+                age, stage = _known_person_marks(state, subject.name, shot.timeline)
                 people.append(_fallback_person(subject.name, shot, age=age, stage=stage))
             cast = Cast(panel_id=key, people=people)
             _prune_blocking(shot, cast, panel)
@@ -1861,7 +2023,7 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
                     row.hair_lock if row is not None else "",
                     hair,
                     named_beat,
-                    _bible_stage(state, name),
+                    shot.action,
                 ),
             )
         )
@@ -1870,6 +2032,14 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
             stage = "elder"
         if not stage and person.age is not None:
             stage = _stage_for_age(person.age)
+        if not stage:
+            stage = _bible_stage(
+                state,
+                name,
+                timeline=shot.timeline,
+                cue_text=evidence,
+                age=person.age,
+            )
         if stage:
             person.stage = stage
 
@@ -2399,6 +2569,8 @@ def _describe(shot: ShotDecision, facts: list[dict], checks: list[LookCheck]) ->
             and _STAGE_OR_BUILD.search(phrase)
             and not _FACIAL_FEATURE.search(phrase)
         ):
+            continue
+        if field in {"face", "hair", "outfit"} and _narrative_look(phrase):
             continue
         person = shot.people[owner]
         if not getattr(person, field):

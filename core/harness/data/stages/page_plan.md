@@ -39,6 +39,10 @@ Judge the shot by what the reader must understand, not by variety for its own sa
 
 `action` describes visible change: who moves, what direction, what it costs them. "She feels afraid" is not drawable; "she backs into the doorframe, hand flat on the wood" is.
 
+When a character has more than one life stage, write `Name@stage` on every panel that shows them. If the suffix is missing, infer the stage from the panel timeline and any stated age or youth cue in that panel's action or source beat.
+
+When the request names a page count, produce exactly that many pages, with about four panels on each page.
+
 Nuance goes in `shot` and `action`. Keep panels in reading order and never restate the panel before.
 
 ## Lettering
