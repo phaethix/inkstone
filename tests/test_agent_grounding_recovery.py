@@ -222,7 +222,12 @@ def test_invalid_batch_retries_only_the_failed_pass(tmp_path, step, problem):
 
     chat.changes[step] = change
     ground(state, chat, panel)
-    assert panel.shot_decision.complete and state.chat_calls == 5
+    assert panel.shot_decision.complete
+    if step == "locate_shots" and problem == "duplicate":
+        assert chat.calls[step] == 1
+        assert state.chat_calls == 4
+        return
+    assert state.chat_calls == 5
     assert chat.calls[step] == 2
     retry = chat.prompts[step][1]
     assert "shots" in retry and "private-value" not in retry

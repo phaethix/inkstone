@@ -923,6 +923,7 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
         body_part_visible(framed)
         or staged_figure_count(framed)
         or allowed_unnamed_people(shot, framed)
+        or (shot.binding is not None and shot.binding.subjects)
     ):
         return "show only the body parts or figures the action requires; no other people"
     return "no people in the image; scenery only"
@@ -4202,7 +4203,7 @@ _FULL_BODY_POSE = re.compile(
     r"(?i)\b(?:sits?|sitting|seated|stands?|standing|leans?(?:\s+back)?|leaning|"
     r"lies|lying|kneels?|kneeling|walks?|walking|runs?|running|"
     r"crouch(?:es|ing)?)\b"
-    r"|坐|站|躺|跪|走|跑|蹲|倚靠|靠背椅|往.{0,8}一靠"
+    r"|坐|站|躺|跪|走|跑|蹲|倚靠|往.{0,8}一靠"
 )
 
 
@@ -5682,6 +5683,9 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
         state.partial_repair_used = True
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
     state.partial_repair_used = True
+    for spec in specs:
+        if spec.shot_decision and spec.shot_decision.grounded:
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     for spec in gaps:
         if art := state.panel(spec.panel_id):
             art.consistent = None
@@ -5747,6 +5751,9 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         return f"grounding failed: {exc}; draft saved, retry plan_pages or use replan=true"
     _keep_existing_plans(state, pages)
     state.pending_plan = None
+    for spec in specs:
+        if spec.shot_decision and spec.shot_decision.grounded:
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     AgentArtifacts(state).record_plan("page_plan", pages.model_dump(mode="json"))
     plan = _plan_status(state, specs)
     if state.knowledge_refs:
@@ -7087,6 +7094,15 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
         if art and art.path:
             if art.consistent is None:
                 return await _review(state, chat, target)
+            if (
+                decision.panel_id
+                and art.redraw_requested
+                and art.redraws < state.max_redraws
+                and state.remaining_images() > 0
+            ):
+                return await _redraw_with_prerequisite_reviews(
+                    state, chat, image, target, decision.note
+                )
             if ready := _undrawn_ready(state):
                 return await _render(state, image, ready[0], "", redraw=False, chat=chat)
             if redraws := _pending_redraws(state):

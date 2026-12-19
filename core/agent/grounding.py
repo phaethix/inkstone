@@ -551,6 +551,8 @@ def _validated_rows(schema, raw, panels, source, *, partial=False):
     raw = _container(raw, list)
     if isinstance(raw, list) and all(isinstance(row, dict) for row in raw):
         raw = {"shots": raw}
+    if isinstance(raw, dict) and isinstance(raw.get("shots"), dict):
+        raw = {**raw, "shots": [raw["shots"]]}
     if schema is Casts:
         raw = _fill_missing_seen(raw, panels)
     try:
@@ -568,7 +570,10 @@ def _validated_rows(schema, raw, panels, source, *, partial=False):
     isolated_error = None
     for index, row in enumerate(rows):
         row.panel_id = _matched_panel_id(row.panel_id, panels, expected, expected_keys, len(rows))
-        if row.panel_id not in expected or row.panel_id in result:
+        if schema is Moments:
+            if row.panel_id not in expected or row.panel_id in result:
+                continue
+        elif row.panel_id not in expected or row.panel_id in result:
             raise _InvalidBatch(f"shots.{index}.panel_id: unknown_or_duplicate")
         if isinstance(row, Moment):
             if (row.first, row.last) != (0, 0):
@@ -1022,6 +1027,41 @@ def _fallback_person(name: str, shot: ShotDecision, age=None, stage="") -> Depic
     )
 
 
+def _restore_planned_cast(
+    shot: ShotDecision,
+    cast: Cast,
+    panel: dict,
+    directory: dict | None,
+    state: AgentState | None = None,
+) -> Cast:
+    """Keep a planned or bound cast when staging returned no visible people."""
+    if cast.people or not shot.source_ids:
+        return cast
+    planned = [name for name in panel.get("planned_characters") or [] if name]
+    if not planned:
+        return cast
+    names = [subject.name for subject in (shot.binding.subjects if shot.binding else [])]
+    if not names:
+        names = planned
+    if not names:
+        return cast
+    people = []
+    for name in names:
+        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        person = _fallback_person(name, shot, age=age, stage=stage)
+        if physically_staged(person, shot, directory) or name in (
+            panel.get("planned_characters") or []
+        ):
+            people.append(person)
+    if not people:
+        return cast
+    filled = cast.model_copy(deep=True)
+    filled.people = people
+    if shot.binding is None or not shot.binding.subjects:
+        shot.binding = ShotBinding(subjects=[ActionSubject(name=person.name) for person in people])
+    return filled
+
+
 def _backfill_omitted_subjects(
     shot: ShotDecision,
     cast: Cast,
@@ -1136,8 +1176,11 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             if key not in casts:
                 disputed.append({**panel, "disagreement": "shots.panel_id: missing_required_panel"})
                 continue
+            empty_stage = not casts[key].people
             cast = _canonicalize_cast(casts[key], index)
             cast = _drop_absent_people(shot, cast, directory)
+            if empty_stage:
+                cast = _restore_planned_cast(shot, cast, panel, directory, state)
             _prune_blocking(shot, cast, panel)
             casts[key] = cast
             _apply_voice(shot, cast)
@@ -1163,8 +1206,11 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         if key in confirmed or key not in casts:
             continue
         shot = decisions[key]
+        cast = casts[key]
+        if not cast.people:
+            cast = _restore_planned_cast(shot, cast, panel, directory, state)
         cast = _backfill_omitted_subjects(
-            shot, casts[key], directory, panel.get("planned_action", ""), state
+            shot, cast, directory, panel.get("planned_action", ""), state
         )
         if cast is casts[key]:
             continue
@@ -1180,7 +1226,21 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         if key in confirmed:
             continue
         shot = decisions[key]
-        if key not in casts and shot.binding is not None and shot.source_ids:
+        if key not in casts and shot.source_ids:
+            if shot.binding is None or not shot.binding.subjects:
+                planned = [name for name in panel.get("planned_characters") or [] if name]
+                if planned:
+                    shot.binding = ShotBinding(
+                        subjects=[ActionSubject(name=name) for name in planned]
+                    )
+            if shot.binding is None:
+                decisions[key].disagreement = panel.get(
+                    "disagreement", "shots.panel_id: missing_required_panel"
+                )
+                logger.warning(
+                    "Incomplete panel %r after staging: %.240r", key, decisions[key].disagreement
+                )
+                continue
             people = []
             for subject in shot.binding.subjects:
                 age, stage = _known_person_marks(state, subject.name)
@@ -1213,6 +1273,10 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
         staged = {p.name.strip() for p in cast.people if p.seen in shot.source_ids}
         locked = {s.name for s in shot.binding.subjects}
         # Never reconcile duplicates, substitutions, extra people or invalid citations.
+        # An empty stage cannot erase a planned cast or a human action.
+        planned = panel.get("planned_characters") or []
+        if not staged and planned:
+            continue
         if len(staged) != len(cast.people) or not staged < locked:
             continue
         candidate = shot.model_copy(deep=True)
@@ -1295,8 +1359,51 @@ def _citation_failure(disagreement: str) -> bool:
     }
 
 
+def _fold_citation(text: str) -> str:
+    """Compare citations without treating quotes, punctuation or spacing as content."""
+    folded = unquoted(text or "").casefold()
+    return re.sub(r"[\W_]+", "", folded, flags=re.UNICODE)
+
+
+def _source_slice_for_fold(span: str, sentence: str) -> str:
+    """Return the original source slice whose folded form matches the citation."""
+    needle = _fold_citation(span)
+    if not needle or not sentence:
+        return ""
+    chars = []
+    index = []
+    for pos, char in enumerate(sentence):
+        folded = _fold_citation(char)
+        if not folded:
+            continue
+        chars.append(folded)
+        index.append(pos)
+    haystack = "".join(chars)
+    found = haystack.find(needle)
+    if found < 0:
+        return ""
+    start = index[found]
+    end = index[found + len(needle) - 1] + 1
+    return sentence[start:end]
+
+
+def _cited_blocking_fallback(sentence: str) -> str:
+    """Use the cited source sentence, or a drawable clause, as a verbatim span."""
+    text = (sentence or "").strip()
+    if not text:
+        return ""
+    visible = unquoted(text).strip() or text
+    for clause in re.split(r"[,;，；。]", visible):
+        clause = clause.strip(" ,;，；。")
+        if clause and clause in text and drawable_blocking_span(clause):
+            return clause
+    if visible and visible in text:
+        return visible
+    return text if text in (sentence or "") else ""
+
+
 def _recovered_span(span: str, sentence: str) -> str:
-    """Keep a verbatim citation, or recover a whitespace-normalized source slice."""
+    """Keep a verbatim citation, or recover a punctuation-normalized source slice."""
     text = (span or "").strip()
     visible = unquoted(sentence)
     if text and text in sentence and text in visible:
@@ -1310,6 +1417,32 @@ def _recovered_span(span: str, sentence: str) -> str:
     match = re.search(pattern, visible)
     if match and match.group(0) in sentence:
         return match.group(0)
+    folded = _source_slice_for_fold(text, sentence or "")
+    if folded and folded in sentence and folded in visible:
+        return folded
+    return ""
+
+
+def _paraphrase_fallback(span: str, sentence: str) -> str:
+    """Replace a multi-word paraphrase with the cited drawable sentence."""
+    words = re.findall(r"\w+", span or "")
+    if len(words) < 4 or not sentence:
+        return ""
+    if not (_POSE_OR_ACTION.search(sentence) or drawable_blocking_span(sentence)):
+        return ""
+    span_poses = {match.group(0).casefold() for match in _POSE_OR_ACTION.finditer(span)}
+    sentence_poses = {match.group(0).casefold() for match in _POSE_OR_ACTION.finditer(sentence)}
+    if span_poses - sentence_poses:
+        return ""
+    return _cited_blocking_fallback(sentence)
+
+
+def _resolved_blocking_span(span: str, sentence: str, *, primary: bool = False) -> str:
+    recovered = _recovered_span(span, sentence) if sentence else ""
+    if recovered:
+        return recovered
+    if primary and sentence:
+        return _paraphrase_fallback(span, sentence)
     return ""
 
 
@@ -1321,15 +1454,15 @@ def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
             if person.blocking and person.seen in shot.source_ids:
                 fact = person.blocking[0]
                 sentence = source.get(fact.at)
-                recovered = _recovered_span(fact.span, sentence) if sentence else ""
+                recovered = _resolved_blocking_span(fact.span, sentence or "", primary=True)
                 if recovered:
                     fact.span = recovered
             continue
         kept = []
         dropped = False
-        for fact in person.blocking:
+        for pos, fact in enumerate(person.blocking):
             sentence = source.get(fact.at)
-            recovered = _recovered_span(fact.span, sentence) if sentence else ""
+            recovered = _resolved_blocking_span(fact.span, sentence or "", primary=pos == 0)
             if recovered:
                 fact.span = recovered
                 kept.append(fact)
@@ -1361,7 +1494,7 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
                 if row.period == "other":
                     return f"{field}: {_OTHER_PERIOD}"
             sentence = panel["source"][fact.at]
-            recovered = _recovered_span(span, sentence)
+            recovered = _resolved_blocking_span(span, sentence, primary=pos == 0)
             if not recovered:
                 return f"{field}: {_NOT_VERBATIM}"
             fact.span = recovered
@@ -1674,7 +1807,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
         if shot.source_ids and (binding is None or not binding.subjects):
             binding = _recover_binding(spec, shot, sentences, index, specs) or binding
         life_candidates = _admit_binding(shot, binding, sentences)
-        if shot.binding is None and shot.source_ids:
+        if shot.source_ids and (shot.binding is None or not shot.binding.subjects):
             recovered = _recover_binding(spec, shot, sentences, index, specs)
             if recovered is not None:
                 life_candidates = _admit_binding(shot, recovered, sentences)
@@ -1708,6 +1841,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
                 moment=shot.source_beat,
                 moment_ids=shot.source_ids,
                 timeline=shot.timeline,
+                planned_characters=_planned_names(spec, index),
                 source={i: sentences[i] for i in ids},
                 nearby=_nearby(shot, spans, sentences, chapter_starts, set(ids)),
             )
@@ -1724,7 +1858,8 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             support = _bind(
                 shot, casts[key], panel["source"] | nearby, panel["life_candidates"], nearby
             )
-            shot.complete = bool(shot.people) or not casts[key].people
+            planned = panel.get("planned_characters") or []
+            shot.complete = bool(shot.people) or (not casts[key].people and not planned)
             if shot.people:
                 # Build a source-only request. Do not forward the staging
                 # payload: plan, caption and shot action are not look evidence.
@@ -1754,7 +1889,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
-        shot.inputs = fingerprint(state, spec, shot)
         spec.shot_decision = shot
+        shot.inputs = fingerprint(state, spec, shot)
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         spec.staged_roles = []
