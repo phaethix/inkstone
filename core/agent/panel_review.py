@@ -617,6 +617,11 @@ _FACE_SHOWN = re.compile(
     r"|脸|面|眼|嘴|眉|表情|神情|泪|微笑"
 )
 _DETAIL_CROP = re.compile(r"(?i)\bextreme[-_ ]close(?:-up)?\b|crop tightly to the named detail")
+_FULL_BODY_ACTION = re.compile(
+    r"(?i)\b(?:stands?|standing|sits?|sitting|seated|walks?|walking|runs?|running|"
+    r"enters?|entering|leaves?|leaving|kneels?|kneeling|lies|lying)\b"
+    r"|站|坐|走|跑|进入|离开|跪|躺"
+)
 
 
 def _stage_visible(action: str) -> bool:
@@ -643,7 +648,9 @@ def faceless_detail(action: str) -> bool:
     source = _FACE_HIDDEN.sub(" ", _CAMERA_CUE.sub(" ", text))
     if _FACE_SHOWN.search(source):
         return False
-    if hidden or _DETAIL_CROP.search(text) or _BACK_VIEW.search(source):
+    if hidden or _BACK_VIEW.search(source):
+        return True
+    if _DETAIL_CROP.search(text) and not _FULL_BODY_ACTION.search(source):
         return True
     return not _stage_visible(source)
 

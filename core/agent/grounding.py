@@ -28,7 +28,7 @@ from core.agent.unlettered import (
     visual_text,
     without_blank_claims,
 )
-from core.comic.visual_bible import _stage_for_age
+from core.comic.visual_bible import _stage_for_age, infer_stage_from_text
 from core.schemas import (
     ActionSubject,
     PagePanelSpec,
@@ -90,6 +90,23 @@ _COUNTED_PROP = re.compile(
     r"|[一二两三四五六七八九十\d]+[支盏只条根把张个][\u4e00-\u9fff]{1,8}"
 )
 _GLOSS = re.compile(r"\s*[\(（][^)）]*[\)）]")
+_GLOSS_INNER = re.compile(r"[\(（]([^)）]+)[\)）]")
+_AGE_NUMBER = (
+    r"(?:\d{1,3}|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:-(?:one|two|three|four|five|six|seven|eight|nine))?|"
+    r"ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+)
+_AGE_ONLY = re.compile(
+    rf"(?i)^(?:[\w'’.-]+\s+){{0,3}}(?:is|was|were|turns|turned|aged?)?\s*"
+    rf"{_AGE_NUMBER}(?:\s*years?\s*old)?\.?$"
+    r"|^(?:[\u4e00-\u9fff]{0,8})?(?:\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁了?$"
+)
+_ELDER_CUE = re.compile(
+    r"(?i)\b(?:older|elderly|gray(?:-|\s)?white hair|grey(?:-|\s)?white hair|"
+    r"white hair|gray hair|grey hair|silver hair)\b"
+    r"|年长|苍老|花白|灰白|白发"
+)
+_VISIBLE_CLAUSE = re.compile(r"[,;，；。]")
 _FIRST_PERSON = re.compile(r"(?<![A-Za-z])I(?:\b|')|我")
 _PANEL_KEY = re.compile(r"[^0-9a-z]+")
 
@@ -694,6 +711,20 @@ def _strip_gloss(name: str) -> str:
     return _GLOSS.sub("", name or "").strip()
 
 
+def _gloss_aliases(name: str) -> list[str]:
+    aliases = []
+    for match in _GLOSS_INNER.finditer(name or ""):
+        inner = match.group(1).strip()
+        if not inner:
+            continue
+        aliases.append(inner)
+        for part in re.split(r"[/,，]", inner):
+            part = part.strip()
+            if part and part not in aliases:
+                aliases.append(part)
+    return aliases
+
+
 def _panel_key(panel_id: str) -> str:
     return _PANEL_KEY.sub("", (panel_id or "").casefold())
 
@@ -717,6 +748,8 @@ def _name_index(state: AgentState) -> dict[str, str]:
         stripped = _strip_gloss(label)
         if stripped:
             index[normalize_name(stripped)] = canonical
+        for alias in _gloss_aliases(label):
+            index[normalize_name(alias)] = canonical
 
     for card in state.characters:
         add(card.name, card.name)
@@ -737,7 +770,7 @@ def _canonical_name(name: str, index: dict[str, str]) -> str:
     raw = (name or "").strip()
     if not raw:
         return ""
-    for candidate in (raw, _strip_gloss(raw)):
+    for candidate in (raw, _strip_gloss(raw), *_gloss_aliases(raw)):
         mapped = index.get(normalize_name(candidate))
         if mapped:
             return mapped
@@ -911,13 +944,42 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
     return "; ".join(missing)
 
 
+def _roster_name(name: str, directory: dict | None) -> str:
+    raw = (name or "").strip()
+    if not raw or not directory:
+        return raw
+    if raw in directory:
+        return raw
+    needle = normalize_name(raw)
+    for canonical, aliases in directory.items():
+        labels = [canonical, *aliases, _strip_gloss(canonical), *_gloss_aliases(canonical)]
+        if any(normalize_name(label) == needle for label in labels if label):
+            return canonical
+    return raw
+
+
 def _identity_labels(name: str, directory: dict | None) -> list[str]:
-    aliases = (directory or {}).get(name, [])
-    return [label for label in (name, *aliases) if label]
+    canonical = _roster_name(name, directory)
+    aliases = (directory or {}).get(canonical, [])
+    labels = [
+        name,
+        canonical,
+        *aliases,
+        _strip_gloss(name),
+        _strip_gloss(canonical),
+        *_gloss_aliases(name),
+        *_gloss_aliases(canonical),
+    ]
+    found = []
+    for label in labels:
+        if label and label not in found:
+            found.append(label)
+    return found
 
 
 def _named_in_moment(name: str, moment: str, directory: dict | None) -> bool:
-    return any(label in moment for label in _identity_labels(name, directory))
+    haystack = (moment or "").casefold()
+    return any(label.casefold() in haystack for label in _identity_labels(name, directory))
 
 
 def _joint_presence(moment: str) -> bool:
@@ -1062,33 +1124,80 @@ def _restore_planned_cast(
     return filled
 
 
+def _visible_action_clause(text: str) -> str:
+    """Return a drawable clause from a located beat, or empty when none is visible."""
+    source = text or ""
+    visible = unquoted(source).strip() or source
+    for clause in _VISIBLE_CLAUSE.split(visible):
+        clause = clause.strip(" ,;，；。")
+        if clause and clause in source and _POSE_OR_ACTION.search(clause):
+            return clause
+    if visible and visible in source and _POSE_OR_ACTION.search(visible):
+        return visible
+    return ""
+
+
+def _blocking_from_beat(shot: ShotDecision, panel: dict | None = None) -> BlockingSpan | None:
+    source = (panel or {}).get("source") or {}
+    for at in shot.source_ids:
+        clause = _visible_action_clause(source.get(at) or "")
+        if clause:
+            return BlockingSpan(at=at, span=clause)
+    clause = _visible_action_clause(shot.source_beat or "")
+    if clause and shot.source_ids:
+        return BlockingSpan(at=shot.source_ids[0], span=clause)
+    return None
+
+
 def _backfill_omitted_subjects(
     shot: ShotDecision,
     cast: Cast,
     directory: dict | None,
     planned_action: str = "",
     state: AgentState | None = None,
+    panel: dict | None = None,
 ) -> Cast:
-    """Restore a bound participant that staging omitted but the planned beat still shows."""
+    """Restore a bound participant that staging omitted but the located beat still shows."""
     if shot.binding is None or not shot.source_ids:
         return cast
-    staged = {person.name.strip() for person in cast.people if person.seen in shot.source_ids}
-    bound = [subject.name for subject in shot.binding.subjects]
-    if not staged or staged - set(bound) or set(bound) <= staged:
+    staged = {
+        _roster_name(person.name.strip(), directory)
+        for person in cast.people
+        if person.seen in shot.source_ids
+    }
+    bound = [_roster_name(subject.name, directory) for subject in shot.binding.subjects]
+    if not bound or set(bound) <= staged:
         return cast
-    planned = planned_action or shot.action or ""
+    moment = " ".join(
+        filter(
+            None,
+            (
+                planned_action,
+                shot.action,
+                (panel or {}).get("planned_action"),
+                unquoted(shot.source_beat),
+            ),
+        )
+    )
     added = []
     for name in bound:
-        if name in staged or not _named_in_moment(name, planned, directory):
+        if name in staged:
+            continue
+        if not _named_in_moment(name, moment, directory):
             continue
         age, stage = _known_person_marks(state, name) if state is not None else (None, "")
         person = _fallback_person(name, shot, age=age, stage=stage)
-        if physically_staged(person, shot, directory):
+        blocking = _blocking_from_beat(shot, panel)
+        if blocking is not None:
+            person.blocking = [blocking]
+        if physically_staged(person, shot, directory) or _named_in_moment(name, moment, directory):
             added.append(person)
     if not added:
         return cast
     filled = cast.model_copy(deep=True)
     filled.people = [*filled.people, *added]
+    for subject in shot.binding.subjects:
+        subject.name = _roster_name(subject.name, directory)
     return filled
 
 
@@ -1199,7 +1308,9 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 confirmed[key] = cast
         panels = disputed
     if panels and state.remaining_chats() != 0:
-        reconciled = await _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
+        reconciled = await _recheck_visibility(
+            state, chat, panels, decisions, casts, source_ids, directory
+        )
         confirmed.update(reconciled)
     for panel in panels:
         key = panel["panel_id"]
@@ -1210,7 +1321,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         if not cast.people:
             cast = _restore_planned_cast(shot, cast, panel, directory, state)
         cast = _backfill_omitted_subjects(
-            shot, cast, directory, panel.get("planned_action", ""), state
+            shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
         if cast is casts[key]:
             continue
@@ -1261,7 +1372,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
     return confirmed
 
 
-async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids):
+async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids, directory=None):
     """Only remove an over-listed identity on independent, same-instant agreement."""
     queries = []
     candidates = {}
@@ -1278,6 +1389,10 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
         if not staged and planned:
             continue
         if len(staged) != len(cast.people) or not staged < locked:
+            continue
+        omitted = locked - staged
+        visible = " ".join(filter(None, (panel.get("planned_action"), shot.action)))
+        if any(_named_in_moment(name, visible, directory) for name in omitted):
             continue
         candidate = shot.model_copy(deep=True)
         candidate.binding.subjects = [s for s in candidate.binding.subjects if s.name in staged]
@@ -1331,6 +1446,71 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
         decisions[key] = shot
         confirmed[key] = casts[key]
     return confirmed
+
+
+def _card_for(state: AgentState, name: str):
+    for card in state.characters:
+        if card.name == name or name in card.aliases:
+            return card
+    return None
+
+
+def _grounded_hair(state: AgentState, name: str) -> str:
+    card = _card_for(state, name)
+    row = state.bible.get(name)
+    source = state.read_text() or state.source_text or ""
+    if card is not None:
+        hair = (card.appearance.hair or "").strip()
+        quotes = [item.quote for item in card.appearance.appearance_evidence if item.quote]
+        if hair and (hair in source or any(quote in source for quote in quotes)):
+            return hair
+    if row is None:
+        return ""
+    hair = (row.hair_lock or "").strip()
+    if not hair:
+        return ""
+    for quote in (row.stage_evidence.get("hair") or {}).values():
+        quote = (quote or "").strip()
+        if quote and quote in source and hair in quote and _named_in_moment(name, quote, None):
+            return hair
+    return ""
+
+
+def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
+    """Fill an unset stage and grounded hair from roster evidence."""
+    for name, person in shot.people.items():
+        card = _card_for(state, name)
+        row = state.bible.get(name)
+        hair = person.hair or _grounded_hair(state, name)
+        if hair and not person.hair:
+            person.hair = hair
+        if person.stage:
+            continue
+        evidence = " ".join(
+            filter(
+                None,
+                (
+                    card.role if card is not None else "",
+                    card.appearance.hair if card is not None else "",
+                    card.appearance.distinguishing if card is not None else "",
+                    " ".join(
+                        item.quote for item in (card.appearance.appearance_evidence if card else [])
+                    ),
+                    row.role if row is not None else "",
+                    row.identity_line if row is not None else "",
+                    row.hair_lock if row is not None else "",
+                    hair,
+                    shot.source_beat,
+                ),
+            )
+        )
+        stage = infer_stage_from_text(evidence) or ""
+        if not stage and _ELDER_CUE.search(evidence):
+            stage = "elder"
+        if not stage and person.age is not None:
+            stage = _stage_for_age(person.age)
+        if stage:
+            person.stage = stage
 
 
 def _life_fact(rows: list[LifeCitation], moment: list[int], field: str) -> LifeCitation | None:
@@ -1397,9 +1577,11 @@ def _cited_blocking_fallback(sentence: str) -> str:
         clause = clause.strip(" ,;，；。")
         if clause and clause in text and drawable_blocking_span(clause):
             return clause
-    if visible and visible in text:
+    if visible and visible in text and drawable_blocking_span(visible):
         return visible
-    return text if text in (sentence or "") else ""
+    if text in (sentence or "") and drawable_blocking_span(text):
+        return text
+    return ""
 
 
 def _recovered_span(span: str, sentence: str) -> str:
@@ -1508,17 +1690,30 @@ def _resolved_blocking_span(span: str, sentence: str, *, primary: bool = False) 
     return ""
 
 
+def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -> None:
+    """Replace a non-visual citation with a visible action from the same beat."""
+    source = panel.get("source") or {}
+    sentence = source.get(fact.at) or ""
+    recovered = _resolved_blocking_span(fact.span, sentence, primary=True)
+    if recovered:
+        fact.span = recovered
+    if drawable_blocking_span(fact.span):
+        return
+    for at in shot.source_ids:
+        clause = _visible_action_clause(source.get(at) or "")
+        if clause:
+            fact.at = at
+            fact.span = clause
+            return
+
+
 def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
     """Drop a non-verbatim secondary span when another cited span still holds."""
     source = panel.get("source") or {}
     for person in cast.people:
         if person.seen not in shot.source_ids or len(person.blocking) < 2:
             if person.blocking and person.seen in shot.source_ids:
-                fact = person.blocking[0]
-                sentence = source.get(fact.at)
-                recovered = _resolved_blocking_span(fact.span, sentence or "", primary=True)
-                if recovered:
-                    fact.span = recovered
+                _expand_blocking_fact(person.blocking[0], shot, panel)
             continue
         kept = []
         dropped = False
@@ -1559,6 +1754,8 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
             recovered = _resolved_blocking_span(span, sentence, primary=pos == 0)
             if not recovered:
                 return f"{field}: {_NOT_VERBATIM}"
+            if not drawable_blocking_span(recovered):
+                return f"{field}: blocking is not a visible action"
             fact.span = recovered
             span = recovered
             # The lettering filter can normalize punctuation and whitespace.
@@ -1575,12 +1772,22 @@ _WARDROBE_TRAIT = re.compile(
 )
 
 
+def _age_only_clause(span: str) -> bool:
+    text = re.sub(r"\s+", " ", (span or "").strip(" .。"))
+    if not text or _POSE_OR_ACTION.search(text):
+        return False
+    if _AGE_ONLY.search(text):
+        return True
+    has_age = bool(re.search(r"(?:\d{1,3}|[一二三四五六七八九十]{1,3})\s*岁", text))
+    return has_age and not _POSE_OR_ACTION.search(text)
+
+
 def drawable_blocking_span(span: str) -> bool:
     """A blocking citation must be a visible pose or action, not a trait phrase."""
     text = span or ""
     if _POSE_OR_ACTION.search(text):
         return True
-    if _WARDROBE_TRAIT.search(text) or _STAGE_OR_BUILD.search(text):
+    if _age_only_clause(text) or _WARDROBE_TRAIT.search(text) or _STAGE_OR_BUILD.search(text):
         return False
     return True
 
@@ -1921,7 +2128,13 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
                 shot, casts[key], panel["source"] | nearby, panel["life_candidates"], nearby
             )
             planned = panel.get("planned_characters") or []
-            shot.complete = bool(shot.people) or (not casts[key].people and not planned)
+            action_body = (shot.action or "").split(";", 1)[-1]
+            age_only = _age_only_clause(action_body) or _age_only_clause(shot.action or "")
+            if shot.people and age_only and not _visible_action_clause(shot.source_beat or ""):
+                shot.complete = False
+                shot.disagreement = "no drawable action"
+            else:
+                shot.complete = bool(shot.people) or (not casts[key].people and not planned)
             if shot.people:
                 # Build a source-only request. Do not forward the staging
                 # payload: plan, caption and shot action are not look evidence.
@@ -1945,6 +2158,9 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
                 )
         if portraits:
             await _ground_looks(state, chat, portraits, decisions)
+        for shot in decisions.values():
+            if shot.complete:
+                _propagate_grounded_marks(state, shot)
     for spec in specs:
         shot = decisions[spec.panel_id]
         if shot.complete:
