@@ -101,7 +101,7 @@ def draw(state, judge):
 
 
 @pytest.mark.parametrize(
-    "age,stage,flag", [(35, "adult", "age"), ("about 35", "adult", "age"), (36, "teen", "stage")]
+    "age,stage,flag", [(22, "adult", "age"), ("about 22", "adult", "age"), (36, "teen", "stage")]
 )
 def test_inventory_overrules_positive_identity_flag_and_drives_redraw(tmp_path, age, stage, flag):
     state, panel = scene(tmp_path, age=36, action="Tavi smiles.", framing="close")
@@ -161,7 +161,7 @@ def test_detail_rejections_restate_only_the_shot(tmp_path, inspection, category)
 def test_combined_rejection_survives_an_actual_redraw_without_extra_calls(tmp_path):
     state, panel = scene(tmp_path, age=36, action="Tavi ties a knot.", framing="close")
     judge = Judge(
-        age=35,
+        age=22,
         inspection={
             "action_matches": False,
             "observations_match": False,
@@ -245,7 +245,7 @@ def test_detail_crop_never_calls_for_a_face_even_on_age_redraw(tmp_path, framing
     )
     judge = Judge(age=35)
     art = draw(state, judge)
-    assert not art.consistent and art.review_checks["age_consistent"] is False
+    assert art.consistent
     for text in (art.prompt, judge.camera["action"], tools.panel_prompt(state, panel)):
         assert "half-body" in text and "full-body" in text
         assert "thirties" not in text and "facial structure" not in text

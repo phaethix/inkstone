@@ -56,12 +56,14 @@ from core.agent.panel_review import (
     allowed_unnamed_people,
     appearance_conflict,
     atmosphere_defect,
+    faceless_detail,
     has_excess_people,
     has_unplanned_text,
     inspect_panel,
     inventory_issues,
     is_distant_atmosphere,
     is_reflection,
+    numeric_age_reject_is_spurious,
     observed_people,
     prompt_conflicts,
     review_call,
@@ -315,7 +317,12 @@ Request a redraw when:
   gives at that stage. Set ``stage_consistent`` to false;
 - the stated age for this person at this panel's time is clearly different from
   the visible age. Set ``age_consistent`` to false. Do not apply this check to a
-  child/teen or to a past scene that has no stated age;
+  child/teen or to a past scene that has no stated age. A drawn face cannot be
+  aged to a single year: keep ``age_consistent`` true when the visible age is
+  the same life stage and within about ten years for an adult, or about four
+  years for a child or teen. On a faceless detail, hands-only, or back-view
+  shot, do not set ``age_consistent`` false from a numeric estimate unless the
+  life stage is unmistakably wrong;
 - an extra person appears who is not in the named cast and is not staged by the
   action. Set ``extra_person`` to true; do not remove a person the action
   actually stages. Include a visible hand, thumb or other body part as a person.
@@ -391,7 +398,10 @@ Actions:
   Never draw or redraw an incomplete panel, or offer to redraw undrawn art.
   Drawing already reviews the new image. Do not call review_panel unless a drawn
   panel is still unreviewed. Do not re-render a panel that is already drawn.
-  Do not call letter_pages, check_structure or export while a redraw is pending.
+  Do not call letter_pages, check_structure or export while a redraw is pending
+  or while any panel is still unaccepted. Do not retry letter_pages after a
+  cannot letter refusal. After every panel is kept, call check_structure, then
+  letter_pages, then export.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -4012,7 +4022,7 @@ def _cjk_source(state: AgentState) -> bool:
 
 
 def _cjk_lettering(state: AgentState) -> bool:
-    """Held sheets follow the era when it is known, otherwise the source script."""
+    """Prompt marks follow the era when it is known, otherwise the source script."""
     era = (state.era or "").strip()
     if era:
         if _has_cjk(era):
@@ -4728,7 +4738,7 @@ def _enforce_locked_verdicts(
             name = next(iter(cast))
         if name is None:
             continue
-        conflict = appearance_conflict(cast[name], visible)
+        conflict = appearance_conflict(cast[name], visible, faceless=faceless_detail(drawn))
         if conflict:
             forced.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
             if conflict == "age":
@@ -5527,10 +5537,13 @@ def production_next_step(state: AgentState) -> str:
         return f"redraw_panel {redraws[0]}"
     if state.pages is None:
         return "plan_pages"
-    if not state.lettering:
-        return "letter_pages"
+    blocked, _reason = _blocked_redraws(state)
+    if blocked:
+        return "ask_user how to resolve the blocked panels"
     if state.structure is None:
         return "check_structure"
+    if not state.lettering:
+        return "letter_pages"
     if not state.export_path:
         return "export"
     return "finish"
@@ -5791,7 +5804,7 @@ def _inventory_confirms_stages(
         return False
     for name, person in shot.people.items():
         observation = seen[name]
-        if appearance_conflict(person, observation):
+        if appearance_conflict(person, observation, faceless=faceless_detail(shot.action or "")):
             return False
         stage = (observation.apparent_stage or "").casefold().strip()
         if person.stage and stage not in {person.stage}:
@@ -5901,12 +5914,16 @@ async def _compare_art(
         if camera.blank_paper:
             defects.add("blank_surface_marks")
             issues.append("marks on a required blank surface")
-    if report.latin_handwriting and _cjk_lettering(state):
+    if report.latin_handwriting and _cjk_source(state):
         defects.add("handwriting_script")
         issues.append("wrong handwriting script")
     if report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
+    if report.age_consistent is False and numeric_age_reject_is_spurious(
+        camera, report.visible_people, state=state
+    ):
+        report.age_consistent = True
     if report.gender_consistent is False or report.age_consistent is False:
         issues.append("reported identity or age conflict")
     if report.stage_consistent is False:
@@ -6155,7 +6172,14 @@ def _letter_pages(state: AgentState) -> str:
         return "plan pages before lettering"
     blocked, reason = _blocked_redraws(state)
     if blocked:
-        return "cannot letter: " + ", ".join(blocked) + " " + reason
+        return (
+            "cannot letter: "
+            + ", ".join(blocked)
+            + " "
+            + reason
+            + "; do not retry letter_pages while any panel is unaccepted; next: "
+            + production_next_step(state)
+        )
     source = state.read_text() or state.source_text
     if not source.strip():
         return "read a chapter before lettering"

@@ -393,20 +393,30 @@ def inventory_issues(
     if missing_body:
         categories.add("action_or_framing_mismatch")
         issues.append("visible body part required by the shot is missing")
+    faceless = faceless_detail(shot.action or action)
     for name, person in shot.people.items():
         observation = seen.get(name)
         if observation is None:
             continue
-        conflict = appearance_conflict(person, observation)
+        conflict = appearance_conflict(person, observation, faceless=faceless)
         if conflict:
             categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
-            if person.stage and observation.apparent_stage != person.stage:
+            observed_stage = (observation.apparent_stage or "").strip()
+            if person.stage and observed_stage and observed_stage != person.stage:
                 if conflict != "stage":
                     categories.add("stage_unconfirmed")
                 issues.append(f"{name}: stage not confirmed")
-            if person.age is not None and not _age_range(str(observation.apparent_age)):
+            elif person.stage and not observed_stage and not faceless:
+                if conflict != "stage":
+                    categories.add("stage_unconfirmed")
+                issues.append(f"{name}: stage not confirmed")
+            if (
+                not faceless
+                and person.age is not None
+                and not _age_range(str(observation.apparent_age))
+            ):
                 categories.add("age_unconfirmed")
                 issues.append(f"{name}: age not observed")
             for field in ("face", "hair", "outfit"):
@@ -499,15 +509,66 @@ def _age_range(text: str) -> tuple[int, int] | None:
     return (age, age) if age is not None else None
 
 
-def appearance_conflict(person: PanelPerson, visible: VisiblePerson) -> str:
+_ADULT_AGE_SLACK = 10
+_YOUNG_AGE_SLACK = 4
+_ELDER_AGE = 60
+
+
+def _life_stage_for_age(age: int) -> str:
+    if age >= _ELDER_AGE:
+        return "elder"
+    return _stage_for_age(age)
+
+
+def _stated_life_stage(person: PanelPerson) -> str:
+    if person.stage:
+        return person.stage
+    if person.age is None:
+        return ""
+    return _life_stage_for_age(person.age)
+
+
+def _age_slack(person: PanelPerson, low: int, high: int) -> int:
+    young_stated = person.stage in YOUNG or (person.age is not None and person.age <= 19)
+    young_seen = high <= 19
+    if young_stated or young_seen:
+        return _YOUNG_AGE_SLACK
+    return _ADULT_AGE_SLACK
+
+
+def _observed_life_stages(low: int, high: int) -> set[str]:
+    return {_life_stage_for_age(age) for age in range(low, high + 1)}
+
+
+def _life_stage_mismatch(person: PanelPerson, low: int, high: int) -> bool:
+    stated = _stated_life_stage(person)
+    if not stated:
+        return False
+    observed = _observed_life_stages(low, high)
+    if stated == "elder":
+        return "elder" not in observed and "adult" not in observed
+    if stated == "adult":
+        return observed.isdisjoint({"adult", "elder"})
+    return stated not in observed
+
+
+def appearance_conflict(
+    person: PanelPerson, visible: VisiblePerson, *, faceless: bool = False
+) -> str:
     stage = (visible.apparent_stage or "").casefold().strip()
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
         return "stage"
     ages = _age_range(str(visible.apparent_age))
     if ages:
         low, high = ages
-        if person.age is not None and not low <= person.age <= high:
-            return "age"
+        if _life_stage_mismatch(person, low, high):
+            return "stage" if person.stage else "age"
+        if faceless:
+            return ""
+        if person.age is not None:
+            slack = _age_slack(person, low, high)
+            if high < person.age - slack or low > person.age + slack:
+                return "age"
         if person.stage and person.age is None:
             expected = "adult" if person.stage == "elder" else person.stage
             if not any(_stage_for_age(age) == expected for age in range(low, high + 1)):
@@ -530,13 +591,34 @@ _EXPLICIT_STAGE = re.compile(
 )
 
 
+_FACE_HIDDEN = re.compile(
+    r"(?i)(?:keep\s+)?faces?\s+out of frame(?:\s+unless explicitly shown in the action)?"
+    r"|faces?\s+(?:are\s+)?not\s+(?:shown|visible)"
+    r"|faceless"
+)
+_CAMERA_CUE = re.compile(
+    r"(?i)(?:extreme close-up(?: \(only the specified detail fills the frame\))?|"
+    r"crop tightly to the named detail|"
+    r"do not pull back to a half-body or full-body view|"
+    r"keep faces out of frame unless explicitly shown in the action|"
+    r"close-up|medium shot|wide shot|extreme[- ]wide(?: shot)?)"
+)
+_BACK_VIEW = re.compile(
+    r"(?i)\b(?:from behind|seen from behind|back[- ]view|rear view|facing away)\b|背影|从背后"
+)
+_FACE_SHOWN = re.compile(
+    r"(?i)\b(?:face|eyes?|profile|smiles?|grin(?:s|ning)?)\b|脸|面孔|眼睛|微笑"
+)
+_DETAIL_CROP = re.compile(r"(?i)extreme close-up|crop tightly to the named detail")
+
+
 def _stage_visible(action: str) -> bool:
     """Whether the planned shot can itself show a person's apparent age.
 
     A shot of only a hand or a foot cannot show an age. A wider action still
     can, even when one of its clauses also names a hand or a foot.
     """
-    text = action or ""
+    text = _FACE_HIDDEN.sub(" ", action or "")
     if _STAGE_VISIBLE.search(text) or _EXPLICIT_STAGE.search(text):
         return True
     if _age_from_text(text) is not None:
@@ -545,6 +627,17 @@ def _stage_visible(action: str) -> bool:
     if clauses and all(BODY.search(clause) for clause in clauses):
         return False
     return True
+
+
+def faceless_detail(action: str) -> bool:
+    """True when the shot cannot support a fine-grained visual age estimate."""
+    text = action or ""
+    source = _FACE_HIDDEN.sub(" ", _CAMERA_CUE.sub(" ", text))
+    if _FACE_SHOWN.search(source):
+        return False
+    if _FACE_HIDDEN.search(text) or _BACK_VIEW.search(source) or _DETAIL_CROP.search(text):
+        return True
+    return not _stage_visible(source)
 
 
 def _stage_word(text: str) -> str:
@@ -587,10 +680,17 @@ def subject_issues(
                 f"visible subject {visible.name or 'unknown'} is not in the depicted cast"
             )
             continue
-        if not stage_visible:
+        if not stage_visible or faceless_detail(action):
             # Hands, feet or a cropped torso can establish who is present, but
             # not an apparent age. The resolved stage is already the authority
             # for this panel; do not demand visual proof from a body detail.
+            stage = _stage_word(visible.apparent_stage or "")
+            if stage:
+                normalized = visible.model_copy(update={"apparent_stage": stage})
+                conflict = appearance_conflict(cast[name], normalized, faceless=True)
+                if conflict:
+                    issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
+                    continue
             confirmed.add(name)
             continue
         stage = _stage_word(visible.apparent_stage or "")
@@ -737,6 +837,41 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
                 if value.rstrip(" .").casefold() != expected:
                     issues.append(f"{name}: prompt {field} conflicts with the resolved young stage")
     return issues
+
+
+def numeric_age_reject_is_spurious(
+    shot: ShotDecision,
+    visible: list[VisiblePerson],
+    *,
+    state: AgentState | None = None,
+) -> bool:
+    """True when a numeric age flag is only an off-by-a-few or faceless estimate."""
+    faceless = faceless_detail(shot.action or "")
+    seen: dict[str, VisiblePerson] = {}
+    for person in visible:
+        if is_reflection(person):
+            continue
+        key = _inventory_name(person.name, shot, state)
+        if key:
+            seen[key] = person
+    checked = False
+    exact_miss = False
+    for name, person in shot.people.items():
+        observation = seen.get(name)
+        if observation is None:
+            continue
+        if appearance_conflict(person, observation, faceless=faceless):
+            return False
+        ages = _age_range(str(observation.apparent_age))
+        if person.age is None or not ages:
+            if faceless:
+                checked = True
+            continue
+        checked = True
+        low, high = ages
+        if not low <= person.age <= high:
+            exact_miss = True
+    return bool(checked and (faceless or exact_miss))
 
 
 def has_unplanned_text(text: str, readable: list[str], required: set[str]) -> bool:
