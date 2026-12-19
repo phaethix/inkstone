@@ -230,18 +230,29 @@ def test_invalid_batch_retries_only_the_failed_pass(tmp_path, step, problem):
         assert "list_type" in retry
 
 
-@pytest.mark.parametrize("step", ["locate_shots", "stage_shots"])
-def test_missing_required_row_fails_atomically(tmp_path, step):
+def test_missing_required_row_fails_atomically(tmp_path):
     state, chat = run_state(tmp_path), WindFarm()
     left, right = spec(), spec("coast")
-    chat.changes[step] = lambda rows, _: dict(shots=rows[:1])
-    with pytest.raises(grounding.GroundingFailure, match=step):
+    chat.changes["locate_shots"] = lambda rows, _: dict(shots=rows[:1])
+    with pytest.raises(grounding.GroundingFailure, match="locate_shots"):
         ground(state, chat, left, right)
-    assert chat.calls[step] == 2 and chat.calls["describe_shots"] == 0
+    assert chat.calls["locate_shots"] == 2 and chat.calls["describe_shots"] == 0
     for panel in (left, right):
         assert panel.shot_decision is panel.resolved_cast is None
         with pytest.raises(ValueError, match="ground"):
             tools.ensure_shot(state, panel)
+
+
+def test_missing_stage_row_retries_only_the_absent_panel(tmp_path):
+    state, chat = run_state(tmp_path), WindFarm()
+    left, right = spec(), spec("coast")
+    chat.changes["stage_shots"] = lambda rows, _: dict(
+        shots=[row for row in rows if row["panel_id"] != "coast"]
+    )
+    ground(state, chat, left, right)
+    assert chat.calls["stage_shots"] == 2
+    assert left.shot_decision.complete
+    assert not right.shot_decision.complete
 
 
 @pytest.mark.parametrize("bad", ["not-json", "{}", "null", "42"])
@@ -330,7 +341,7 @@ def test_validation_retry_bound_includes_one_semantic_restage(tmp_path):
     state, chat, panel = run_state(tmp_path), WindFarm(), spec()
 
     def retry_first(rows, attempt):
-        if attempt % 2:
+        if attempt == 1:
             raise ToolArgumentsError("malformed output")
         if attempt == 2 and "people" in rows[0]:
             rows[0]["people"][0]["name"] = "Kelm"
@@ -340,8 +351,8 @@ def test_validation_retry_bound_includes_one_semantic_restage(tmp_path):
     chat.changes = dict.fromkeys(steps, retry_first)
     ground(state, chat, panel)
     assert panel.shot_decision.complete and list(panel.resolved_cast) == ["Nori"]
-    assert [chat.calls[step] for step in steps] == [2, 4, 2, 2]
-    assert state.chat_calls == 10
+    assert [chat.calls[step] for step in steps] == [2, 3, 2, 2]
+    assert state.chat_calls == 9
 
 
 def test_failed_grounding_keeps_only_a_draft_across_resume(tmp_path):

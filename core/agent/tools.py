@@ -549,6 +549,9 @@ def _redraw_refusal(state: AgentState, panel_id: str, art: PanelArt) -> str:
             f"{panel_id} cannot redraw while other planned panel(s) remain incomplete "
             f"({shown}); finish ready draws and reviews, then repair the gaps"
         )
+    remaining = state.remaining_chats()
+    if remaining is not None and remaining < 2:
+        return f"{panel_id} cannot redraw without 2 chat calls to review the replacement"
     if art.redraws >= 1:
         remaining = state.remaining_chats()
         need = 2 + _finish_chat_reserve(state)

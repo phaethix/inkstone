@@ -253,9 +253,12 @@ _ATMOSPHERE_DEFECT = re.compile(
     r"|远处|背景|路人|人群"
 )
 _STAGE_CLAIM_DEFECT = re.compile(
-    r"(?i)\b(?:adult|grown[- ]?up|woman|man|instead of|immature|child|girl|boy|"
-    r"wrong (?:age|stage)|too (?:young|old))\b"
-    r"|成年|成人|女人|男人|孩子|女孩|少女|少年"
+    r"(?i)(?:drawn as (?:an? )?(?:adult|child|teen|elder|grown[- ]?up).{0,48}instead of"
+    r"|instead of (?:an? )?(?:immature |young )?(?:adult|child|teen|elder|girl|boy)"
+    r"|wrong (?:age|stage)|too (?:young|old)"
+    r"|(?:adult|child|teen|elder).{0,24}(?:instead of|rather than).{0,24}"
+    r"(?:adult|child|teen|elder|immature))"
+    r"|画成了?(?:成年|成人|孩子).{0,16}(?:而不是|不是)|年龄不符|阶段不符"
 )
 
 

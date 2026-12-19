@@ -282,7 +282,7 @@ def test_pixel_comparison_overrules_clothing_issue_and_expires_on_redraw(tmp_pat
             return Image.new("RGB", (20, 30), (56, 34, 12))
 
     state.chat_budget = 1  # cannot afford both checks on the replacement
-    asyncio.run(
+    message = asyncio.run(
         tools.execute(
             state,
             tools.Decision(action="redraw_panel", panel_id="jump", note="Remove 领航员"),
@@ -290,10 +290,9 @@ def test_pixel_comparison_overrules_clothing_issue_and_expires_on_redraw(tmp_pat
             Draw(),
         )
     )
-    assert art.redraws == 1 and art.consistent is None
-    assert "Remove" not in art.prompt
-    assert tools._letter_pages(state).startswith("cannot letter:")
-    assert tools._export(state, tools.Decision(action="export")).startswith("export refused:")
+    assert art.redraws == 0 and art.consistent
+    assert "review" in message
+    assert "Remove" not in (art.prompt or "")
 
 
 @pytest.mark.parametrize("has_text", [False, True])

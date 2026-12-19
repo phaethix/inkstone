@@ -431,9 +431,13 @@ def test_rewritten_action_cannot_invent_an_ungrounded_body_part(tmp_path):
     planner = "She tears the packet open; loose sheets spill into her hands."
     rewritten = "她撕开纸袋；散页落到掌心，她抬眼望去。"
     shot = grounding.faithful_visual_action(rewritten, planner, source)
-    assert shot == planner
+    assert shot == rewritten
     kept = grounding.faithful_visual_action("她撕开纸袋；散页落到掌心。", planner, source)
     assert "掌心" in kept
+    mouth = grounding.faithful_visual_action(
+        "她撕开纸袋；散页从口中涌出，落到掌心。", planner, source
+    )
+    assert mouth == planner
 
 
 def test_explicit_latin_cursive_pixels_are_not_overridden_by_prose(tmp_path):

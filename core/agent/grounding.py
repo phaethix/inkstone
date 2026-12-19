@@ -41,16 +41,20 @@ logger = logging.getLogger(__name__)
 
 _BOUNDARY = re.compile(r"""[。！？!?]+[”’」』"']*|\.+[”’"']*(?=\s|$)|\n+""")
 _CONTEXT_RADIUS = 6
-_ANATOMY_GROUPS = (
-    re.compile(r"(?i)\b(?:mouth|lips?|oral)\b|嘴里|口中|从口中|从嘴里|口腔|嘴巴?"),
-    re.compile(r"(?i)\b(?:eyes?|gaze)\b|眼睛|双眼|抬眼|目光"),
-    re.compile(r"(?i)\b(?:hands?|palms?|fingers?|thumbs?)\b|掌心|双手|手指|手掌|小手|手部|手里"),
-    re.compile(r"(?i)\b(?:faces?|cheeks?)\b|脸庞?|面孔|脸颊"),
-    re.compile(r"(?i)\bheads?\b|头部|脑袋"),
-    re.compile(r"(?i)\barms?\b|手臂|胳膊"),
-    re.compile(r"(?i)\b(?:feet|foot)\b|脚掌|双脚"),
-    re.compile(r"(?i)\b(?:body|torso)\b|身体|身躯"),
+_MOUTH_ORIGIN = re.compile(
+    r"(?i)\b(?:from|out of|onto|into)\s+(?:the\s+)?(?:mouth|lips?)\b"
+    r"|从口中|从嘴里|口中涌|嘴里涌|落到唇上?|落在唇上?"
 )
+_MOUTH = re.compile(r"(?i)\b(?:mouth|lips?|oral)\b|嘴里|口中|口腔|嘴巴?")
+_ANATOMY_DISTORTION = re.compile(
+    r"(?i)\b(?:extra|missing|severed|three|four)\s+(?:arms?|hands?|eyes?|heads?|legs?|feet)\b"
+    r"|多出一只|少了一只|三只手|四只眼"
+)
+_DOCUMENT_OR_VOICE = re.compile(
+    r"(?i)\b(?:letters?|notes?|manuscripts?|handwriting|narrat(?:es|ed|or|ion)|voice-?overs?)\b"
+    r"|信纸?|手稿|笔迹|旁白|画外音"
+)
+_STAGE_CALL_LIMIT = 3
 _POSE_OR_ACTION = re.compile(
     r"(?i)\b(?:stands?|standing|sits?|sitting|lies|lying|kneels?|kneeling|"
     r"crouch(?:es|ing)?|leans?|leaning|walks?|walking|runs?|running|"
@@ -267,6 +271,9 @@ A written or handwritten page is not blank merely because readable words were
 removed; keep indecipherable marks and set blank_paper false. Leave visual_action
 null ONLY for an already faithful, unlettered visual paraphrase.
 Never draw dialogue, lettering, an age statement, a feeling, or an offscreen narrator.
+A person belongs in binding.subjects only with an observable physical presence or
+action in the cited sentences. A letter-author, voiceover or narrator who is not
+physically shown is not a visible subject.
 Set setting to just the depicted environment, blank_paper true only for unmarked surfaces.
 After locating the instant, determine grammatical voice ONLY from the selected
 sentences, outside dialogue. For third-person narration leave both viewpoint
@@ -359,7 +366,11 @@ IDs of sentences asserting descriptive facts about this person at this instant
 and stage. Age and stage citations alone are not evidence of appearance. Do not
 include speech or action-only sentences. Include seen only if it also makes such
 an assertion. Do not import a subsequent age even without a scene break.
-Return one row per panel_id, [] people for scenery."""
+Return exactly one complete row for every requested panel_id, including scenery
+as people: []. Never omit a requested panel_id. A staged person must have an
+observable physical presence or action in the cited moment; do not stage an
+offscreen writer, narrator or voice as a standing bystander. Leave blocking
+empty rather than listing a bare name with no physical predicate."""
 
 _DESCRIBE = """Extract atomic visual facts for each depicted owner, using only
 their support IDs and the selected instant. Resolve who each assertion is about,
@@ -469,7 +480,7 @@ class _InvalidBatch(ValueError):
     """Batch diagnostics contain no model-provided strings."""
 
 
-def _validated_rows(schema, raw, panels, source):
+def _validated_rows(schema, raw, panels, source, *, partial=False):
     # A row array has only one possible envelope. Never guess the shape of
     # an object missing "shots", even when there is only one panel.
     raw = _container(raw, list)
@@ -501,6 +512,8 @@ def _validated_rows(schema, raw, panels, source):
             result[key] = Description(panel_id=key, facts=[])
         elif schema is LookChecks:
             result[key] = CheckedLooks(panel_id=key, checks=[])
+        elif partial and schema is Casts:
+            continue
         else:
             raise _InvalidBatch("shots.panel_id: missing_required_panel")
     return result
@@ -516,6 +529,7 @@ async def _pass(
     *,
     source_ids=(),
     retry_malformed=True,
+    partial=False,
     **context,
 ):
     tool = to_tool_schema(schema, name, instructions.split(".")[0])
@@ -527,7 +541,9 @@ async def _pass(
     for attempt in range(2):
         try:
             raw = await chat.chat_function_call(messages, [tool], choice)
-            return _validated_rows(schema, raw, panels, context.get("source", source_ids))
+            return _validated_rows(
+                schema, raw, panels, context.get("source", source_ids), partial=partial
+            )
         except ChatBudgetExceeded:
             raise
         except _InvalidBatch as exc:
@@ -667,12 +683,111 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
     return "; ".join(missing)
 
 
+def _identity_labels(name: str, directory: dict | None) -> list[str]:
+    aliases = (directory or {}).get(name, [])
+    return [label for label in (name, *aliases) if label]
+
+
+def _named_in_moment(name: str, moment: str, directory: dict | None) -> bool:
+    return any(label in moment for label in _identity_labels(name, directory))
+
+
+def _document_or_voice_only(name: str, moment: str, directory: dict | None) -> bool:
+    """A letter-author or voice mention is not a physically staged body."""
+    if not _named_in_moment(name, moment, directory):
+        return False
+    if not _DOCUMENT_OR_VOICE.search(moment or ""):
+        return False
+    return not _POSE_OR_ACTION.search(moment or "")
+
+
+def physically_staged(person: Depiction, shot: ShotDecision, directory: dict | None = None) -> bool:
+    """Keep a staged person only with observable presence in the cited moment."""
+    moment = shot.source_beat or ""
+    if any(
+        drawable_blocking_span(fact.span) or drawable_blocking_span(fact.predicate)
+        for fact in person.blocking
+    ):
+        return True
+    name = person.name.strip()
+    if _document_or_voice_only(name, moment, directory):
+        return False
+    if _named_in_moment(name, moment, directory):
+        return True
+    binding = shot.binding
+    if binding is None:
+        return False
+    roles = []
+    for subject in binding.subjects:
+        if subject.name == name and subject.reference in ("narrator", "addressee"):
+            roles.append(subject.reference)
+    for role in ("narrator", "addressee"):
+        if getattr(binding, role) == name:
+            roles.append(role)
+    if any((span := getattr(binding, f"{role}_span", "")) and span in moment for role in roles):
+        return True
+    # A sole located subject may be a pronoun or first-person actor. An extra
+    # unnamed bystander, or a lone letter-author on a document beat, is not.
+    visible_subjects = [subject.name for subject in binding.subjects]
+    if visible_subjects == [name] and not (
+        _DOCUMENT_OR_VOICE.search(moment) and not _POSE_OR_ACTION.search(moment)
+    ):
+        return True
+    return False
+
+
+def _strip_absent_name(action: str, name: str) -> str:
+    text = (action or "").replace(f"{name}:", " ").replace(name, " ")
+    text = re.sub(r"\s*;\s*;+", "; ", text)
+    return text.strip(" ;")
+
+
+def _drop_absent_people(shot: ShotDecision, cast: Cast, directory: dict | None) -> Cast:
+    """Drop offscreen names and bare bystanders before the cast is confirmed."""
+    kept = []
+    dropped = []
+    for item in cast.people:
+        if item.seen in shot.source_ids and not physically_staged(item, shot, directory):
+            dropped.append(item.name.strip())
+            continue
+        kept.append(item)
+    if not dropped:
+        return cast
+    filtered = cast.model_copy(deep=True)
+    filtered.people = kept
+    if shot.binding is not None:
+        shot.binding.subjects = [
+            subject for subject in shot.binding.subjects if subject.name not in dropped
+        ]
+    for name in dropped:
+        shot.action = _strip_absent_name(shot.action, name)
+    return filtered
+
+
+class _StageCallCap:
+    """Count stage_shots calls so one grounding pass cannot spend four retries.
+
+    One malformed retry plus one semantic restage is the whole budget.
+    """
+
+    def __init__(self, chat, limit: int = _STAGE_CALL_LIMIT):
+        self.chat = chat
+        self.limit = limit
+        self.used = 0
+
+    async def chat_function_call(self, messages, tools, tool_choice):
+        self.used += 1
+        return await self.chat.chat_function_call(messages, tools, tool_choice)
+
+
 async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
     """Restage only disputed panels. A visibility check cannot change the moment."""
     instructions = _STAGE
     confirmed = {}
+    casts = {}
+    capped = _StageCallCap(chat)
     for attempt in range(2):
-        if not panels:
+        if not panels or capped.used >= _STAGE_CALL_LIMIT:
             break
         if attempt:
             instructions += (
@@ -680,22 +795,35 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
                 "subject just to match the previous binding. Never omit a visible owner. "
                 "For missing life entries add the cited rows rather than dropping or "
                 "changing a valid physical span. Correct invalid blocking spans using "
-                "only this same instant."
+                "only this same instant. Return one row for every requested panel_id."
             )
-        casts = await _pass(
-            state,
-            chat,
-            "stage_shots",
-            Casts,
-            instructions,
-            panels,
-            source_ids=source_ids,
-            directory=directory,
-        )
+        try:
+            fresh = await _pass(
+                state,
+                capped,
+                "stage_shots",
+                Casts,
+                instructions,
+                panels,
+                source_ids=source_ids,
+                directory=directory,
+                retry_malformed=capped.used == 0,
+                partial=True,
+            )
+            casts.update(fresh)
+        except GroundingFailure:
+            if confirmed or casts:
+                break
+            raise
         disputed = []
         for panel in panels:
             key = panel["panel_id"]
-            shot, cast = decisions[key], casts[key]
+            shot = decisions[key]
+            if key not in casts:
+                disputed.append({**panel, "disagreement": "shots.panel_id: missing_required_panel"})
+                continue
+            cast = _drop_absent_people(shot, casts[key], directory)
+            casts[key] = cast
             _apply_voice(shot, cast)
             panel["binding"] = shot.binding.model_dump()
             reason = _disagreement(shot, cast)
@@ -718,8 +846,12 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids):
         key = panel["panel_id"]
         if key in confirmed:
             continue
-        decisions[key].disagreement = panel["disagreement"]
-        logger.warning("Incomplete panel %r after staging: %.240r", key, panel["disagreement"])
+        decisions[key].disagreement = panel.get(
+            "disagreement", "shots.panel_id: missing_required_panel"
+        )
+        logger.warning(
+            "Incomplete panel %r after staging: %.240r", key, decisions[key].disagreement
+        )
     return confirmed
 
 
@@ -729,6 +861,8 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids)
     candidates = {}
     for panel in panels:
         key = panel["panel_id"]
+        if key not in casts:
+            continue
         shot, cast = decisions[key], casts[key]
         staged = {p.name.strip() for p in cast.people if p.seen in shot.source_ids}
         locked = {s.name for s in shot.binding.subjects}
@@ -867,6 +1001,9 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
     visible = [p for p in cast.people if p.seen in shot.source_ids]
     if not any(p.blocking for p in visible):
         return
+    if any(not person.blocking for person in visible):
+        # A mixed rewrite would list a bare name with no physical predicate.
+        return
     if any(
         not drawable_blocking_span(fact.span) and not drawable_blocking_span(fact.predicate)
         for person in visible
@@ -876,20 +1013,23 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
         return
     parts = [visual_text(panel["shot"])]
     for person in visible:
-        predicates = [fact.predicate for fact in person.blocking]
-        name = person.name.strip()
-        parts.append(f"{name}: {', '.join(predicates)}" if predicates else name)
+        predicates = [fact.predicate for fact in person.blocking if fact.predicate]
+        if not predicates:
+            return
+        parts.append(f"{person.name.strip()}: {', '.join(predicates)}")
     shot.action = "; ".join(filter(None, parts))
     retain_counted_props(shot)
 
 
 def faithful_visual_action(rewritten: str, planner: str, source: str) -> str:
-    """Drop a rewrite that invents an ungrounded anatomical origin or body part."""
+    """Drop a rewrite that invents an ungrounded origin or anatomical distortion."""
     evidence = f"{planner or ''} {source or ''}"
     text = rewritten or ""
-    for group in _ANATOMY_GROUPS:
-        if group.search(text) and not group.search(evidence):
-            return planner or rewritten
+    grounded_mouth = _MOUTH_ORIGIN.search(evidence) or _MOUTH.search(evidence)
+    if _MOUTH_ORIGIN.search(text) and not grounded_mouth:
+        return planner or rewritten
+    if _ANATOMY_DISTORTION.search(text) and not _ANATOMY_DISTORTION.search(evidence):
+        return planner or rewritten
     return rewritten
 
 
