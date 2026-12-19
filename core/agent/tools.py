@@ -3174,6 +3174,14 @@ _SCENE_SETTING = re.compile(
     r"|\b(?:candlelight|lamplight)\b"
     r"|\bsewn\s+onto\b"
 )
+_LOCOMOTION = re.compile(
+    r"(?i)\b(?:climb(?:s|ing|ed)?|walk(?:s|ing|ed)?|ran|run(?:s|ning)?)\b"
+    r"|\btwo-steps-at-a-time\b"
+    r"|\b(?:up|down)\s+the\s+stairs\b"
+    r"|\bstaircase\b"
+    r"|\bwhen\s+(?:he|she|they)\b"
+    r"|\bcovered\s+by\b"
+)
 
 
 def _transient_look_clause(clause: str) -> bool:
@@ -3184,6 +3192,7 @@ def _transient_look_clause(clause: str) -> bool:
         or _IN_HAND.search(text)
         or _PASSIVE_HELD.search(text)
         or _SCENE_SETTING.search(text)
+        or _LOCOMOTION.search(text)
         or _cjk_action_clause(text)
     )
 

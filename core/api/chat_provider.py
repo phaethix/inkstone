@@ -364,6 +364,7 @@ class ChatProvider(ABC):
         model: str | None = None,
         max_retries: int = 3,
         retry_base_delay: float = 4.0,
+        tool_choice: dict | str | None = None,
     ) -> ToolCall:
         """Return the selected function name and its parsed arguments.
 
@@ -372,6 +373,7 @@ class ChatProvider(ABC):
         given. A provider that parses the name from a multi-tool response
         overrides this and sets ``reports_tool_name = True``. Providers that
         cannot do either keep the legacy single-``decide`` path.
+        ``tool_choice`` is accepted so a retry can require a tool call.
         """
         if len(tools) != 1:
             raise ToolNameUnavailable(
@@ -462,16 +464,17 @@ class AgnesChatAPI(ChatProvider):
         model: str | None = None,
         max_retries: int = 3,
         retry_base_delay: float = 4.0,
+        tool_choice: dict | str | None = None,
     ) -> ToolCall:
         """Let the model choose one of ``tools`` and report which it called."""
-        choice = _tool_choice_for(tools)
+        choice = tool_choice if tool_choice is not None else _tool_choice_for(tools)
         payload = {
             "model": model or self.model,
             "messages": messages,
             "tools": tools,
             "tool_choice": choice,
         }
-        selected = "auto" if isinstance(choice, str) else choice["function"]["name"]
+        selected = choice if isinstance(choice, str) else choice["function"]["name"]
         logger.info(f"[AgnesChat] tool call -> {selected}")
 
         def _collect(*, status_code, response, attempt, exc=None, final=False):
@@ -641,16 +644,17 @@ class OpenAICompatChatProvider(ChatProvider):
         model: str | None = None,
         max_retries: int = 3,
         retry_base_delay: float = 4.0,
+        tool_choice: dict | str | None = None,
     ) -> ToolCall:
         """Let the model choose one of ``tools`` and report which it called."""
-        choice = _tool_choice_for(tools)
+        choice = tool_choice if tool_choice is not None else _tool_choice_for(tools)
         payload = {
             "model": model or self.model,
             "messages": messages,
             "tools": tools,
             "tool_choice": choice,
         }
-        selected = "auto" if isinstance(choice, str) else choice["function"]["name"]
+        selected = choice if isinstance(choice, str) else choice["function"]["name"]
         logger.info(f"[OpenAICompatChat] tool call -> {selected}")
 
         def _collect(*, status_code, response, attempt, exc=None, final=False):

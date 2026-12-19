@@ -1719,6 +1719,27 @@ def _focus_blocking(shot: ShotDecision, panel: dict, name: str) -> BlockingSpan 
     return _blocking_from_beat(shot, panel)
 
 
+def _restore_scenery_action(spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """Keep a zero-cast scenery action when only the source beat names a body part."""
+    if shot.binding is None or shot.binding.subjects:
+        return False
+    planned = (spec.action or "").strip()
+    if not planned or body_part_visible(planned):
+        return False
+    depicted = (shot.action or "").strip()
+    if not body_part_visible(depicted):
+        return False
+    beat = (shot.source_beat or "").strip()
+    if not beat or not body_part_visible(beat):
+        return False
+    folded_depicted = depicted.rstrip(".。").casefold()
+    folded_beat = beat.casefold()
+    if folded_depicted not in folded_beat and folded_beat not in depicted.casefold():
+        return False
+    shot.action = visual_text(planned) or planned
+    return True
+
+
 def _bound_drawable_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     """A concise drawable action from the planned beat and the bound cast."""
     if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
@@ -2902,6 +2923,8 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 shot.disagreement = previous.disagreement or reason
             logger.warning("Incomplete panel %r: %s", key, reason)
             continue
+        if _restore_scenery_action(spec, shot):
+            framed = f"{shot.action} {spec.action} {spec.shot}"
         if not shot.binding.subjects and body_part_visible(framed):
             shot.disagreement = "a visible body part requires its owner in the framed cast"
             logger.warning("Incomplete panel %r: %s", key, shot.disagreement)

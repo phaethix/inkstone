@@ -59,9 +59,9 @@ from core.comic.segmentation import source_units
 
 Observer = Callable[[str, str], None]
 
-# One retry after an unusable reply: enough for a provider that emitted prose
+# Two retries after an unusable reply: enough for a provider that emitted prose
 # or an incomplete fragment, without hiding a model that cannot call a tool.
-_TOOL_CALL_ATTEMPTS = 2
+_TOOL_CALL_ATTEMPTS = 3
 
 
 def fresh_state(
@@ -301,8 +301,10 @@ async def _delegate(
     return outcome.summary, outcome.stop
 
 
-def _director_messages(state: AgentState, tool_contract: str) -> list[dict]:
-    return [
+def _director_messages(
+    state: AgentState, tool_contract: str, retry_instruction: str = ""
+) -> list[dict]:
+    messages = [
         {
             "role": "system",
             "content": DIRECTOR_PROMPT.format(
@@ -313,6 +315,39 @@ def _director_messages(state: AgentState, tool_contract: str) -> list[dict]:
         },
         {"role": "user", "content": state.prompt_view()},
     ]
+    if retry_instruction:
+        messages.append({"role": "user", "content": retry_instruction})
+    return messages
+
+
+def _tool_retry_instruction(state: AgentState) -> str:
+    """Tell the director the last reply was prose and a tool call is required."""
+    from core.agent.tools import production_next_step
+
+    hint = production_next_step(state)
+    text = (
+        "Your previous reply contained prose with no tool call. "
+        "You MUST respond ONLY with a single valid tool call. "
+        "Do not include prose or markdown analysis."
+    )
+    if hint:
+        text += f" Legal next action: {hint}."
+    return text
+
+
+def _accepts_tool_choice(chat) -> bool:
+    method = getattr(chat, "chat_tool_call", None)
+    if method is None:
+        return False
+    try:
+        import inspect
+
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        return False
+    return "tool_choice" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    )
 
 
 async def _decide_with_recovery(chat, state: AgentState) -> ToolTurn:
@@ -320,7 +355,12 @@ async def _decide_with_recovery(chat, state: AgentState) -> ToolTurn:
     last: ToolCallMissing | None = None
     for attempt in range(_TOOL_CALL_ATTEMPTS):
         try:
-            return await _decide(chat, state)
+            return await _decide(
+                chat,
+                state,
+                retry_instruction=_tool_retry_instruction(state) if attempt else "",
+                force_tool_call=attempt > 0,
+            )
         except ToolCallMissing as exc:
             last = exc
             state.observations.append(f"tool_call_missing: {str(exc)[:400]}")
@@ -330,7 +370,13 @@ async def _decide_with_recovery(chat, state: AgentState) -> ToolTurn:
     raise last
 
 
-async def _decide(chat, state: AgentState) -> ToolTurn:
+async def _decide(
+    chat,
+    state: AgentState,
+    *,
+    retry_instruction: str = "",
+    force_tool_call: bool = False,
+) -> ToolTurn:
     """Ask the model one turn, normalizing either tool-selection path.
 
     A provider that reports the selected function name chooses from the closed
@@ -340,9 +386,13 @@ async def _decide(chat, state: AgentState) -> ToolTurn:
     """
     if supports_tool_selection(chat):
         try:
+            call_kwargs = {}
+            if force_tool_call and _accepts_tool_choice(chat):
+                call_kwargs["tool_choice"] = "required"
             call = await chat.chat_tool_call(
-                _director_messages(state, TOOL_CONTRACT_DIRECT),
+                _director_messages(state, TOOL_CONTRACT_DIRECT, retry_instruction),
                 director_tool_schemas(),
+                **call_kwargs,
             )
         except ToolNameUnavailable:
             # The backend said it cannot report a name after all; use the legacy
@@ -358,7 +408,7 @@ async def _decide(chat, state: AgentState) -> ToolTurn:
             name, arguments = split_tool_call(call)
             return _normalized_turn(name, arguments)
 
-    messages = _director_messages(state, TOOL_CONTRACT_DECIDE)
+    messages = _director_messages(state, TOOL_CONTRACT_DECIDE, retry_instruction)
     try:
         raw = await chat.chat_function_call(messages, [DECIDE_TOOL], DECIDE_CHOICE)
     except ToolArgumentsError as exc:

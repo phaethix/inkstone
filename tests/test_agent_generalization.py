@@ -85,7 +85,7 @@ def test_an_unusable_tool_reply_pauses_instead_of_poisoning_the_checkpoint(tmp_p
     assert result.status == "paused"
     assert result.stop_reason == "tool_call_missing"
     assert result.error == ""
-    assert chat.calls == 2
+    assert chat.calls == 3
     assert (tmp_path / "agent_state.json").is_file()
     saved = AgentState.load(tmp_path / "agent_state.json")
     assert saved.status == "paused"
