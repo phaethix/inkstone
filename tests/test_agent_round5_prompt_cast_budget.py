@@ -295,7 +295,7 @@ def test_non_cjk_era_held_sheet_uses_horizontal_illegible_lines(tmp_path):
         era="1920s Atlantic port",
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "horizontal" in prompt
+    assert "blank unmarked" in prompt
     assert "cjk-style" not in prompt
     assert "brush strokes" not in prompt
 
@@ -309,8 +309,10 @@ def test_cjk_era_held_sheet_keeps_cjk_stroke_rule(tmp_path):
         people=owner(),
         era="清末民初",
     )
-    prompt = tools.panel_prompt(state, panel)
-    assert "CJK-style" in prompt or "brush strokes" in prompt
+    prompt = tools.panel_prompt(state, panel).casefold()
+    assert "blank unmarked" in prompt
+    assert "cjk-style" not in prompt
+    assert "brush strokes" not in prompt
 
 
 def test_blurry_sign_texture_is_not_readable_text(tmp_path):

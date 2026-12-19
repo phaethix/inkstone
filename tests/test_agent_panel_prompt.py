@@ -350,11 +350,13 @@ def test_chinese_letter_close_up_does_not_ask_for_legible_english() -> None:
     lowered = prompt.lower()
 
     assert "legible handwritten" not in lowered
-    assert "must not be readable as english sentences" in lowered
-    assert "no english words or salutation" in lowered
+    assert "blank unmarked" in lowered
+    assert "no text" in lowered
     assert "no speech balloons" in lowered
     assert "no captions" in lowered
     assert "no letters" not in lowered
+    assert "cjk-style" not in lowered
+    assert "brush strokes" not in lowered
 
 
 def test_an_unstated_stage_outfit_is_not_taken_from_the_card() -> None:
@@ -428,6 +430,7 @@ def test_a_letter_writer_note_does_not_add_the_handwriting_instruction() -> None
 
     assert "must not be readable as english" not in lowered
     assert "no letters" in lowered
+    assert "blank unmarked" in lowered
 
 
 def test_an_actual_letter_close_up_still_gets_the_handwriting_instruction() -> None:
@@ -444,8 +447,10 @@ def test_an_actual_letter_close_up_still_gets_the_handwriting_instruction() -> N
     )
     lowered = prompt.lower()
 
-    assert "must not be readable as english" in lowered
-    assert "no english words or salutation" in lowered
+    assert "blank unmarked" in lowered
+    assert "no text" in lowered
+    assert "cjk-style" not in lowered
+    assert "indecipherable marks" not in lowered
 
 
 def _stage_cast_state() -> AgentState:

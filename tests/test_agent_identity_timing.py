@@ -594,7 +594,7 @@ def test_a_blank_paper_panel_does_not_ask_for_decorative_marks(tmp_path):
     written_prompt = panel_prompt(state, written)
     blank_prompt = panel_prompt(state, blank, "completely blank paper and no written characters")
 
-    assert "decorative, indecipherable marks" in written_prompt
+    assert "blank unmarked" in written_prompt
     assert "decorative" not in blank_prompt.lower()
     assert "indecipherable" not in blank_prompt.lower()
 

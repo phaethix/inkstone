@@ -57,7 +57,7 @@ def test_unlettered_action_is_frozen_before_drawing(tmp_path, action):
     for text in (shot.action, prompt):
         assert "Orbit" not in text and "816" not in text and "legible" not in text
         assert "curled letter" in text
-    assert "indecipherable marks" in prompt and "no readable text" in prompt
+    assert "blank unmarked" in prompt and "no readable text" in prompt
     assert tools.panel_prompt(state, panel, "Insert a caption") == prompt
 
 

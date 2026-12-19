@@ -381,9 +381,9 @@ def test_unlettered_prompt_forbids_text_on_plaques_signs_and_fixtures(tmp_path):
         people=owner(),
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "plaque" in prompt or "fixture" in prompt
-    assert "sign" in prompt or "label" in prompt
-    assert "readable" in prompt
+    assert "blank unmarked" in prompt
+    assert "no text" in prompt
+    assert "door plaques" not in prompt
 
 
 def test_era_guides_culturally_dependent_garments_in_prompt_and_review(tmp_path):

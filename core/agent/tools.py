@@ -155,12 +155,14 @@ from core.comic.visual_bible import (
 from core.config import panel_size
 from core.harness.spec import PAGE_PLAN_SHOTS
 from core.schemas import (
+    ActionSubject,
     CharacterAsset,
     CharacterCanon,
     ComicPagePlan,
     ComicPagePlanSet,
     PagePanelSpec,
     PanelPerson,
+    ShotBinding,
     ShotDecision,
     StoryElements,
     to_tool_schema,
@@ -846,30 +848,19 @@ _PRINT_MEDIA = re.compile(
     r"|印刷|出版物|刊物|书页|海报|杂志|招牌|报刊|牌匾|门牌"
 )
 _BLANK_RULE = "leave the blank surface completely unmarked"
-_PRINT_RULE = (
-    "on printed or written surfaces, visible means only the surface and its marks are in view; "
-    "use blurred lines, abstract texture or decorative, indecipherable marks only; "
-    "no readable characters, headlines, numbers or words in any script"
+_WORDLESS_RULE = (
+    "wordless comic illustration, plain unadorned walls, blank unmarked paper surfaces, "
+    "no speech bubbles, no text"
 )
-_FIXTURE_RULE = (
-    "no readable characters, numbers or words on architectural fixtures, "
-    "door plaques, signs, labels or other surfaces"
-)
-_PUBLIC_SIGN_RULE = (
-    "keep signs, plaques and timetables blank or weathered without readable lettering"
-)
+_PRINT_RULE = "blank unmarked paper surfaces"
+_FIXTURE_RULE = _WORDLESS_RULE
+_PUBLIC_SIGN_RULE = "blank unmarked surfaces"
 _ERA_OUTFIT = (
     "render each stated outfit as clothing appropriate to the stated era and place; "
     "a culturally dependent garment follows that era and place"
 )
-_SCRIPT_RULE = (
-    "use only tiny abstract ink marks or CJK-style brush strokes; "
-    "no Latin, Western or English cursive, no recognizable characters"
-)
-_HORIZONTAL_SCRIPT_RULE = (
-    "use only faint unreadable horizontal ink lines; "
-    "no readable characters, no dense vertical manuscript marks"
-)
+_SCRIPT_RULE = "blank unmarked paper surfaces"
+_HORIZONTAL_SCRIPT_RULE = "blank unmarked paper surfaces"
 
 
 def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
@@ -3494,6 +3485,181 @@ def _install_shot(spec: PagePanelSpec, decision: ShotDecision) -> None:
     spec.staged_roles = list(decision.staged_roles)
 
 
+_CAST_ACTION = re.compile(
+    r"(?i)\b(?:stands?|standing|sits?|sitting|leans?|leaning|holds?|holding|"
+    r"walks?|walking|waits?|waiting|looks?|looking|carries|carrying)\b"
+    r"|站|坐|靠|拿|持|握|走|等|看"
+)
+_LATIN_ACTOR = re.compile(
+    r"\b([A-Z][a-z]{1,20})\s+(?:stands?|sits?|leans?|holds?|holding|walks?|waits?|looks?|carries)\b"
+)
+_ROLE_SYNONYMS = (
+    ("novelist", "author", "writer"),
+    ("butler", "servant", "maid"),
+    ("protagonist",),
+    ("narrator",),
+    ("courier",),
+)
+_FUNCTION_ROLE_NOUNS = {
+    "protagonist": ("novelist", "author", "writer", "protagonist"),
+    "servant": ("butler", "servant", "maid"),
+}
+
+
+def _role_synonyms(blob: str) -> list[str]:
+    text = blob or ""
+    folded = text.casefold()
+    found = []
+    for group in _ROLE_SYNONYMS:
+        if any(marker.casefold() in folded for marker in group):
+            found.extend(group)
+    return found
+
+
+def _character_role(state: AgentState, name: str) -> str:
+    row = bible_row(state, name)
+    card = next((item for item in state.characters if item.name == name), None)
+    return (row.role if row is not None else "") or (card.role if card is not None else "")
+
+
+def _function_role_in_action(state: AgentState, name: str, action: str) -> bool:
+    function = infer_narrative_function(name=name, role=_character_role(state, name))
+    nouns = _FUNCTION_ROLE_NOUNS.get(function, ())
+    return any(_label_in_action(noun, action) for noun in nouns)
+
+
+def _planned_labels(state: AgentState, name: str) -> list[str]:
+    labels = [name]
+    stripped = re.sub(r"\s*[\(（][^)）]*[\)）]", "", name or "").strip()
+    if stripped:
+        labels.append(stripped)
+    for match in re.finditer(r"[\(（]([^)）]+)[\)）]", name or ""):
+        labels.append(match.group(1).strip())
+    row = bible_row(state, name)
+    card = next(
+        (
+            item
+            for item in state.characters
+            if item.name == name or name in item.aliases or item.name in labels
+        ),
+        None,
+    )
+    identity = [name]
+    if row is not None:
+        labels.extend(row.aliases)
+        labels.append(row.role)
+        identity.extend([row.name, row.role, *row.aliases])
+    if card is not None:
+        labels.extend(card.aliases)
+        labels.append(card.role)
+        identity.extend([card.name, card.role, *card.aliases])
+    labels.extend(_role_synonyms(" ".join(identity)))
+    found = []
+    for label in labels:
+        text = (label or "").strip()
+        if text and text not in found:
+            found.append(text)
+    return found
+
+
+def _label_in_action(label: str, action: str) -> bool:
+    if not label or not action:
+        return False
+    if label.isascii():
+        return bool(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", action, re.I))
+    return label.casefold() in action.casefold()
+
+
+def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Keep a planned character who is visibly acting in the shot text."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    action = " ".join(filter(None, (shot.action, spec.action)))
+    if not _CAST_ACTION.search(action):
+        return False
+    planned = [name.split("@", 1)[0] for name in spec.characters if name]
+    if not planned:
+        planned = [card.name for card in state.characters]
+    missing = [name for name in planned if name not in shot.people]
+    if not missing:
+        return False
+    added = []
+    for name in missing:
+        if any(
+            _label_in_action(label, action) for label in _planned_labels(state, name)
+        ) or _function_role_in_action(state, name, action):
+            added.append(name)
+    if not added:
+        known = []
+        for name in shot.people:
+            known.extend(_planned_labels(state, name))
+        actors = [
+            match.group(1)
+            for match in _LATIN_ACTOR.finditer(action)
+            if not any(_label_in_action(label, match.group(1)) for label in known)
+        ]
+        if len(missing) == 1 and len(set(actors)) == 1:
+            added.append(missing[0])
+    if not added:
+        return False
+    for name in added:
+        shot.people[name] = _restored_person(state, spec, shot, name)
+        if shot.binding is None:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=name)])
+        elif all(subject.name != name for subject in shot.binding.subjects):
+            shot.binding.subjects.append(ActionSubject(name=name))
+    return True
+
+
+def _restored_person(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str
+) -> PanelPerson:
+    """Fill a planned person from the same roster evidence used for the rest of the cast."""
+    names = [
+        item.split("@", 1)[0]
+        for item in [*(spec.characters or []), *[card.name for card in state.characters], name]
+        if item
+    ]
+    known = {item: _subject(state, item, spec.characters) for item in dict.fromkeys(names)}
+    source = state.read_text() or state.source_text or ""
+    passages = scene_passages(source, spec, known)
+    subject = known.get(name) or _subject(state, name, spec.characters)
+    timeline = shot.timeline or spec.timeline or "present"
+    timed = spec if spec.timeline else spec.model_copy(update={"timeline": timeline})
+    ages = _named_ages(state) if timeline == "present" else {}
+    person = _resolve_person(
+        state,
+        timed,
+        name,
+        subject,
+        subject.default or None,
+        None,
+        ages,
+        passages,
+    )
+    person.timeline = timeline
+    person.label = person.label or name
+    if not person.stage:
+        person.stage = (
+            infer_stage_from_text(
+                " ".join(
+                    filter(
+                        None,
+                        (
+                            subject.role,
+                            subject.default,
+                            shot.source_beat,
+                            spec.source_beat,
+                        ),
+                    )
+                )
+            )
+            or ""
+        )
+    return person
+
+
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     """The one decision for this panel. Later steps read it and do not decide again.
 
@@ -3507,6 +3673,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             raise ValueError(f"{spec.panel_id}: ground the changed shot before use")
         if not spec.shot_decision.complete:
             raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
+        if _reconcile_planned_cast(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -4192,8 +4360,30 @@ _FACIAL_DETAIL = re.compile(
 )
 
 
+_FRAMING_SIZES = ("extreme_wide", "wide", "medium", "close", "extreme_close")
+_CAMERA_ANGLES = ("over_shoulder", "low_angle", "high_angle", "dutch")
+
+
 def _camera_tokens(shot: str) -> list[str]:
-    return [part.strip().casefold() for part in shot.split(",") if part.strip()]
+    """Keep one primary framing and at most one camera angle."""
+    framing = ""
+    angle = ""
+    extras = []
+    for part in shot.split(","):
+        token = part.strip().casefold()
+        if not token:
+            continue
+        if token in _FRAMING_SIZES:
+            if not framing:
+                framing = token
+            continue
+        if token in _CAMERA_ANGLES:
+            if not angle:
+                angle = token
+            continue
+        if token not in extras:
+            extras.append(token)
+    return [token for token in (framing, angle, *extras) if token]
 
 
 _WIDER_REDRAW = re.compile(
@@ -4509,12 +4699,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(action)
     if clean_note:
         parts.append(clean_note)
-    if cjk_writing:
-        parts.append(
-            "visible handwriting is decorative and must not be readable as English "
-            "sentences; use Chinese-style strokes or indecipherable marks, no English "
-            "words or salutation"
-        )
+    if cjk_writing or writing:
+        parts.append(_PRINT_RULE)
     inset = _is_inset_panel(spec)
     if inset:
         suffix = (
@@ -4524,10 +4710,11 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     else:
         suffix = "single comic panel, one continuous scene"
     suffix += ", no speech balloons, no captions, no readable text"
-    if writing:
-        suffix += "; use only decorative, indecipherable marks on paper"
+    if writing or blank_paper:
+        suffix += f", {_PRINT_RULE}"
     if not writing:
         suffix += ", no letters"
+    suffix += f", {_WORDLESS_RULE}"
     parts.append(suffix)
     return ". ".join(parts)
 
@@ -5121,12 +5308,16 @@ async def _review_image(
 def _sync_shot_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -> None:
     """Keep spec.shot, the grounded camera prefix and the crop cues in agreement."""
     shot = spec.shot_decision
+    normalized = ", ".join(_camera_tokens(spec.shot))
     tokens = _camera_tokens(spec.shot)
     prefix_tokens, body = _camera_prefix_tokens(shot.action if shot else "")
+    changed = False
+    if normalized and normalized != (spec.shot or "").strip():
+        spec.shot = normalized
+        changed = True
     full = _full_posture_action(spec)
     multi = _multi_person_full_action(spec)
     wider = bool(_WIDER_REDRAW.search(note or ""))
-    changed = False
     if "extreme_close" in tokens and (multi or full or wider):
         replacement = "medium" if multi else "close"
         spec.shot = ",".join(replacement if token == "extreme_close" else token for token in tokens)

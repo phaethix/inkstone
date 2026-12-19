@@ -288,7 +288,7 @@ def test_latin_era_does_not_disable_wrong_script_on_a_cjk_source(tmp_path):
         era="1920s Atlantic port",
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "horizontal" in prompt
+    assert "blank unmarked" in prompt
     judge = Judge(
         people=[dict(name="Nia", apparent_stage="adult")],
         inspection={"handwriting": "latin_cursive"},

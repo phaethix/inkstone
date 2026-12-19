@@ -412,10 +412,12 @@ def inventory_issues(
                 if conflict != "stage":
                     categories.add("stage_unconfirmed")
                 issues.append(f"{name}: stage not confirmed")
+            stage_matches = bool(person.stage and observed_stage and observed_stage == person.stage)
             if (
                 not faceless
                 and person.age is not None
                 and not _age_range(str(observation.apparent_age))
+                and not stage_matches
             ):
                 categories.add("age_unconfirmed")
                 issues.append(f"{name}: age not observed")
