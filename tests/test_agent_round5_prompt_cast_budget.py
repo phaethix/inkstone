@@ -280,7 +280,7 @@ def test_public_infrastructure_prompt_keeps_signs_blank(tmp_path):
         people=owner(),
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "blank" in prompt or "weathered" in prompt
+    assert "unadorned" in prompt or "no text" in prompt
     assert "sign" in prompt or "timetable" in prompt or "plaque" in prompt
     assert "readable" in prompt
 
@@ -295,7 +295,7 @@ def test_non_cjk_era_held_sheet_uses_horizontal_illegible_lines(tmp_path):
         era="1920s Atlantic port",
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "blank unmarked" in prompt
+    assert "wordless" in prompt and "no text" in prompt
     assert "cjk-style" not in prompt
     assert "brush strokes" not in prompt
 
@@ -310,7 +310,7 @@ def test_cjk_era_held_sheet_keeps_cjk_stroke_rule(tmp_path):
         era="清末民初",
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "blank unmarked" in prompt
+    assert "wordless" in prompt and "no text" in prompt
     assert "cjk-style" not in prompt
     assert "brush strokes" not in prompt
 

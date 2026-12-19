@@ -847,20 +847,25 @@ _PRINT_MEDIA = re.compile(
     r"plaques?|labels?|fixtures?)\b"
     r"|印刷|出版物|刊物|书页|海报|杂志|招牌|报刊|牌匾|门牌"
 )
-_BLANK_RULE = "leave the blank surface completely unmarked"
-_WORDLESS_RULE = (
-    "wordless comic illustration, plain unadorned walls, blank unmarked paper surfaces, "
-    "no speech bubbles, no text"
-)
-_PRINT_RULE = "blank unmarked paper surfaces"
+_BLANK_RULE = "keep every surface free of readable marks"
+_WORDLESS_RULE = "wordless comic art, plain unadorned walls, no speech bubbles, no text"
+_PRINT_RULE = "a folded letter, envelope, or paper with faint unreadable texture"
 _FIXTURE_RULE = _WORDLESS_RULE
-_PUBLIC_SIGN_RULE = "blank unmarked surfaces"
+_PUBLIC_SIGN_RULE = "plain unadorned surfaces"
+_COLOR_LOCK = "full-color comic art, consistent warm color palette"
+_MONOCHROME_STYLE = re.compile(
+    r"(?i)\b(?:black[- ]and[- ]white|monochrome|grayscale|greyscale|pencil sketch)\b"
+)
+_WRITTEN_PROP = re.compile(
+    r"(?i)\b(?:letters?|envelopes?|newspapers?|books?|notes?|packets?)\b"
+    r"|信封|报纸|书信|信纸"
+)
 _ERA_OUTFIT = (
     "render each stated outfit as clothing appropriate to the stated era and place; "
     "a culturally dependent garment follows that era and place"
 )
-_SCRIPT_RULE = "blank unmarked paper surfaces"
-_HORIZONTAL_SCRIPT_RULE = "blank unmarked paper surfaces"
+_SCRIPT_RULE = "faint unreadable texture"
+_HORIZONTAL_SCRIPT_RULE = "faint unreadable texture"
 
 
 def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
@@ -4293,6 +4298,14 @@ _INDOOR_OUTFIT = (
 )
 
 
+def _with_color_lock(style: str) -> str:
+    """Keep color panels in one palette unless the style asks for monochrome."""
+    text = (style or "").strip()
+    if not text or _MONOCHROME_STYLE.search(text) or re.search(r"(?i)full[- ]color", text):
+        return text
+    return f"{text}, {_COLOR_LOCK}"
+
+
 def _sanitize_style_guide(text: str) -> str:
     """A single panel prompt must not advertise split layouts or a wardrobe menu."""
     cleaned = re.sub(
@@ -4611,10 +4624,16 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
     script_rule = _script_rule(state)
-    if blank:
+    written = bool(
+        depicts_writing(surfaces)
+        or _PRINT_MEDIA.search(surfaces)
+        or _WRITTEN_PROP.search(f"{surfaces} {shot.source_beat}")
+    )
+    held_prop = bool(_WRITTEN_PROP.search(f"{surfaces} {shot.source_beat}"))
+    if blank and not held_prop:
         if _BLANK_RULE not in correction:
             parts.append(_BLANK_RULE)
-    elif depicts_writing(surfaces) or _PRINT_MEDIA.search(surfaces):
+    elif written or held_prop:
         if _PRINT_RULE not in correction:
             parts.append(_PRINT_RULE)
         if script_rule not in correction:
@@ -4635,8 +4654,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     lettering stays a later step; diegetic handwriting is not suppressed.
     """
     parts: list[str] = []
-    style = _sanitize_style_guide(_art_only(state.style_guide)) or (
-        "clean black ink line art, soft cel shading, flat colors, single cinematic scene"
+    style = _with_color_lock(
+        _sanitize_style_guide(_art_only(state.style_guide))
+        or "clean black ink line art, soft cel shading, flat colors, single cinematic scene"
     )
     if spec.shot_decision and spec.shot_decision.grounded:
         return _grounded_prompt(state, spec, style)
@@ -4710,8 +4730,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     else:
         suffix = "single comic panel, one continuous scene"
     suffix += ", no speech balloons, no captions, no readable text"
-    if writing or blank_paper:
+    if writing:
         suffix += f", {_PRINT_RULE}"
+    elif blank_paper:
+        suffix += f", {_BLANK_RULE}"
     if not writing:
         suffix += ", no letters"
     suffix += f", {_WORDLESS_RULE}"
@@ -5238,7 +5260,7 @@ async def _review_image(
         )
         draw_prompt = "Use the stated shot, not any earlier draw prompt."
         if blank:
-            draw_prompt += " The blank surface must be completely unmarked."
+            draw_prompt += " Keep every surface free of readable marks."
     else:
         action = _without_style_bans(_art_only(shot.action if shot else ""), state.style_guide)
         setting = _without_style_bans(

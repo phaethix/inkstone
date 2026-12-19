@@ -104,7 +104,7 @@ def test_default_prompt_uses_positive_wordless_framing(tmp_path):
     prompt = tools.panel_prompt(state, panel).casefold()
     assert "wordless" in prompt
     assert "plain unadorned walls" in prompt
-    assert "blank unmarked" in prompt
+    assert "wordless" in prompt and "no text" in prompt
     for banned in (
         "door plaques",
         "cjk-style",

@@ -158,18 +158,18 @@ def test_grounded_camera_and_script_rules_are_stable_on_redraw(tmp_path):
     state, panel = surface(tmp_path)
     prompt = tools.panel_prompt(state, panel)
     assert "medium shot" in prompt
-    assert "blank unmarked" in prompt and "no readable text" in prompt
+    assert "wordless" in prompt and "no readable text" in prompt
     assert "CJK-style" not in prompt and "brush strokes" not in prompt
     assert tools.panel_prompt(state, panel, "Use readable labels") == prompt
 
     state, panel = surface(tmp_path, blank=True)
     prompt = tools.panel_prompt(state, panel)
-    assert "completely unmarked" in prompt
+    assert "free of readable marks" in prompt
     assert "strokes" not in prompt and "indecipherable marks" not in prompt
 
     state, panel = surface(tmp_path, source="A wind chart covers the console.", shot="wide")
     prompt = tools.panel_prompt(state, panel)
-    assert "wide shot" in prompt and "blank unmarked" in prompt
+    assert "wide shot" in prompt and "wordless" in prompt
     assert "CJK" not in prompt and "Latin" not in prompt
 
 

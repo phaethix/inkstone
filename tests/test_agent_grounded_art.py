@@ -57,7 +57,7 @@ def test_unlettered_action_is_frozen_before_drawing(tmp_path, action):
     for text in (shot.action, prompt):
         assert "Orbit" not in text and "816" not in text and "legible" not in text
         assert "curled letter" in text
-    assert "blank unmarked" in prompt and "no readable text" in prompt
+    assert "wordless" in prompt and "no readable text" in prompt
     assert tools.panel_prompt(state, panel, "Insert a caption") == prompt
 
 
@@ -86,7 +86,7 @@ def test_blank_overrides_marks_even_for_dirty_locator_and_saved_action(tmp_path)
     shot.action = "Blank permit, inscription: 'ION'"
     shot.inputs = grounding.fingerprint(state, panel, shot)
     prompt = tools.panel_prompt(state, panel)
-    assert "ION" not in prompt and "completely unmarked" in prompt
+    assert "ION" not in prompt and "free of readable marks" in prompt
     assert "indecipherable marks" not in prompt
 
 
@@ -98,7 +98,7 @@ def test_blank_in_corrected_action_takes_precedence_over_writing(tmp_path):
         visual_action="Blank blueprint paper fills the frame.",
     )
     prompt = tools.panel_prompt(state, panel)
-    assert "completely unmarked" in prompt and "indecipherable marks" not in prompt
+    assert "free of readable marks" in prompt and "indecipherable marks" not in prompt
 
 
 def test_speech_alone_is_not_a_writing_surface(tmp_path):

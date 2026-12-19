@@ -133,7 +133,7 @@ def test_handwritten_page_is_not_also_a_required_blank_surface(tmp_path):
     state, panel = grounded(tmp_path, action=BLANK_AND_MARKS, blank_paper=True)
     prompt = tools.panel_prompt(state, panel)
     assert "completely unmarked" not in prompt
-    assert "blank unmarked" in prompt
+    assert "wordless" in prompt
     assert "no text" in prompt
 
 
@@ -146,7 +146,7 @@ def test_blank_chart_still_requires_an_unmarked_surface(tmp_path):
         framing="medium",
     )
     prompt = tools.panel_prompt(state, panel)
-    assert "completely unmarked" in prompt
+    assert "free of readable marks" in prompt
     assert "indecipherable marks" not in prompt
 
 

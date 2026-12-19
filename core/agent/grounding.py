@@ -1124,6 +1124,88 @@ def _restore_planned_cast(
     return filled
 
 
+def _restore_planned_focus(
+    shot: ShotDecision,
+    cast: Cast,
+    panel: dict,
+    directory: dict | None,
+    state: AgentState | None = None,
+) -> Cast:
+    """Keep the planned focal cast when staging substitutes an unplanned person."""
+    planned = [name for name in panel.get("planned_characters") or [] if name]
+    if not planned or not shot.source_ids or not _planned_focus_required(panel, planned, directory):
+        return cast
+    staged = [
+        _roster_name(person.name.strip(), directory)
+        for person in cast.people
+        if person.seen in shot.source_ids
+    ]
+    planned_set = set(planned)
+    staged_set = set(staged)
+    if not staged_set or planned_set & staged_set or not (staged_set - planned_set):
+        return cast
+    moment = " ".join(
+        filter(None, (panel.get("planned_action"), shot.source_beat, shot.action, shot.caption))
+    )
+    if any(_document_or_voice_only(name, moment, directory) for name in planned):
+        return cast
+    people = []
+    planned_action = panel.get("planned_action") or shot.action or ""
+    for name in planned:
+        age, stage = _known_person_marks(state, name) if state is not None else (None, "")
+        person = _fallback_person(name, shot, age=age, stage=stage)
+        blocking = _focus_blocking(shot, panel, name)
+        if blocking is not None:
+            person.blocking = [blocking]
+        people.append(person)
+    if not people:
+        return cast
+    filled = cast.model_copy(deep=True)
+    filled.people = people
+    shot.binding = ShotBinding(subjects=[ActionSubject(name=person.name) for person in people])
+    if planned_action:
+        shot.action = planned_action
+    panel["binding"] = shot.binding.model_dump()
+    panel["life_candidates"] = {
+        person.name: list((panel.get("life_candidates") or {}).get(person.name) or [])
+        for person in people
+    }
+    return filled
+
+
+def _planned_focus_required(panel: dict, planned: list[str], directory: dict | None) -> bool:
+    """A reaction or named single-character plan is the panel's focal cast."""
+    if panel.get("planned_role") == "reaction":
+        return True
+    if len(planned) != 1:
+        return False
+    return _named_in_moment(planned[0], panel.get("planned_action") or "", directory)
+
+
+def _focus_blocking(shot: ShotDecision, panel: dict, name: str) -> BlockingSpan | None:
+    """Cite the planned character's own beat, not a substituted person's pose."""
+    source = panel.get("source") or {}
+    planned_action = panel.get("planned_action") or ""
+    for at in shot.source_ids:
+        sentence = source.get(at) or ""
+        if name and name not in sentence:
+            continue
+        clause = _visible_action_clause(sentence)
+        if not clause and name and name in sentence:
+            clause = sentence.strip(" .。")
+        if clause and clause in sentence:
+            return BlockingSpan(at=at, span=clause)
+    clause = _visible_action_clause(planned_action) or unquoted(planned_action).strip()
+    if clause and shot.source_ids:
+        at = next(
+            (i for i in shot.source_ids if clause in (source.get(i) or "")),
+            shot.source_ids[0],
+        )
+        if clause in (source.get(at) or shot.source_beat or ""):
+            return BlockingSpan(at=at, span=clause)
+    return _blocking_from_beat(shot, panel)
+
+
 def _visible_action_clause(text: str) -> str:
     """Return a drawable clause from a located beat, or empty when none is visible."""
     source = text or ""
@@ -1290,6 +1372,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             cast = _drop_absent_people(shot, cast, directory)
             if empty_stage:
                 cast = _restore_planned_cast(shot, cast, panel, directory, state)
+            cast = _restore_planned_focus(shot, cast, panel, directory, state)
             _prune_blocking(shot, cast, panel)
             casts[key] = cast
             _apply_voice(shot, cast)
@@ -1320,6 +1403,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         cast = casts[key]
         if not cast.people:
             cast = _restore_planned_cast(shot, cast, panel, directory, state)
+        cast = _restore_planned_focus(shot, cast, panel, directory, state)
         cast = _backfill_omitted_subjects(
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
@@ -1697,7 +1781,13 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
     recovered = _resolved_blocking_span(fact.span, sentence, primary=True)
     if recovered:
         fact.span = recovered
+        if not drawable_blocking_span(fact.span):
+            expanded = _enclosing_blocking_clause(fact.span, sentence)
+            if expanded:
+                fact.span = expanded
     if drawable_blocking_span(fact.span):
+        return
+    if not recovered:
         return
     for at in shot.source_ids:
         clause = _visible_action_clause(source.get(at) or "")
@@ -1722,6 +1812,10 @@ def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
             recovered = _resolved_blocking_span(fact.span, sentence or "", primary=pos == 0)
             if recovered:
                 fact.span = recovered
+                if not drawable_blocking_span(fact.span):
+                    expanded = _enclosing_blocking_clause(fact.span, sentence or "")
+                    if expanded:
+                        fact.span = expanded
                 kept.append(fact)
             else:
                 dropped = True
@@ -1755,6 +1849,8 @@ def _blocking_error(shot: ShotDecision, cast: Cast, panel: dict) -> str:
             if not recovered:
                 return f"{field}: {_NOT_VERBATIM}"
             if not drawable_blocking_span(recovered):
+                recovered = _enclosing_blocking_clause(recovered, sentence) or recovered
+            if not drawable_blocking_span(recovered):
                 return f"{field}: blocking is not a visible action"
             fact.span = recovered
             span = recovered
@@ -1782,11 +1878,89 @@ def _age_only_clause(span: str) -> bool:
     return has_age and not _POSE_OR_ACTION.search(text)
 
 
+_PRONOUN_SPAN = re.compile(
+    r"(?i)^(?:i|you|he|she|they|we|it|me|him|her|them|your|his|their|"
+    r"你|我|他|她|它|您|您们|你们|我们|他们|她们)$"
+)
+_LOCATION_SPAN = re.compile(r"(?i)^(?:at|in|on|near|by)\s+(?:the\s+)?[\w'-]+(?:\s+[\w'-]+){0,3}$")
+_CJK_LOCATION_SPAN = re.compile(r"^(?:在|于|到)[\u4e00-\u9fff]{1,12}$")
+_PLACE_WITH_POSE = re.compile(r"站台|站$")
+_CLAUSE_BREAK = re.compile(r"[,;，；。]")
+
+
+def _degenerate_blocking_span(span: str) -> bool:
+    """A citation too short, pronominal, or locative to draw on its own."""
+    text = re.sub(r"\s+", " ", (span or "").strip(" .。,，;；"))
+    if not text:
+        return True
+    if _PRONOUN_SPAN.fullmatch(text):
+        return True
+    cjk = re.findall(r"[\u4e00-\u9fff]", text)
+    compact = re.sub(r"\s+", "", text)
+    if cjk and len(cjk) <= 2 and len(compact) <= 2:
+        return True
+    words = re.findall(r"[A-Za-z]+", text)
+    if len(words) == 1 and not cjk:
+        return True
+    if _location_only_span(text):
+        return True
+    return False
+
+
+def _location_only_span(text: str) -> bool:
+    """A prepositional place phrase with no drawable verb or pose."""
+    if _LOCATION_SPAN.fullmatch(text):
+        return not _POSE_OR_ACTION.search(text)
+    if not _CJK_LOCATION_SPAN.fullmatch(text):
+        return False
+    return not _POSE_OR_ACTION.search(_PLACE_WITH_POSE.sub("", text))
+
+
 def drawable_blocking_span(span: str) -> bool:
     """A blocking citation must be a visible pose or action, not a trait phrase."""
     text = span or ""
+    if _degenerate_blocking_span(text):
+        return False
     if _POSE_OR_ACTION.search(text):
         return True
+    if _age_only_clause(text) or _WARDROBE_TRAIT.search(text) or _STAGE_OR_BUILD.search(text):
+        return False
+    return True
+
+
+def _enclosing_blocking_clause(span: str, sentence: str) -> str:
+    """Expand a fragment to the clause or sentence that still contains it."""
+    text = sentence or ""
+    needle = _recovered_span(span, text) or (
+        (span or "").strip() if (span or "").strip() in text else ""
+    )
+    if not needle or not text:
+        return ""
+    start = text.find(needle)
+    if start < 0:
+        return ""
+    left = start
+    while left > 0 and not _CLAUSE_BREAK.fullmatch(text[left - 1]):
+        left -= 1
+    right = start + len(needle)
+    while right < len(text) and not _CLAUSE_BREAK.fullmatch(text[right]):
+        right += 1
+    clause = text[left:right].strip(" ,;，；。")
+    if _usable_blocking_expansion(clause) and clause in text:
+        return clause
+    visible = (unquoted(text).strip() or text).strip(" .。")
+    if _usable_blocking_expansion(visible) and visible in text:
+        return visible
+    stripped = text.strip(" .。")
+    if _usable_blocking_expansion(stripped) and stripped in text:
+        return stripped
+    return ""
+
+
+def _usable_blocking_expansion(text: str) -> bool:
+    """An expansion must add drawable context, not a trait or wardrobe phrase."""
+    if not text or _degenerate_blocking_span(text):
+        return False
     if _age_only_clause(text) or _WARDROBE_TRAIT.search(text) or _STAGE_OR_BUILD.search(text):
         return False
     return True
@@ -2111,6 +2285,7 @@ async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> N
                 moment_ids=shot.source_ids,
                 timeline=shot.timeline,
                 planned_characters=_planned_names(spec, index),
+                planned_role=spec.role,
                 source={i: sentences[i] for i in ids},
                 nearby=_nearby(shot, spans, sentences, chapter_starts, set(ids)),
             )

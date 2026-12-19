@@ -381,7 +381,7 @@ def test_unlettered_prompt_forbids_text_on_plaques_signs_and_fixtures(tmp_path):
         people=owner(),
     )
     prompt = tools.panel_prompt(state, panel).casefold()
-    assert "blank unmarked" in prompt
+    assert "wordless" in prompt and "no text" in prompt
     assert "no text" in prompt
     assert "door plaques" not in prompt
 

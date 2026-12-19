@@ -183,7 +183,7 @@ def test_combined_rejection_survives_an_actual_redraw_without_extra_calls(tmp_pa
     assert state.chat_calls == 4 and state.image_calls == 2
     assert not art.consistent and art.redraw_requested and judge.prompts[0] != judge.prompts[1]
     correction = judge.prompts[-1].split("Correction: ")[1]
-    for phrase in ("thirties", "close-up", "ties a knot", SETTING, "blank unmarked"):
+    for phrase in ("thirties", "close-up", "ties a knot", SETTING, "wordless"):
         assert phrase in correction
     for phrase in ("ZEPHYR", "flag", "fireworks", "Tavi"):
         assert phrase not in correction
@@ -263,7 +263,7 @@ def test_sender_metadata_is_not_a_blank_surface(tmp_path, qualifier):
     state, _ = scene(tmp_path, action=f"A route document, {qualifier}.")
     art = draw(state, Judge(inspection={"handwriting": "abstract"}))
     assert art.consistent and "completely unmarked" not in art.prompt
-    assert "blank unmarked" in art.prompt
+    assert "wordless" in art.prompt
 
 
 @pytest.mark.parametrize("medium", ["open book", "magazine", "poster", "broadsheet", "sign"])
@@ -272,7 +272,7 @@ def test_visible_print_never_requires_legible_glyphs(tmp_path, medium):
     judge = Judge(inspection={"handwriting": "abstract"})
     art = draw(state, judge)
     assert art.consistent and "top line visible" in art.prompt
-    assert "blank unmarked" in art.prompt
+    assert "wordless" in art.prompt
     assert "headlines" not in art.prompt
     assert "printed" in judge.instructions and "not a defect" in judge.instructions
 
@@ -283,7 +283,7 @@ def test_readable_text_alone_requires_a_surface_correction(tmp_path):
     assert art.issues == ["readable text in unlettered art"] and art.review_checks["readable_text"]
     prompt = tools.panel_prompt(state, panel)
     assert prompt != art.prompt and "ZEPHYR" not in prompt
-    assert "blank unmarked" in prompt.split("Correction: ")[1]
+    assert "faint unreadable texture" in prompt.split("Correction: ")[1]
 
 
 @pytest.mark.parametrize("requirement", ["blank", "unmarked", "with no writing"])
@@ -292,7 +292,7 @@ def test_blank_surface_still_rejects_even_abstract_marks(tmp_path, requirement):
     art = draw(state, Judge(inspection={"handwriting": "abstract"}))
     assert not art.consistent and art.review_checks["blank_surface_marks"]
     prompt = tools.panel_prompt(state, panel)
-    assert "unmarked" in prompt.split("Correction: ")[1]
+    assert "free of readable marks" in prompt.split("Correction: ")[1]
     assert "indecipherable marks" not in prompt
 
 
@@ -300,4 +300,4 @@ def test_script_issue_gets_the_script_rule_even_without_a_planned_surface(tmp_pa
     state, panel = scene(tmp_path, action="三只风筝飞过跑道。")
     art = draw(state, Judge(inspection={"handwriting": "latin_cursive"}))
     assert not art.consistent and art.review_checks["handwriting_script"]
-    assert "blank unmarked" in tools.panel_prompt(state, panel).split("Correction: ")[1]
+    assert "faint unreadable texture" in tools.panel_prompt(state, panel).split("Correction: ")[1]
