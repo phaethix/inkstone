@@ -3176,12 +3176,14 @@ _SCENE_SETTING = re.compile(
     r"|\bsewn\s+onto\b"
 )
 _LOCOMOTION = re.compile(
-    r"(?i)\b(?:climb(?:s|ing|ed)?|walk(?:s|ing|ed)?|ran|run(?:s|ning)?)\b"
+    r"(?i)\b(?:climb(?:s|ing|ed)?|walk(?:s|ing|ed)?|ran|run(?:s|ning)?|"
+    r"gait|stride|locomotion)\b"
     r"|\btwo-steps-at-a-time\b"
     r"|\b(?:up|down)\s+the\s+stairs\b"
     r"|\bstaircase\b"
     r"|\bwhen\s+(?:he|she|they)\b"
     r"|\bcovered\s+by\b"
+    r"|步伐|步态|上楼|下楼|两步一级|走路|行走|奔跑|跑步|攀爬|举止"
 )
 _FACE_ACTION = re.compile(
     r"(?i)\b(?:writing|wearing)\b"

@@ -404,15 +404,6 @@ def stated_present_age(text: str, *, name: str = "", role: str = "") -> int | No
     return max(present or candidates, key=lambda candidate: candidate[1])[2]
 
 
-def _stage_for_age(age: int) -> str:
-    """Age band aligned with default_age_look_for_stage (child 10–13, teen 16–18)."""
-    if age <= 13:
-        return "child"
-    if age <= 19:
-        return "teen"
-    return "adult"
-
-
 def stage_for_grounded_age(age: int) -> str:
     """Map a grounded numeric age onto the only stage that age can depict."""
     if age <= 12:
@@ -422,6 +413,11 @@ def stage_for_grounded_age(age: int) -> str:
     if age <= 59:
         return "adult"
     return "elder"
+
+
+def _stage_for_age(age: int) -> str:
+    """Same age band as grounding, prompts, and panel review."""
+    return stage_for_grounded_age(age)
 
 
 def default_age_look_for_stage(stage: str) -> str:

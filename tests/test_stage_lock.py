@@ -53,7 +53,7 @@ def _bible_with_girl_stages() -> VisualBible:
 
 
 def test_infer_stage_from_age_cues():
-    assert infer_stage_from_text("十三岁的少女站在门口") == "child"
+    assert infer_stage_from_text("十三岁的少女站在门口") == "teen"
     assert infer_stage_from_text("临终写信的女人") == "adult"
     assert infer_stage_from_text("as a teenager at boarding school") == "teen"
     assert infer_stage_from_text("R stands in the study") is None
@@ -70,7 +70,7 @@ def test_resolve_panel_stage_refs_rewrites_bare_name():
                 {
                     "panel_id": "1",
                     "characters": ["少女时代的她"],
-                    "action": "十三岁的少女偷看楼上",
+                    "action": "十二岁的少女偷看楼上",
                 }
             ],
             "reference_characters": ["少女时代的她"],
@@ -211,7 +211,7 @@ def test_infer_stage_rejects_story_specific_tokens():
 
 def test_infer_stage_keeps_generic_cues():
     """Generic age vocabulary keeps working across any story."""
-    assert infer_stage_from_text("十三岁的少女站在门口") == "child"
+    assert infer_stage_from_text("十三岁的少女站在门口") == "teen"
     assert infer_stage_from_text("十八岁的少年离家") == "teen"
     assert infer_stage_from_text("as a teenager") == "teen"
     assert infer_stage_from_text("他已是成年人") == "adult"

@@ -14,7 +14,7 @@ from core.agent.staging import BODY, YOUNG, body_part_visible, mentions
 from core.agent.state import AgentState, BibleCharacter
 from core.api import ToolArgumentsError, ToolCallMissing
 from core.api.provider_error import ProviderHTTPError
-from core.comic.visual_bible import _age_from_text, _stage_for_age
+from core.comic.visual_bible import _age_from_text, stage_for_grounded_age
 from core.schemas import PanelPerson, ShotDecision, to_tool_schema
 
 
@@ -411,7 +411,7 @@ def inventory_issues(
     if missing_body:
         categories.add("action_or_framing_mismatch")
         issues.append("visible body part required by the shot is missing")
-    faceless = faceless_detail(shot.action or action)
+    faceless = faceless_detail(shot.action or action) or _focus_hides_head(shot)
     for name, person in shot.people.items():
         observation = seen.get(name)
         if observation is None:
@@ -422,8 +422,8 @@ def inventory_issues(
             categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
-            observed_stage = (observation.apparent_stage or "").strip()
-            if person.stage and observed_stage and observed_stage != person.stage:
+            observed_stage = _observed_stage(observation.apparent_stage)
+            if not faceless and person.stage and observed_stage and observed_stage != person.stage:
                 if not tween_stages_compatible(person, observed_stage, peers):
                     if conflict != "stage":
                         categories.add("stage_unconfirmed")
@@ -449,6 +449,8 @@ def inventory_issues(
                 categories.add("age_unconfirmed")
                 issues.append(f"{name}: age not observed")
             for field in ("face", "hair", "outfit"):
+                if faceless and field in {"face", "hair"}:
+                    continue
                 if getattr(person, field) and not getattr(observation, field).strip():
                     categories.add("appearance_unconfirmed")
                     issues.append(f"{name}: {field} not observed")
@@ -540,13 +542,10 @@ def _age_range(text: str) -> tuple[int, int] | None:
 
 _ADULT_AGE_SLACK = 10
 _YOUNG_AGE_SLACK = 4
-_ELDER_AGE = 60
 
 
 def _life_stage_for_age(age: int) -> str:
-    if age >= _ELDER_AGE:
-        return "elder"
-    return _stage_for_age(age)
+    return stage_for_grounded_age(age)
 
 
 def _stated_life_stage(person: PanelPerson) -> str:
@@ -636,8 +635,12 @@ def appearance_conflict(
             if high < person.age - slack or low > person.age + slack:
                 return "age"
         if person.stage and person.age is None:
-            expected = "adult" if person.stage == "elder" else person.stage
-            if not any(_stage_for_age(age) == expected for age in range(low, high + 1)):
+            expected = person.stage
+            if not any(
+                stage_for_grounded_age(age) == expected
+                or (person.stage == "elder" and stage_for_grounded_age(age) in {"adult", "elder"})
+                for age in range(low, high + 1)
+            ):
                 if not any(
                     tween_stages_compatible(person, _life_stage_for_age(age), peers)
                     for age in range(low, high + 1)
@@ -668,11 +671,17 @@ _FACE_HIDDEN = re.compile(
 )
 _CAMERA_CUE = re.compile(
     r"(?i)(?:extreme close-up(?: \(only the specified detail fills the frame\))?|"
+    r"close-up shot \(tight crop on the subject, background secondary\)|"
+    r"tight framing on the face, hands, or named object|"
+    r"tight framing on the named detail|"
+    r"no full-body or wide composition|"
+    r"no full-body composition and no medium or wide composition|"
     r"crop tightly to the named detail|"
     r"do not pull back to a half-body or full-body view|"
     r"keep faces out of frame unless explicitly shown in the action|"
     r"close-up|medium shot|wide shot|extreme[- ]wide(?: shot)?)"
 )
+_UNSEEN_STAGE = {"", "unknown", "unspecified", "none", "n/a"}
 _BACK_VIEW = re.compile(
     r"(?i)\b(?:from behind|seen from behind|back[- ]view|rear view|facing away)\b|背影|从背后"
 )
@@ -704,6 +713,20 @@ def _stage_visible(action: str) -> bool:
     if clauses and all(BODY.search(clause) for clause in clauses):
         return False
     return True
+
+
+def _observed_stage(value: str | None) -> str:
+    stage = (value or "").strip()
+    if stage.casefold() in _UNSEEN_STAGE:
+        return ""
+    return stage
+
+
+def _focus_hides_head(shot: ShotDecision) -> bool:
+    focuses = [person.focus.strip() for person in shot.people.values() if person.focus.strip()]
+    if not focuses:
+        return False
+    return all(BODY.search(focus) and not _FACE_SHOWN.search(focus) for focus in focuses)
 
 
 def faceless_detail(action: str) -> bool:
