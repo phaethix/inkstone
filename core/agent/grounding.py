@@ -2856,6 +2856,62 @@ def enforce_age_stage(person: PanelPerson) -> bool:
     return True
 
 
+_PARENT_ROLE = re.compile(r"(?i)\b(?:mother|father|parent)\b|母亲|父亲|妈妈|爸爸")
+_CHILD_ROLE = re.compile(r"(?i)\b(?:son|daughter|child)\b|儿子|女儿|孩子")
+
+
+def _role_text(state: AgentState, name: str) -> str:
+    row = state.bible.get(name)
+    card = next((item for item in state.characters if item.name == name), None)
+    return " ".join(
+        part
+        for part in (
+            row.role if row is not None else "",
+            card.role if card is not None else "",
+        )
+        if part
+    )
+
+
+def _present_parent_of_child(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str
+) -> bool:
+    if not _PARENT_ROLE.search(_role_text(state, name)):
+        return False
+    others = [item.split("@", 1)[0] for item in spec.characters if item]
+    others.extend(shot.people)
+    for other in others:
+        if other and other != name and _CHILD_ROLE.search(_role_text(state, other)):
+            return True
+    return False
+
+
+def lock_timeline_stage(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
+) -> bool:
+    """Keep a present panel on the bible's present stage, not a past child or teen."""
+    timeline = shot.timeline or spec.timeline or person.timeline or ""
+    if timeline != "present":
+        return False
+    mapping = _bible_stage_map(state, name)
+    timed = _stage_for_timeline(mapping, "present")
+    young_elsewhere = any(
+        stage in {"child", "teen"} and "present" not in times for stage, times in mapping.items()
+    )
+    parent = _present_parent_of_child(state, spec, shot, name)
+    if not timed or timed in {"child", "teen"}:
+        return False
+    if not young_elsewhere and not parent:
+        return False
+    young_age = person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}
+    if person.stage not in {"child", "teen"} and not young_age:
+        return False
+    person.stage = timed
+    if young_age:
+        person.age = None
+    return True
+
+
 def panel_frozen(state: AgentState, spec: PagePanelSpec) -> bool:
     """A kept or already-complete panel is not re-grounded by a sibling repair."""
     shot = spec.shot_decision
@@ -3144,6 +3200,8 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             _reconcile_bound_marks(state, spec, shot, index, names)
             for person in shot.people.values():
                 enforce_age_stage(person)
+            for name, person in shot.people.items():
+                lock_timeline_stage(state, spec, shot, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

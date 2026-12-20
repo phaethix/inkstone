@@ -182,6 +182,10 @@ _AGE_EXPRESSION_PATTERNS = (
     re.compile(r"(?i)\b(?:early|mid|late)[-\s]?\d{1,3}s\b"),
     re.compile(r"(?i)\b(?:age|aged)\s+\d{1,3}\b"),
     re.compile(r"(?i)\b(?:about|around|roughly)\s+\d{1,3}\b(?=\s*[,;.]|$)"),
+    re.compile(
+        r"(?i)\b(?:about|around|roughly)\s+"
+        r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+    ),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
 )
@@ -225,6 +229,8 @@ def apply_stated_age_to_face_lock(face_lock: str, age: int) -> str:
     """Prepend a source-stated present age and drop a contradictory young look."""
     cleaned = strip_age_phrases(face_lock)
     age_phrase = f"about {age} years old"
+    if cleaned.casefold().startswith(age_phrase):
+        return cleaned
     return f"{age_phrase}, {cleaned}" if cleaned else age_phrase
 
 

@@ -147,6 +147,7 @@ from core.comic.visual_bible import (
     infer_narrative_function,
     infer_stage_from_text,
     normalize_face_lock,
+    stage_for_grounded_age,
     stated_present_age,
     strip_age_expressions,
     strip_age_phrases,
@@ -3903,6 +3904,8 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
                 changed = True
         if grounding.enforce_age_stage(person):
             changed = True
+        if grounding.lock_timeline_stage(state, spec, shot, name, person):
+            changed = True
     if changed:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -6080,10 +6083,61 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
     _sanitize_bible_looks(state)
 
 
+_FACE_PERSON = re.compile(
+    r"(?i)\b(?:face|eyes?|hair|man|woman|boy|girl|person|brow|jaw|skin|build|"
+    r"age|years?\s+old)\b|脸|眼|发|男|女|岁"
+)
+_SCENE_ONLY_FACE = re.compile(
+    r"(?i)\b(?:candles?|bed|room|lamps?|windows?|table|desk|walls?|floor|"
+    r"light(?:ing)?|curtains?|doors?)\b|蜡烛|床|房间|灯|窗"
+)
+_LIFE_STAGES = {"child", "teen", "adult", "elder"}
+
+
+def _remap_stage_keys(mapping: dict[str, str], age: int) -> dict[str, str]:
+    """Move a present-timeline stage key onto the stage that age can depict."""
+    expected = stage_for_grounded_age(age)
+    remapped: dict[str, str] = {}
+    for key, value in (mapping or {}).items():
+        stage, _, timeline = (key or "").partition("@")
+        stage = stage.strip().lower()
+        timeline = timeline.strip().lower()
+        contradicted = stage in _LIFE_STAGES and stage != expected
+        present_key = timeline in {"", "present"}
+        impossible_elder = stage == "elder" and expected != "elder"
+        if contradicted and (present_key or impossible_elder):
+            key = f"{expected}@{timeline}" if timeline else expected
+        remapped.setdefault(key, value)
+    return remapped
+
+
+def _known_bible_age(state: AgentState, row: BibleCharacter) -> int | None:
+    age = _age_from_text(row.face_lock)
+    if age is not None:
+        return age
+    return _named_ages(state).get(row.name)
+
+
 def _sanitize_bible_looks(state: AgentState) -> None:
     """Drop held props and scene actions from stored face and hair anchors."""
     for row in state.bible.values():
         row.face_lock = strip_transient_look("face", row.face_lock)
+        if (
+            row.face_lock
+            and _SCENE_ONLY_FACE.search(row.face_lock)
+            and not _FACE_PERSON.search(row.face_lock)
+            and _age_from_text(row.face_lock) is None
+        ):
+            row.face_lock = ""
+        age = _known_bible_age(state, row)
+        if age is not None:
+            row.stage_faces = _remap_stage_keys(row.stage_faces, age)
+            row.stage_hair = _remap_stage_keys(row.stage_hair, age)
+            row.stage_outfits = _remap_stage_keys(row.stage_outfits, age)
+            row.stage_evidence = {
+                field: _remap_stage_keys(quotes, age)
+                for field, quotes in (row.stage_evidence or {}).items()
+            }
         row.hair_lock = strip_transient_look("hair", row.hair_lock)
         row.stage_faces = {
             key: cleaned
