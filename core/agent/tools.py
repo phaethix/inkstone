@@ -3207,8 +3207,11 @@ _STAGE_METAPHOR = re.compile(
 _ELDER_METAPHOR = re.compile(r"(?i)\b(?:elder|elderly|old man|old woman)\b")
 _HANDWRITING_CUE = re.compile(
     r"(?i)\b(?:with\s+)?(?:handwritten|hand-written|handwriting|written)\s+"
-    r"(?:lines|text|words|letters|notes)\b"
+    r"(?:lines|text|words|letters|notes|characters)\b"
+    r"|\b(?:small|unsteady|shaky)\s+(?:handwritten\s+)?(?:characters|letters|lines)\b"
+    r"|手写|笔迹|字迹|一行[^。；;]{0,12}(?:字|手写)"
 )
+_FEMININE_GARMENT = re.compile(r"(?i)\b(?:skirts?|dress(?:es)?|blouses?|gowns?)\b|裙|女衫")
 _FACE_ACTION = re.compile(
     r"(?i)\b(?:writing|wearing)\b"
     r"|\bhands?\s+clasped\b"
@@ -3304,8 +3307,37 @@ def sanitize_stage_look(stage: str, field: str, value: str) -> str:
 
 
 def _blank_paper_wording(text: str) -> str:
-    cleaned = _HANDWRITING_CUE.sub("", text or "")
+    kept = []
+    for clause in re.split(r"(?<=[.!?。！？;；])\s*", text or ""):
+        if not clause.strip():
+            continue
+        if _HANDWRITING_CUE.search(clause):
+            continue
+        kept.append(clause.strip())
+    cleaned = " ".join(kept)
+    cleaned = _HANDWRITING_CUE.sub("", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
+
+
+def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
+    """Keep this character's own outfit, and never a feminine fallback on a male."""
+    outfit = (person.outfit or "").strip()
+    gender = person.gender
+    row = bible_row(state, name)
+    if gender not in {"male", "female"} and row is not None:
+        gender = row.gender
+    own = ""
+    if row is not None:
+        own = (row.stage_outfits or {}).get(f"{person.stage}@{person.timeline}") or row.outfit_lock
+    if gender == "male" and _FEMININE_GARMENT.search(outfit):
+        if own and not _FEMININE_GARMENT.search(own):
+            return own
+        return deterministic_outfit_lock(name, "male")
+    if outfit:
+        return outfit
+    if own and not (gender == "male" and _FEMININE_GARMENT.search(own)):
+        return own
+    return outfit
 
 
 def _cjk_action_clause(text: str) -> bool:
@@ -4042,6 +4074,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
+    filled.outfit = _gendered_outfit(state, name, filled)
     return filled
 
 
@@ -4880,6 +4913,16 @@ def _face_shot(spec: PagePanelSpec) -> bool:
     return bool(_FACIAL_DETAIL.search(_shot_text(spec)))
 
 
+def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """An object or detail extreme close-up is not a character portrait."""
+    if not _detail_frame(spec):
+        return False
+    text = f"{spec.action} {shot.action} {spec.setting_ref}"
+    if _FACIAL_DETAIL.search(text):
+        return False
+    return True
+
+
 def _detail_frame(spec: PagePanelSpec) -> bool:
     if _full_posture_action(spec) or _face_shot(spec):
         return False
@@ -4990,9 +5033,11 @@ def _redraw_correction(
             "match this framing and visible action precisely" + ("" if detail else ": " + action)
         )
     if detail:
+        detail_action = _blank_paper_wording(action) if blank else action
+        detail_setting = _blank_paper_wording(setting) if blank else setting
         instructions.append(
             "reproduce every stated prop, placement, count and detail exactly as written: "
-            + "; ".join(filter(None, (setting, action)))
+            + "; ".join(filter(None, (detail_setting, detail_action)))
         )
     if len(instructions) == 1:
         instructions.append("preserve the specified crop and pose without adding another view")
@@ -5016,14 +5061,20 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         state.era = _source_period(state)
     if state.era:
         parts.append(f"era: {state.era}; use period details only where unspecified")
-    for name, person in shot.people.items():
-        gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
-        visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
-        visual = _with_bible_anchors(state, name, visual)
-        visible = _face_in_frame(spec, visual, visible_action)
-        identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
-        identities.append(identity)
-        parts.append(f"identity: {identity}")
+    object_crop = _object_detail_crop(spec, shot)
+    hands_crop = object_crop and body_part_visible(f"{shot.action} {spec.action}")
+    if not object_crop or hands_crop:
+        for name, person in shot.people.items():
+            gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
+            visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
+            visual = _with_bible_anchors(state, name, visual)
+            visible = _face_in_frame(spec, visual, visible_action)
+            if object_crop:
+                identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
+            else:
+                identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
+            identities.append(identity)
+            parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
     if blank or depicts_writing(f"{drawn_action} {drawn_setting}"):
@@ -5033,8 +5084,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = visual_text(neutral(drawn_setting))
     action = visual_text(neutral(_camera_action(spec, camera_shot)))
-    parts.append(_people_constraint(shot, tags, action))
-    if any(person.outfit for person in shot.people.values()):
+    if object_crop and not hands_crop:
+        parts.append("no people in the image; scenery only")
+    else:
+        parts.append(_people_constraint(shot, tags, action))
+    if not object_crop and any(person.outfit for person in shot.people.values()):
         parts.append(_OUTFIT_LOCK)
         parts.append(_ERA_OUTFIT)
     scene = f"{setting} {action} {spec.setting_ref}"
@@ -5058,9 +5112,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         or _WRITTEN_PROP.search(f"{surfaces} {shot.source_beat}")
     )
     held_prop = bool(_WRITTEN_PROP.search(f"{surfaces} {shot.source_beat}"))
-    if blank and not held_prop:
+    if blank:
         if _BLANK_RULE not in correction:
             parts.append(_BLANK_RULE)
+        if _PRINT_RULE not in correction:
+            parts.append(_PRINT_RULE)
     elif written or held_prop:
         if _PRINT_RULE not in correction:
             parts.append(_PRINT_RULE)

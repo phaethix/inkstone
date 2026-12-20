@@ -1476,12 +1476,11 @@ def deterministic_outfit_lock(name: str, gender: str = "") -> str:
     description cannot dress a man in a skirt or a woman in his jacket.
     """
     digest = hashlib.sha256((name or "").encode("utf-8")).digest()
-    if gender == "male":
-        wardrobe = _MALE_OUTFITS
-    elif gender == "female":
+    if gender == "female":
         wardrobe = _FEMALE_OUTFITS
     else:
-        wardrobe = _DETERMINISTIC_OUTFITS
+        # Unknown gender must not fall through to a skirt, dress, or blouse.
+        wardrobe = _MALE_OUTFITS
     return wardrobe[digest[0] % len(wardrobe)]
 
 

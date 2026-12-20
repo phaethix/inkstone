@@ -1401,6 +1401,7 @@ def _fill_beat_life(
         if person.seen not in moment:
             continue
         have = {row.at for row in person.life}
+        others = [item.name.strip() for item in cast.people if item.name.strip()]
         template = next(
             (
                 row
@@ -1408,6 +1409,7 @@ def _fill_beat_life(
                 if row.at in moment
                 and row.timeline in (shot.timeline, "unknown")
                 and row.period in ("depicted", "unknown")
+                and _life_row_belongs(person.name.strip(), row, source, others, None)
             ),
             None,
         )
@@ -1424,6 +1426,16 @@ def _fill_beat_life(
             sentence = source.get(at) or ""
             if sentence and _DEATH_OR_STAGE_SHIFT.search(sentence):
                 continue
+                if sentence and not _life_row_belongs(
+                    person.name.strip(),
+                    LifeCitation(
+                        at=at, timeline=shot.timeline, period="depicted", age=None, stage=""
+                    ),
+                    source,
+                    others,
+                    None,
+                ):
+                    continue
             person.life.append(
                 LifeCitation(
                     at=at,
@@ -2677,6 +2689,16 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
             return
         parts.append(f"{person.name.strip()}: {', '.join(predicates)}")
     shot.action = "; ".join(filter(None, parts))
+    planned = (panel.get("planned_action") or "").strip()
+    bound = [person.name.strip() for person in visible if person.name.strip()]
+    if (
+        planned
+        and bound
+        and any(name.casefold() in planned.casefold() for name in bound)
+        and _FIRST_PERSON.search(shot.action or "")
+        and not _FIRST_PERSON.search(planned)
+    ):
+        shot.action = planned
     retain_counted_props(shot)
 
 
@@ -2769,6 +2791,19 @@ def _bind(
         elif not stage and not invalid and item.explicit_stage_at is None and item.age_at is None:
             stage = item.stage
         gender = item.gender if item.gender != "unknown" else subject.gender
+        evidence_sentence = ""
+        if subject.age_at is not None:
+            evidence_sentence = scope.get(subject.age_at) or ""
+        elif subject.stage_at is not None:
+            evidence_sentence = scope.get(subject.stage_at) or ""
+        if evidence_sentence and not _named_in_moment(name, evidence_sentence, None):
+            if any(
+                other != name and _named_in_moment(other, evidence_sentence, None)
+                for other in others
+            ):
+                subject.age, subject.age_at = None, None
+                subject.stage, subject.stage_at = "", None
+                stage = ""
         shot.people[name] = PanelPerson(
             timeline=shot.timeline,
             label=name,
