@@ -164,7 +164,13 @@ against the structured visible_people inventory: do not claim a child-inventorie
 subject was drawn as an adult. When a grounded age is in the tween or early-teen
 band, treat child and teen as compatible and judge age by relative stature and
 facial maturity compared with any adult in the same frame. A genuine
-adult-versus-child mismatch is still a defect. Never assume the prompt was drawn."""
+adult-versus-child mismatch is still a defect. Do not reject a panel for
+subjective hair sheen, texture, or styling such as lustrous, shiny, glossy,
+sleek, youthful, or tousled when hair color and length already match. Do not
+treat a small adult age estimate within six years of the grounded adult age as
+a defect when age and stage already match. Wrong hair color, an adult drawn as
+a child or teen, an extra or missing person, and readable text remain defects.
+Never assume the prompt was drawn."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -942,6 +948,53 @@ def prompt_conflicts(prompt: str, cast: dict[str, PanelPerson]) -> list[str]:
                 if value.rstrip(" .").casefold() != expected:
                     issues.append(f"{name}: prompt {field} conflicts with the resolved young stage")
     return issues
+
+
+_HAIR_NITPICK = re.compile(
+    r"(?i)\b(?:lustrous|shiny|glossy|sleek|youthful|tousled|sheen|texture|styling)\b"
+)
+_HAIR_COLOR_MISS = re.compile(
+    r"(?i)\b(?:white|silver|grey|gray|blond|blonde|red|auburn)\b.{0,24}\bhair\b"
+    r"|\bhair\b.{0,24}\b(?:white|silver|grey|gray|blond|blonde)\b"
+)
+_REAL_DEFECT = re.compile(
+    r"(?i)\b(?:readable|extra person|missing|child|teen|teenager|wrong hair|"
+    r"hair color|framing|action)\b"
+)
+
+
+def keep_review_defect(defect: str, checks: dict) -> bool:
+    """Drop subjective hair nitpicks and small adult age deltas when checks pass."""
+    text = defect or ""
+    passed = (
+        checks.get("gender_consistent") is True
+        and checks.get("age_consistent") is True
+        and checks.get("stage_consistent") is True
+        and not checks.get("missing_named")
+        and not checks.get("extra_person")
+        and not checks.get("latin_handwriting")
+        and checks.get("action_consistent") is True
+    )
+    if not passed:
+        return True
+    if _REAL_DEFECT.search(text) or _HAIR_COLOR_MISS.search(text):
+        return True
+    if _HAIR_NITPICK.search(text) and re.search(r"(?i)\bhair\b", text):
+        return False
+    stage = str(checks.get("stage") or "")
+    age = checks.get("age")
+    numbers = [int(item) for item in re.findall(r"\d{1,3}", text)]
+    if (
+        stage == "adult"
+        and isinstance(age, int)
+        and age >= 20
+        and numbers
+        and re.search(r"(?i)\b(?:adult|year|age|depicted)\b", text)
+        and any(abs(number - age) <= 6 and number != age for number in numbers)
+        and not re.search(r"(?i)\b(?:child|teen|elder)\b", text)
+    ):
+        return False
+    return True
 
 
 def numeric_age_reject_is_spurious(

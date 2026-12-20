@@ -63,6 +63,7 @@ from core.agent.panel_review import (
     inventory_issues,
     is_distant_atmosphere,
     is_reflection,
+    keep_review_defect,
     numeric_age_reject_is_spurious,
     observed_people,
     prompt_conflicts,
@@ -855,7 +856,10 @@ _PRINT_MEDIA = re.compile(
 )
 _BLANK_RULE = "keep every surface free of readable marks"
 _WORDLESS_RULE = "wordless comic art, plain unadorned walls, no speech bubbles, no text"
-_PRINT_RULE = "a folded letter, envelope, or paper with faint unreadable texture"
+_PRINT_RULE = (
+    "completely blank, unmarked paper with an empty clean surface and zero "
+    "handwriting, ink lines, or printed letters"
+)
 _FIXTURE_RULE = _WORDLESS_RULE
 _PUBLIC_SIGN_RULE = "plain unadorned surfaces"
 _COLOR_LOCK = "full-color comic art, consistent warm color palette"
@@ -3178,13 +3182,32 @@ _SCENE_SETTING = re.compile(
 )
 _LOCOMOTION = re.compile(
     r"(?i)\b(?:climb(?:s|ing|ed)?|walk(?:s|ing|ed)?|ran|run(?:s|ning)?|"
-    r"gait|stride|locomotion)\b"
+    r"gait|stride|locomotion|(?:lively|light|quick|brisk)\s+steps|steps)\b"
     r"|\btwo-steps-at-a-time\b"
     r"|\b(?:up|down)\s+the\s+stairs\b"
     r"|\bstaircase\b"
     r"|\bwhen\s+(?:he|she|they)\b"
     r"|\bcovered\s+by\b"
-    r"|步伐|步态|上楼|下楼|两步一级|走路|行走|奔跑|跑步|攀爬|举止"
+    r"|步伐|步态|脚步|上楼|下楼|两步一级|走路|行走|奔跑|跑步|攀爬|举止"
+)
+_FACE_SCENERY = re.compile(
+    r"(?i)\b(?:visible in the background|background|beds?|candles?|"
+    r"burning at the corners|tables?|windows?|doors?|rooms?|corridors?|"
+    r"furniture)\b"
+    r"|背景|床|蜡烛|桌子|窗户|门廊"
+)
+_FACE_KEEP = re.compile(r"(?i)\b(?:eyes?|face|feverish|exhausted|brow|mouth|smile|cheeks?|lips?)\b")
+_NEGATED_LOOK = re.compile(
+    r"(?i)\b(?:no|without|not)\b.{0,24}\b(?:grey|gray|white|silver|glasses|spectacles|"
+    r"cap|hat)\b"
+)
+_STAGE_METAPHOR = re.compile(
+    r"(?i)\b(?:elder|elderly|old man|old woman|youth|child|children|teen|teenager)\b"
+)
+_ELDER_METAPHOR = re.compile(r"(?i)\b(?:elder|elderly|old man|old woman)\b")
+_HANDWRITING_CUE = re.compile(
+    r"(?i)\b(?:with\s+)?(?:handwritten|hand-written|handwriting|written)\s+"
+    r"(?:lines|text|words|letters|notes)\b"
 )
 _FACE_ACTION = re.compile(
     r"(?i)\b(?:writing|wearing)\b"
@@ -3230,9 +3253,59 @@ def strip_transient_look(field: str, value: str) -> str:
     else:
         return text
     kept = [clause for clause in _split_clauses(text) if not drop(clause)]
+    if field == "face":
+        kept = [clause for clause in kept if not _face_scenery_clause(clause)]
+        kept = _drop_duplicate_worded_age(kept)
+    kept = [clause for clause in kept if not _NEGATED_LOOK.search(clause)]
+    kept = [clause for clause in kept if clause.casefold() != "none"]
     if ";" in text:
         return "; ".join(kept)
     return ", ".join(kept)
+
+
+def _face_scenery_clause(clause: str) -> bool:
+    return bool(_FACE_SCENERY.search(clause) and not _FACE_KEEP.search(clause))
+
+
+def _drop_duplicate_worded_age(clauses: list[str]) -> list[str]:
+    joined = " ".join(clauses)
+    if not re.search(r"\d{1,3}", joined):
+        return clauses
+    return [
+        clause
+        for clause in clauses
+        if not re.search(
+            r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)\s+"
+            r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+            r"twenties|thirties|forties|fifties)\b",
+            clause,
+        )
+    ]
+
+
+def sanitize_stage_look(stage: str, field: str, value: str) -> str:
+    """Drop stage-contradictory metaphors and negated color or accessory clauses."""
+    text = strip_transient_look(field, value)
+    if not text:
+        return text
+    stage = (stage or "").split("@", 1)[0]
+    kept = []
+    for clause in _split_clauses(text):
+        if clause.casefold() == "none" or _NEGATED_LOOK.search(clause):
+            continue
+        if stage == "adult" and _STAGE_METAPHOR.search(clause):
+            continue
+        if stage in {"child", "teen"} and _ELDER_METAPHOR.search(clause):
+            continue
+        kept.append(clause)
+    if ";" in (value or ""):
+        return "; ".join(kept)
+    return ", ".join(kept)
+
+
+def _blank_paper_wording(text: str) -> str:
+    cleaned = _HANDWRITING_CUE.sub("", text or "")
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
 def _cjk_action_clause(text: str) -> bool:
@@ -3945,7 +4018,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             if value and not grounding._narrative_look(value):
                 if field == "face":
                     value = strip_age_phrases(value)
-                value = strip_transient_look(field, value)
+                value = sanitize_stage_look(filled.stage, field, value)
                 setattr(filled, field, value)
             elif narrative:
                 setattr(filled, field, "")
@@ -3965,7 +4038,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             continue
         if locked and not grounding._narrative_look(locked):
             if field == "outfit":
-                locked = strip_transient_look("outfit", locked)
+                locked = sanitize_stage_look(filled.stage, "outfit", locked)
             setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
@@ -4953,6 +5026,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+    if blank or depicts_writing(f"{drawn_action} {drawn_setting}"):
+        drawn_action = _blank_paper_wording(drawn_action)
+        drawn_setting = _blank_paper_wording(drawn_setting)
     drawn_action = _one_scene_action(drawn_action)
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = visual_text(neutral(drawn_setting))
@@ -5067,6 +5143,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         action = re.sub(r"(?i)\b(?:legible|readable)\b", "", action)
         action = re.sub(r"(?i)\bin\s*$", "", action)
         action = re.sub(r"\s+", " ", action).strip(" ,;.-")
+    if writing or blank_paper or depicts_writing(f"{action} {spec.setting_ref}"):
+        action = _blank_paper_wording(action)
+        clean_note = _blank_paper_wording(clean_note)
     if action:
         parts.append(action)
     if clean_note:
@@ -6122,6 +6201,12 @@ def _sanitize_bible_looks(state: AgentState) -> None:
     """Drop held props and scene actions from stored face and hair anchors."""
     for row in state.bible.values():
         row.face_lock = strip_transient_look("face", row.face_lock)
+        if row.face_lock:
+            row.face_lock = sanitize_stage_look(
+                "adult" if (_age_from_text(row.face_lock) or 0) >= 20 else "",
+                "face",
+                row.face_lock,
+            )
         if (
             row.face_lock
             and _SCENE_ONLY_FACE.search(row.face_lock)
@@ -6142,18 +6227,18 @@ def _sanitize_bible_looks(state: AgentState) -> None:
         row.stage_faces = {
             key: cleaned
             for key, value in (row.stage_faces or {}).items()
-            if (cleaned := strip_transient_look("face", value))
+            if (cleaned := sanitize_stage_look(key, "face", value))
         }
         row.stage_hair = {
             key: cleaned
             for key, value in (row.stage_hair or {}).items()
-            if (cleaned := strip_transient_look("hair", value))
+            if (cleaned := sanitize_stage_look(key, "hair", value))
         }
         row.outfit_lock = strip_transient_look("outfit", row.outfit_lock)
         row.stage_outfits = {
             key: cleaned
             for key, value in (row.stage_outfits or {}).items()
-            if (cleaned := strip_transient_look("outfit", value))
+            if (cleaned := sanitize_stage_look(key, "outfit", value))
         }
 
 
@@ -6643,6 +6728,26 @@ async def _compare_art(
         if not _omitted_source_prop(defect, camera)
         and not _indecipherable_mark_defect(defect)
         and not (public_wide and atmosphere_defect(defect))
+        and keep_review_defect(
+            defect,
+            {
+                "gender_consistent": report.gender_consistent,
+                "age_consistent": report.age_consistent,
+                "stage_consistent": report.stage_consistent,
+                "missing_named": report.missing_named,
+                "extra_person": report.extra_person,
+                "latin_handwriting": report.latin_handwriting,
+                "action_consistent": report.action_consistent,
+                "age": next(
+                    (person.age for person in camera.people.values() if person.age is not None),
+                    None,
+                ),
+                "stage": next(
+                    (person.stage for person in camera.people.values() if person.stage),
+                    "",
+                ),
+            },
+        )
     ]
     if raw_defects and not inspection.defects:
         if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
@@ -6666,6 +6771,35 @@ async def _compare_art(
         inspection.cast_supported = True
         inspection.people_match = True
         inspection.observations_match = True
+    if (
+        raw_defects
+        and not inspection.defects
+        and all(
+            not keep_review_defect(
+                defect,
+                {
+                    "gender_consistent": report.gender_consistent,
+                    "age_consistent": report.age_consistent,
+                    "stage_consistent": report.stage_consistent,
+                    "missing_named": report.missing_named,
+                    "extra_person": report.extra_person,
+                    "latin_handwriting": report.latin_handwriting,
+                    "action_consistent": report.action_consistent,
+                    "age": next(
+                        (person.age for person in camera.people.values() if person.age is not None),
+                        None,
+                    ),
+                    "stage": next(
+                        (person.stage for person in camera.people.values() if person.stage),
+                        "",
+                    ),
+                },
+            )
+            for defect in raw_defects
+        )
+    ):
+        inspection.observations_match = True
+        inspection.people_match = True
     defects = report._defects
     issues = inventory_issues(
         camera,

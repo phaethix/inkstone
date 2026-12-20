@@ -283,7 +283,7 @@ def test_readable_text_alone_requires_a_surface_correction(tmp_path):
     assert art.issues == ["readable text in unlettered art"] and art.review_checks["readable_text"]
     prompt = tools.panel_prompt(state, panel)
     assert prompt != art.prompt and "ZEPHYR" not in prompt
-    assert "faint unreadable texture" in prompt.split("Correction: ")[1]
+    assert "blank" in prompt.split("Correction: ")[1]
 
 
 @pytest.mark.parametrize("requirement", ["blank", "unmarked", "with no writing"])

@@ -369,9 +369,8 @@ def test_written_prop_prompt_does_not_ask_for_a_blank_easel(tmp_path):
         source="Nia holds a folded envelope.",
         blank_paper=True,
     ).casefold()
-    assert "completely unmarked" not in prompt
-    assert "blank surface" not in prompt
-    assert "faint unreadable texture" in prompt
+    assert "blank" in prompt and "unmarked" in prompt
+    assert "zero handwriting" in prompt
     assert "wordless" in prompt
     assert "no text" in prompt
 
