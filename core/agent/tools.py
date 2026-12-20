@@ -3182,27 +3182,50 @@ _LOCOMOTION = re.compile(
     r"|\bwhen\s+(?:he|she|they)\b"
     r"|\bcovered\s+by\b"
 )
+_FACE_ACTION = re.compile(
+    r"(?i)\b(?:writing|wearing)\b"
+    r"|\bhands?\s+clasped\b"
+    r"|\blooking\s+(?:across|toward|towards|at)\b"
+    r"|笔迹"
+)
+_CJK_HELD = re.compile(r"拿在手中|手里拿着")
+
+
+def _held_prop_clause(clause: str) -> bool:
+    """A held object, including a Chinese clause that keeps a prop in hand."""
+    text = clause or ""
+    return bool(
+        _held_object(text)
+        or _IN_HAND.search(text)
+        or _PASSIVE_HELD.search(text)
+        or _CJK_HELD.search(text)
+    )
 
 
 def _transient_look_clause(clause: str) -> bool:
     """A held object or scene action, not a permanent face or hair trait."""
     text = clause or ""
     return bool(
-        _held_object(text)
-        or _IN_HAND.search(text)
-        or _PASSIVE_HELD.search(text)
+        _held_prop_clause(text)
         or _SCENE_SETTING.search(text)
         or _LOCOMOTION.search(text)
+        or _FACE_ACTION.search(text)
         or _cjk_action_clause(text)
     )
 
 
 def strip_transient_look(field: str, value: str) -> str:
-    """Keep permanent face or hair traits; drop held props and scene actions."""
+    """Keep permanent look traits; drop held props and scene actions."""
     text = (value or "").strip()
-    if field not in {"face", "hair"} or not text:
+    if not text:
         return text
-    kept = [clause for clause in _split_clauses(text) if not _transient_look_clause(clause)]
+    if field in {"face", "hair"}:
+        drop = _transient_look_clause
+    elif field == "outfit":
+        drop = _held_prop_clause
+    else:
+        return text
+    kept = [clause for clause in _split_clauses(text) if not drop(clause)]
     if ";" in text:
         return "; ".join(kept)
     return ", ".join(kept)
@@ -3648,10 +3671,19 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     action = " ".join(filter(None, (shot.action, spec.action)))
     if not _CAST_ACTION.search(action):
         return False
-    planned = [name.split("@", 1)[0] for name in spec.characters if name]
+    index = grounding._name_index(state)
+    planned = [
+        grounding._canonical_name(name.split("@", 1)[0], index) or name.split("@", 1)[0]
+        for name in spec.characters
+        if name
+    ]
     if not planned:
         planned = [card.name for card in state.characters]
-    missing = [name for name in planned if name not in shot.people]
+    present = {grounding._canonical_name(name, index) or name for name in shot.people}
+    missing = []
+    for name in planned:
+        if name and name not in present and name not in missing:
+            missing.append(name)
     if not missing:
         return False
     added = []
@@ -3743,7 +3775,11 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             raise ValueError(f"{spec.panel_id}: ground the changed shot before use")
         if not spec.shot_decision.complete:
             raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
+        if grounding.dedupe_panel_identities(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_planned_cast(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if grounding.dedupe_panel_identities(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _inherit_panel_marks(state, spec, spec.shot_decision):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -3902,6 +3938,11 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             elif narrative:
                 setattr(filled, field, "")
             continue
+        if field == "outfit" and current:
+            cleaned = strip_transient_look("outfit", current)
+            if cleaned != current:
+                setattr(filled, field, cleaned)
+                current = cleaned
         if current and not narrative:
             continue
         if not current:
@@ -3911,6 +3952,8 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
         else:
             continue
         if locked and not grounding._narrative_look(locked):
+            if field == "outfit":
+                locked = strip_transient_look("outfit", locked)
             setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
@@ -4483,20 +4526,26 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
             if not spec.timeline and page.timeline:
                 spec.timeline = page.timeline
             rewritten = []
+            seen = set()
+            index = grounding._name_index(state)
             for raw in spec.characters:
                 base = (raw or "").split("@", 1)[0]
-                if "@" in (raw or ""):
-                    rewritten.append(raw)
+                name = grounding._canonical_name(base, index) or base
+                if not name or name in seen:
                     continue
-                name = grounding._canonical_name(base, grounding._name_index(state)) or base
+                seen.add(name)
+                if "@" in (raw or ""):
+                    stage = raw.rsplit("@", 1)[1]
+                    rewritten.append(f"{name}@{stage}" if stage else name)
+                    continue
                 stages = grounding.bible_stages(state, name)
                 if not stages:
-                    rewritten.append(raw)
+                    rewritten.append(name)
                     continue
                 stage = grounding.single_bible_stage(state, name) or grounding.resolve_panel_stage(
                     state, spec, name
                 )
-                rewritten.append(f"{base}@{stage}" if stage else raw)
+                rewritten.append(f"{name}@{stage}" if stage else name)
             spec.characters = rewritten
 
 
@@ -6034,6 +6083,12 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             key: cleaned
             for key, value in (row.stage_hair or {}).items()
             if (cleaned := strip_transient_look("hair", value))
+        }
+        row.outfit_lock = strip_transient_look("outfit", row.outfit_lock)
+        row.stage_outfits = {
+            key: cleaned
+            for key, value in (row.stage_outfits or {}).items()
+            if (cleaned := strip_transient_look("outfit", value))
         }
 
 

@@ -777,6 +777,62 @@ def _canonical_name(name: str, index: dict[str, str]) -> str:
     return _strip_gloss(raw) or raw
 
 
+def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Collapse alias spellings so one character cannot occupy two cast slots."""
+    index = _name_index(state)
+    changed = False
+    seen: set[str] = set()
+    characters = []
+    for raw in spec.characters:
+        base, _, stage = (raw or "").partition("@")
+        canonical = _canonical_name(base, index)
+        if not canonical or canonical in seen:
+            changed = True
+            continue
+        seen.add(canonical)
+        rewritten = f"{canonical}@{stage}" if stage else canonical
+        if rewritten != raw:
+            changed = True
+        characters.append(rewritten)
+    if characters != list(spec.characters):
+        spec.characters = characters
+        changed = True
+    shot = spec.shot_decision
+    if shot is None:
+        return changed
+    if shot.binding is not None:
+        binding = _canonicalize_binding(shot.binding, index)
+        if binding is not None and binding.model_dump() != shot.binding.model_dump():
+            shot.binding = binding
+            changed = True
+        elif binding is not None:
+            shot.binding = binding
+    people = {}
+    for name, person in shot.people.items():
+        canonical = _canonical_name(name, index) or name
+        if not canonical or canonical in people:
+            changed = True
+            continue
+        if canonical != name:
+            person = person.model_copy(deep=True)
+            if not person.label or _canonical_name(person.label, index) == canonical:
+                person.label = canonical
+            changed = True
+        people[canonical] = person
+    if list(people) != list(shot.people) or changed:
+        shot.people = people
+    if spec.resolved_cast is not None:
+        resolved = {}
+        for name, person in spec.resolved_cast.items():
+            canonical = _canonical_name(name, index) or name
+            if canonical and canonical not in resolved:
+                resolved[canonical] = people.get(canonical, person)
+        if list(resolved) != list(spec.resolved_cast):
+            changed = True
+        spec.resolved_cast = resolved
+    return changed
+
+
 def _canonicalize_binding(binding: ShotBinding | None, index: dict[str, str]) -> ShotBinding | None:
     if binding is None:
         return None
@@ -1216,7 +1272,20 @@ def _recover_binding(
     return None
 
 
+def _person_for_name(people: dict | None, name: str, index: dict[str, str]):
+    if not people:
+        return None
+    wanted = _canonical_name(name, index) or name
+    if name in people:
+        return people[name]
+    for key, person in people.items():
+        if (_canonical_name(key, index) or key) == wanted:
+            return person
+    return None
+
+
 def _known_person_marks(state: AgentState, name: str, timeline: str = "") -> tuple[int | None, str]:
+    index = _name_index(state)
     panels = []
     if state.pages is not None:
         panels.extend(panel for page in state.pages.pages for panel in page.panels)
@@ -1225,15 +1294,15 @@ def _known_person_marks(state: AgentState, name: str, timeline: str = "") -> tup
     for panel in panels:
         person = None
         if panel.shot_decision is not None:
-            person = panel.shot_decision.people.get(name)
+            person = _person_for_name(panel.shot_decision.people, name, index)
         if person is None and panel.resolved_cast:
-            person = panel.resolved_cast.get(name)
+            person = _person_for_name(panel.resolved_cast, name, index)
         if not person or (person.age is None and not person.stage):
             continue
         person_timeline = person.timeline or (
             panel.shot_decision.timeline if panel.shot_decision is not None else panel.timeline
         )
-        if timeline and person_timeline and person_timeline != timeline:
+        if timeline and person_timeline != timeline:
             continue
         return person.age, person.stage
     return None, ""
@@ -1340,11 +1409,11 @@ def _fill_beat_life(
             ),
             None,
         )
-        age, stage = person.age, person.stage
+        # A staging age is not timeline-scoped. Copy only a life row from this
+        # panel's timeline, or a mark already grounded on that same timeline.
+        age, stage = None, ""
         if template is None and state is not None:
-            known_age, known_stage = _known_person_marks(state, person.name.strip(), shot.timeline)
-            age = age if age is not None else known_age
-            stage = stage or known_stage
+            age, stage = _known_person_marks(state, person.name.strip(), shot.timeline)
         if template is None and age is None and not stage:
             continue
         needed = set(moment)
@@ -2370,9 +2439,19 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
             return
 
 
+_RECOVERABLE_BLOCKING = (_OUTSIDE_MOMENT, _DIFFERENT_TIMELINE)
+
+
+def _recoverable_blocking_only(disagreement: str) -> bool:
+    reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
+    return bool(reasons) and all(
+        any(marker in part for marker in _RECOVERABLE_BLOCKING) for part in reasons
+    )
+
+
 def _outside_moment_only(disagreement: str) -> bool:
     reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
-    return bool(reasons) and all("outside the depicted moment" in part for part in reasons)
+    return bool(reasons) and all(_OUTSIDE_MOMENT in part for part in reasons)
 
 
 def _restore_failed_out_of_moment_search(
@@ -2381,7 +2460,7 @@ def _restore_failed_out_of_moment_search(
     """Keep the last bound moment when a repair search returns no sentences."""
     if shot.source_ids or previous is None or previous.complete:
         return False
-    if not _outside_moment_only(previous.disagreement):
+    if not _recoverable_blocking_only(previous.disagreement):
         return False
     if not previous.source_ids or previous.binding is None or not previous.binding.subjects:
         return False
@@ -2397,10 +2476,10 @@ def _restore_failed_out_of_moment_search(
 
 
 def _recover_repeated_out_of_moment(shot: ShotDecision, prior: str) -> bool:
-    """A second outside-moment citation should not leave a bound panel undrawable."""
+    """A second blocking citation should not leave a bound panel undrawable."""
     if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
         return False
-    if not _outside_moment_only(shot.disagreement) or not _outside_moment_only(prior):
+    if not _recoverable_blocking_only(shot.disagreement) or not _recoverable_blocking_only(prior):
         return False
     return True
 
@@ -3047,6 +3126,8 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
         spec.shot_decision = shot
-        shot.inputs = fingerprint(state, spec, shot)
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
+        dedupe_panel_identities(state, spec)
+        shot = spec.shot_decision or shot
+        shot.inputs = fingerprint(state, spec, shot)
         spec.staged_roles = []

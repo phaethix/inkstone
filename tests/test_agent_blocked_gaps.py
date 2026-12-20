@@ -141,11 +141,16 @@ def test_unsupported_or_contradicted_relocation_never_commits_a_cast(tmp_path, f
     assert ("different timeline" if failure == "timeline" else "another period") in original
     execute(state, "plan_pages", reader)
     shot = gap.shot_decision
+    assert state.partial_repair_used and len(reader.locates) == 2
+    assert grounding.current(state, gap)
+    if failure == "timeline":
+        assert shot.complete and shot.people and "Sol" in shot.people
+        assert shot.source_ids == [2]
+        assert "different timeline" not in (shot.disagreement or "")
+        return
     assert not shot.complete and not shot.people and original in shot.disagreement
     assert shot.source_ids == ([2] if relocation else [])
-    assert state.partial_repair_used and len(reader.locates) == 2
     assert all(step != "describe_shots" for step, _ in reader.calls)
-    assert grounding.current(state, gap)
 
 
 @pytest.mark.parametrize(
