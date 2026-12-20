@@ -69,22 +69,19 @@ def test_face_lock_drops_worded_age_steps_and_scenery_clauses():
             "Arlo": _row(
                 name="Arlo",
                 face_lock=(
-                    "about 41 years old, A man in his early forty, slender build, lively steps"
+                    "about 34 years old, A man in his mid-thirties, square jaw, brisk steps"
                 ),
             ),
             "Mira": _row(
                 name="Mira",
                 face_lock=(
-                    "about 41 years old, A woman, exhausted and feverish, "
-                    "her son's small bed visible in the background with four lit candles "
-                    "at the corners"
+                    "about 34 years old, A woman, flushed and tired, "
+                    "a workshop table visible in the background beside the window"
                 ),
             ),
             "Lio": _row(
                 name="Lio",
-                face_lock=(
-                    "with four candles burning at the corners of the bed, his dark eyes closed"
-                ),
+                face_lock=("with tools spread across the workshop table, his green eyes wide open"),
             ),
         },
     )
@@ -92,14 +89,14 @@ def test_face_lock_drops_worded_age_steps_and_scenery_clauses():
     arlo = state.bible["Arlo"].face_lock.casefold()
     mira = state.bible["Mira"].face_lock.casefold()
     lio = state.bible["Lio"].face_lock.casefold()
-    assert "41" in arlo
-    assert "early forty" not in arlo
-    assert "lively steps" not in arlo
-    assert "slender build" in arlo
-    assert "exhausted and feverish" in mira
-    assert "bed" not in mira and "candles" not in mira and "background" not in mira
-    assert "his dark eyes closed" in lio
-    assert "candles" not in lio and "bed" not in lio
+    assert "34" in arlo
+    assert "mid-thirties" not in arlo
+    assert "brisk steps" not in arlo
+    assert "square jaw" in arlo
+    assert "flushed and tired" in mira
+    assert "table" not in mira and "window" not in mira and "background" not in mira
+    assert "his green eyes wide open" in lio
+    assert "table" not in lio and "workshop" not in lio
 
 
 def test_inspection_ignores_hair_luster_and_small_adult_age_delta():
@@ -111,7 +108,7 @@ def test_inspection_ignores_hair_luster_and_small_adult_age_delta():
         "extra_person": False,
         "latin_handwriting": False,
         "action_consistent": True,
-        "age": 41,
+        "age": 34,
         "stage": "adult",
         "hair_lock": "short dark hair",
     }
@@ -119,7 +116,7 @@ def test_inspection_ignores_hair_luster_and_small_adult_age_delta():
         "The clerk’s depicted hair is short, dark, slightly tousled; the provided "
         "person detail calls for lustrous young hair, which is not clearly supported."
     )
-    age = "depicted as a young adult (~38) rather than the grounded 41-year-old"
+    age = "depicted as a young adult (~31) rather than the grounded 34-year-old"
     assert keep_review_defect(luster, checks) is False
     assert keep_review_defect(age, checks) is False
     assert keep_review_defect("white silver hair on a dark-haired adult", checks) is True

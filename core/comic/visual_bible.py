@@ -174,8 +174,9 @@ _AGE_EXPRESSION_PATTERNS = (
         r"eighties|nineties)\b"
     ),
     re.compile(
-        r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)\s+"
-        r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b"
+        r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)[-\s]+"
+        r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+        r"twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b"
     ),
     re.compile(
         r"(?i)\b(?:early|mid|late)[-\s]?"

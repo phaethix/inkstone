@@ -17,7 +17,7 @@ from typing import Literal, get_args, get_origin
 from pydantic import BaseModel, Field, ValidationError
 
 from core.agent.budget import ChatBudgetExceeded, is_rate_limit_error
-from core.agent.gates import normalize_name
+from core.agent.gates import bible_row, normalize_name
 from core.agent.panel_review import _diagnostic
 from core.agent.staging import body_part_visible
 from core.agent.state import AgentState
@@ -28,7 +28,7 @@ from core.agent.unlettered import (
     visual_text,
     without_blank_claims,
 )
-from core.comic.visual_bible import infer_stage_from_text, stage_for_grounded_age
+from core.comic.visual_bible import _age_from_text, infer_stage_from_text, stage_for_grounded_age
 from core.schemas import (
     ActionSubject,
     PagePanelSpec,
@@ -1056,8 +1056,15 @@ def _present_timeline_stage(
 ) -> str:
     """Prefer the bible's present stage over a stale planner tag with no source evidence."""
     timeline = (shot.timeline if shot is not None else "") or spec.timeline or ""
-    if timeline != "present" or not planned:
+    if timeline == "past" or not planned:
         return ""
+    if timeline == "liminal":
+        mapping = _bible_stage_map(state, name)
+        young_only_past = any(stage in {"child", "teen"} for stage in mapping) and all(
+            times <= {"past"} for stage, times in mapping.items() if stage in {"child", "teen"}
+        )
+        if not young_only_past:
+            return ""
     mapping = _bible_stage_map(state, name)
     if len(mapping) <= 1:
         return ""
@@ -2860,51 +2867,112 @@ _PARENT_ROLE = re.compile(r"(?i)\b(?:mother|father|parent)\b|母亲|父亲|妈�
 _CHILD_ROLE = re.compile(r"(?i)\b(?:son|daughter|child)\b|儿子|女儿|孩子")
 
 
+def _canonical_look_name(state: AgentState, name: str) -> str:
+    row = bible_row(state, name)
+    return row.name if row is not None else (name or "").split("@", 1)[0]
+
+
 def _role_text(state: AgentState, name: str) -> str:
-    row = state.bible.get(name)
-    card = next((item for item in state.characters if item.name == name), None)
+    row = bible_row(state, name)
+    lookup = _canonical_look_name(state, name)
+    card = next(
+        (
+            item
+            for item in state.characters
+            if item.name == lookup or name in item.aliases or lookup in item.aliases
+        ),
+        None,
+    )
+    label = ""
     return " ".join(
         part
         for part in (
             row.role if row is not None else "",
             card.role if card is not None else "",
+            " ".join(row.aliases) if row is not None else "",
+            label,
+            name,
         )
         if part
     )
 
 
-def _present_parent_of_child(
-    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str
+def _person_is_child(state: AgentState, shot: ShotDecision, name: str) -> bool:
+    if _CHILD_ROLE.search(_role_text(state, name)):
+        return True
+    person = shot.people.get(name)
+    if person is None:
+        return False
+    if person.stage in {"child", "teen"}:
+        return True
+    return bool(_CHILD_ROLE.search(person.label or ""))
+
+
+def _parent_beside_child(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
-    if not _PARENT_ROLE.search(_role_text(state, name)):
+    own = " ".join(part for part in (_role_text(state, name), person.label, name) if part)
+    scene = f"{spec.action} {shot.action} {shot.source_beat} {spec.source_beat}"
+    parent = bool(_PARENT_ROLE.search(own))
+    if not parent and _PARENT_ROLE.search(scene) and not _CHILD_ROLE.search(own):
+        parent = True
+    if not parent:
         return False
     others = [item.split("@", 1)[0] for item in spec.characters if item]
     others.extend(shot.people)
+    self_names = {name, _canonical_look_name(state, name), person.label}
     for other in others:
-        if other and other != name and _CHILD_ROLE.search(_role_text(state, other)):
+        if other and other not in self_names and _person_is_child(state, shot, other):
             return True
-    return False
+    return bool(_CHILD_ROLE.search(scene) and len(shot.people) > 1)
+
+
+def _locked_present_stage(state: AgentState, name: str, person: PanelPerson) -> str:
+    row = bible_row(state, name)
+    age = person.age if person.age is not None and person.age >= 20 else None
+    if age is None and row is not None:
+        age = _age_from_text(row.face_lock)
+    if age is not None and age >= 60:
+        return "elder"
+    mapping = _bible_stage_map(state, _canonical_look_name(state, name))
+    timed = _stage_for_timeline(mapping, "present")
+    if timed in {"adult", "elder"}:
+        return timed
+    return "adult"
 
 
 def lock_timeline_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
-    """Keep a present panel on the bible's present stage, not a past child or teen."""
+    """Keep a present or liminal panel on the adult stage, and never stage a parent young."""
     timeline = shot.timeline or spec.timeline or person.timeline or ""
-    if timeline != "present":
+    canonical = _canonical_look_name(state, name)
+    mapping = _bible_stage_map(state, canonical)
+    young_age = person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}
+    young = person.stage in {"child", "teen"} or young_age
+    if not young:
         return False
-    mapping = _bible_stage_map(state, name)
+    parent = _parent_beside_child(state, spec, shot, name, person)
+    if parent:
+        person.stage = _locked_present_stage(state, name, person)
+        if young_age:
+            person.age = None
+        return True
+    if timeline == "past":
+        return False
     timed = _stage_for_timeline(mapping, "present")
     young_elsewhere = any(
         stage in {"child", "teen"} and "present" not in times for stage, times in mapping.items()
     )
-    parent = _present_parent_of_child(state, spec, shot, name)
+    young_only_past = any(stage in {"child", "teen"} for stage in mapping) and all(
+        times <= {"past"} for stage, times in mapping.items() if stage in {"child", "teen"}
+    )
     if not timed or timed in {"child", "teen"}:
         return False
-    if not young_elsewhere and not parent:
-        return False
-    young_age = person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}
-    if person.stage not in {"child", "teen"} and not young_age:
+    if timeline == "liminal":
+        if not young_only_past:
+            return False
+    elif not young_elsewhere:
         return False
     person.stage = timed
     if young_age:

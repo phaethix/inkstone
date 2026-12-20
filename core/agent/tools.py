@@ -3275,7 +3275,7 @@ def _drop_duplicate_worded_age(clauses: list[str]) -> list[str]:
         clause
         for clause in clauses
         if not re.search(
-            r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)\s+"
+            r"(?i)\bin\s+(?:his|her|their)\s+(?:early|mid|late)[-\s]+"
             r"(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
             r"twenties|thirties|forties|fifties)\b",
             clause,
