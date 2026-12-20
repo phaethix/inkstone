@@ -114,7 +114,7 @@ def test_wrong_timeline_binding_cannot_override_the_depicted_period(tmp_path, ti
     )
     shot, _ = chat.bind(tmp_path, lines[moment - 1])
     person = shot.people["Tavi"]
-    assert (person.age, person.stage) == ((None, "teen") if past else (60, "adult"))
+    assert (person.age, person.stage) == ((None, "teen") if past else (60, "elder"))
     assert lines[wrong - 1] not in shot.person_evidence["Tavi"].values()
     assert wrong not in shot.context_ids
     assert shot.binding.subjects[0].stage_at != wrong

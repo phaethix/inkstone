@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from core.agent.staging import Subject, time_hint
-from core.comic.visual_bible import _age_from_text, _stage_for_age
+from core.comic.visual_bible import _age_from_text, stage_for_grounded_age
 from core.schemas import PagePanelSpec
 
 _SENTENCES = re.compile(r"[^。！？.!?;；\n]+[。！？.!?;；]?")
@@ -532,7 +532,7 @@ def scene_look(
         if owner and owner != name:
             continue
         age = _age_from_text(main_clause(clause))
-        if age is not None and stage and _stage_for_age(age) != stage:
+        if age is not None and stage and stage_for_grounded_age(age) != stage:
             continue
         priority = 3 if beat else 1
         for field, entries in evidence.items():

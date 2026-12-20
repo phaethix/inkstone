@@ -186,7 +186,7 @@ def test_age_outside_immediate_context_beats_an_uncited_stage(tmp_path, age):
     shot = panel.shot_decision
     person = shot.people["Pax"]
     assert person.age == age
-    assert person.stage == ("child" if age <= 13 else "teen" if age <= 19 else "adult")
+    assert person.stage == ("child" if age <= 12 else "teen" if age <= 19 else "adult")
     assert shot.person_evidence["Pax"]["age"] == provider.lines[1]
 
 

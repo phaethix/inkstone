@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from core.comic.visual_bible import _age_from_text, _stage_for_age, infer_stage_from_text
+from core.comic.visual_bible import _age_from_text, infer_stage_from_text, stage_for_grounded_age
 
 YOUNG = {"child", "teen"}
 _NOUN = (
@@ -424,7 +424,7 @@ def bind_stages(
             continue
         noun = (match["who"] or ("" if match["age"] else match[0])).casefold()
         age = _cue_age(match["age"] or "")
-        stage = _stage_for_age(age) if age is not None else infer_stage_from_text(noun)
+        stage = stage_for_grounded_age(age) if age is not None else infer_stage_from_text(noun)
         if not stage:
             if noun == "teenage":
                 stage = "teen"

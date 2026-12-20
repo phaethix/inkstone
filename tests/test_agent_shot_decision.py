@@ -735,7 +735,7 @@ def test_an_age_this_moment_states_sets_child_or_teen(tmp_path):
         state, older, {"Iona": _person("Iona", stage="child", age=13)}
     )
 
-    assert young_facts[5]["Iona"][0] == "child"
+    assert young_facts[5]["Iona"][0] == "teen"
     assert young_facts[5]["Iona"][1] == 13
     assert older_facts[5]["Iona"][0] == "teen"
     assert older_facts[5]["Iona"][1] == 14

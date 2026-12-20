@@ -28,7 +28,7 @@ from core.agent.unlettered import (
     visual_text,
     without_blank_claims,
 )
-from core.comic.visual_bible import _stage_for_age, infer_stage_from_text
+from core.comic.visual_bible import infer_stage_from_text, stage_for_grounded_age
 from core.schemas import (
     ActionSubject,
     PagePanelSpec,
@@ -1004,7 +1004,7 @@ def _bible_stage(
         return next(iter(stages))
     cue = infer_stage_from_text(cue_text) or ""
     if not cue and age is not None:
-        cue = _stage_for_age(age)
+        cue = stage_for_grounded_age(age)
     if cue:
         return _match_bible_stage(cue, stages)
     timed = _stage_for_timeline(mapping, timeline)
@@ -1035,7 +1035,7 @@ def _grounded_stage_evidence(
 ) -> str:
     """Stage or age stated for this person, not a planner tag."""
     if person is not None and person.age is not None:
-        return _stage_for_age(person.age)
+        return stage_for_grounded_age(person.age)
     if shot is not None:
         supported = _source_stage_for(name, shot, directory)
         if supported:
@@ -1103,7 +1103,7 @@ def resolve_panel_stage(
     cue_text = _stage_cue_text(canonical, spec, shot, directory)
     cue = infer_stage_from_text(cue_text) or ""
     if not cue and age is not None:
-        cue = _stage_for_age(age)
+        cue = stage_for_grounded_age(age)
     mapping = _bible_stage_map(state, canonical)
     stages = set(mapping)
     if cue:
@@ -1172,18 +1172,17 @@ def _reconcile_bound_marks(
             locked = single_bible_stage(state, name)
         elif resolved and resolved != planned_stage:
             locked = resolved
+        if person.age is not None:
+            enforce_age_stage(person)
+            continue
         if locked:
             if person.stage != locked:
                 person.stage = locked
-            if person.age is not None and _stage_for_age(person.age) != locked:
-                person.age = None
             continue
         intended = planned_stage or resolve_panel_stage(
             state, spec, name, shot=shot, person=person, directory=directory
         )
         supported = _source_stage_for(name, shot, directory)
-        if person.age is not None:
-            supported = supported or _stage_for_age(person.age)
         if person.stage and supported and person.stage == supported:
             continue
         if supported and (not intended or supported != intended):
@@ -1191,12 +1190,8 @@ def _reconcile_bound_marks(
             continue
         if intended and (not person.stage or person.stage != intended):
             person.stage = intended
-            if person.age is not None and _stage_for_age(person.age) != intended:
-                person.age = None
         elif not person.stage and supported:
             person.stage = supported
-        if not person.stage and person.age is not None:
-            person.stage = _stage_for_age(person.age)
 
 
 def _reconcile_staging_subjects(
@@ -2226,7 +2221,7 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
         if not stage and _ELDER_CUE.search(evidence):
             stage = "elder"
         if not stage and person.age is not None:
-            stage = _stage_for_age(person.age)
+            stage = stage_for_grounded_age(person.age)
         if not stage:
             stage = _bible_stage(
                 state,
@@ -2763,7 +2758,7 @@ def _bind(
         accepted.update(row.at for row in applicable if row.age is not None or row.stage)
         stage = subject.stage
         if not stage and subject.age is not None:
-            stage = _stage_for_age(subject.age)
+            stage = stage_for_grounded_age(subject.age)
         elif not stage and not invalid and item.explicit_stage_at is None and item.age_at is None:
             stage = item.stage
         gender = item.gender if item.gender != "unknown" else subject.gender
@@ -2850,9 +2845,34 @@ async def _ground_looks(state, chat, portraits, decisions):
             _describe(decisions[key], panel["facts"], verified[key].checks)
 
 
-def _batch_already_grounded(state: AgentState, spec: PagePanelSpec) -> bool:
+def enforce_age_stage(person: PanelPerson) -> bool:
+    """A grounded age wins over a contradictory planner, bible, or life stage."""
+    if person.age is None:
+        return False
+    stage = stage_for_grounded_age(person.age)
+    if person.stage == stage:
+        return False
+    person.stage = stage
+    return True
+
+
+def panel_frozen(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A kept or already-complete panel is not re-grounded by a sibling repair."""
     shot = spec.shot_decision
-    return bool(shot and shot.complete and current(state, spec))
+    if shot is not None and shot.grounded and shot.complete:
+        return True
+    art = state.panel(spec.panel_id)
+    return bool(
+        shot is not None
+        and art
+        and art.path
+        and art.consistent is True
+        and not art.redraw_requested
+    )
+
+
+def _batch_already_grounded(state: AgentState, spec: PagePanelSpec) -> bool:
+    return panel_frozen(state, spec)
 
 
 async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
@@ -3122,6 +3142,8 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 shot.complete = bool(shot.people)
         if shot.complete:
             _reconcile_bound_marks(state, spec, shot, index, names)
+            for person in shot.people.values():
+                enforce_age_stage(person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

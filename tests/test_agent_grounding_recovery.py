@@ -382,8 +382,10 @@ def test_failed_grounding_keeps_only_a_draft_across_resume(tmp_path):
     asyncio.run(tools._plan_pages(state, CountingChat(chat, state)))
     assert state.pending_plan is None and state.pages.pages[0].panels[0].shot_decision.complete
     assert chat.calls["plan_comic_pages"] == 1
+    before = state.pages.pages[0].panels[0].shot_decision.model_dump()
     asyncio.run(tools._plan_pages(state, CountingChat(chat, state)))
-    assert chat.calls["plan_comic_pages"] == 2
+    assert chat.calls["plan_comic_pages"] == 1
+    assert state.pages.pages[0].panels[0].shot_decision.model_dump() == before
 
 
 @pytest.mark.parametrize("explicit", [True, False])
@@ -395,8 +397,10 @@ def test_director_can_replace_a_failed_plan_and_changed_inputs_do_not_reuse_it(t
     if not explicit:
         state.chapters[0].text += " The rotor stops."
     decision = normalize_tool_call("plan_pages", dict(replan=explicit))
+    before = state.pages.pages[0].panels[0].shot_decision.model_dump()
     asyncio.run(tools.execute(state, decision, CountingChat(chat, state), None))
-    assert chat.calls["plan_comic_pages"] == 2 and state.pending_plan is None
+    assert chat.calls["plan_comic_pages"] == 1 and state.pending_plan is None
+    assert state.pages.pages[0].panels[0].shot_decision.model_dump() == before
 
 
 @pytest.mark.parametrize(

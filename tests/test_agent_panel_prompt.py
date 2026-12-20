@@ -518,9 +518,10 @@ def test_a_panel_child_cue_does_not_tag_the_adult_writer_or_butler() -> None:
         ),
     )
 
-    assert "identity: 女写信人" in p2 and "stage: child" in p2
+    assert "identity: 女写信人" in p2 and "stage: teen" in p2
     assert "identity: 约翰" in p2
-    assert p2.count("stage: child") == 1
+    assert p2.count("stage: teen") == 1
+    assert "stage: child" not in p2
     assert "identity: 作家" in p3
     assert "stage: child" not in p3.split("identity: 女写信人")[0]
     assert "identity: 女写信人" in p3 and "stage: child" in p3

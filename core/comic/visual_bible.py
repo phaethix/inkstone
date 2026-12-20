@@ -413,6 +413,17 @@ def _stage_for_age(age: int) -> str:
     return "adult"
 
 
+def stage_for_grounded_age(age: int) -> str:
+    """Map a grounded numeric age onto the only stage that age can depict."""
+    if age <= 12:
+        return "child"
+    if age <= 19:
+        return "teen"
+    if age <= 59:
+        return "adult"
+    return "elder"
+
+
 def default_age_look_for_stage(stage: str) -> str:
     """Soft age_look default from stage literal (not novel-specific)."""
     mapping = {

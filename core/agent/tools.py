@@ -140,7 +140,6 @@ from core.comic.page_compose import compose_page_panels
 from core.comic.runs import append_run, image_failure, image_intent, image_result
 from core.comic.visual_bible import (
     _age_from_text,
-    _stage_for_age,
     apply_stated_age_to_face_lock,
     deterministic_outfit_lock,
     format_identity_line,
@@ -1471,7 +1470,7 @@ def _source_young_stage(
         if _inside_paren(window, match.start()):
             continue
         age = _age_from_text(match.group(0))
-        if age is None or _stage_for_age(age) not in YOUNG:
+        if age is None or grounding.stage_for_grounded_age(age) not in YOUNG:
             continue
         local = window[max(0, match.start() - 80) : match.end() + 80]
         if not (
@@ -1487,7 +1486,7 @@ def _source_young_stage(
     if not candidates:
         return None
     age = min(candidates)[1]
-    return young[0], _stage_for_age(age), age
+    return young[0], grounding.stage_for_grounded_age(age), age
 
 
 def _inside_paren(text: str, index: int) -> bool:
@@ -1546,7 +1545,7 @@ def _established_age(
         if when and here and when != here:
             continue
         age = found
-        stage = _stage_for_age(found)
+        stage = grounding.stage_for_grounded_age(found)
     return age, stage
 
 
@@ -1582,7 +1581,7 @@ def _quote_matches_resolved_age(
         local_age = _age_from_text(main_clause(sentence))
         if local_age is not None:
             age = local_age
-            stage = _stage_for_age(local_age)
+            stage = grounding.stage_for_grounded_age(local_age)
         if stage and stage not in YOUNG and person.stage in YOUNG:
             continue
         if person.age is not None and age is not None and age != person.age:
@@ -1591,7 +1590,7 @@ def _quote_matches_resolved_age(
             continue
         if person.stage in YOUNG and stage == person.stage:
             return True
-        if age is not None and _stage_for_age(age) == person.stage:
+        if age is not None and grounding.stage_for_grounded_age(age) == person.stage:
             return True
     return False
 
@@ -1774,7 +1773,7 @@ def _sentence_matches_resolved_age(
     local_age = _age_from_text(main_clause(sentence))
     if local_age is not None:
         age = local_age
-        stage = _stage_for_age(local_age)
+        stage = grounding.stage_for_grounded_age(local_age)
     if age is None or age != person.age:
         return False
     return not stage or stage == person.stage
@@ -2338,7 +2337,7 @@ def _states_other_age(sentence: str, person: PanelPerson) -> bool:
         return False
     if person.age is not None and age != person.age:
         return True
-    stage = _stage_for_age(age)
+    stage = grounding.stage_for_grounded_age(age)
     return bool(person.stage and stage and stage != person.stage)
 
 
@@ -2960,9 +2959,11 @@ def _resolve_person(
     card = next((item for item in state.characters if item.name == name), None)
     if spec.timeline == "present" and stage is not None and stage not in YOUNG:
         stated = _source_age(state, name, row, card, ages)
-        if stated is not None and (not subject.explicit or _stage_for_age(stated) == stage):
+        if stated is not None and (
+            not subject.explicit or grounding.stage_for_grounded_age(stated) == stage
+        ):
             age = stated
-            stage = stage if stage == "elder" else _stage_for_age(stated)
+            stage = grounding.stage_for_grounded_age(stated)
     function = _row_function(name, row, card)
     if function == "child" and stage != "child":
         function = ""
@@ -3000,7 +3001,7 @@ def _resolve_person(
     look.outfit = look.outfit or local.outfit
     if person.age is None and look.age is not None:
         person.age = look.age
-        person.stage = stage = stage or _stage_for_age(look.age)
+        person.stage = stage = stage or grounding.stage_for_grounded_age(look.age)
     young = stage in YOUNG
     shared = not young and (not subject.stages or stage in subject.stages)
     face, hair = look.face, look.hair
@@ -3383,7 +3384,7 @@ def _bound_stages(
             if subject.mentioned(beat) or mentions(beat, name)
         ]
         if len(owners) == 1:
-            stages[owners[0]] = (_stage_for_age(stated), stated)
+            stages[owners[0]] = (grounding.stage_for_grounded_age(stated), stated)
     return stages
 
 
@@ -3783,6 +3784,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _inherit_panel_marks(state, spec, spec.shot_decision):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if any(
+            grounding.enforce_age_stage(person) for person in spec.shot_decision.people.values()
+        ):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -3822,6 +3827,8 @@ def _preview_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         complete=False,
     )
     spec.shot_decision = decision
+    for person in decision.people.values():
+        grounding.enforce_age_stage(person)
     _install_shot(spec, decision)
     return decision
 
@@ -3842,8 +3849,8 @@ def _age_cue(person: PanelPerson) -> str:
     age = person.age
     if age is None:
         return ""
-    stage = person.stage or _stage_for_age(age)
-    if stage != "adult":
+    stage = person.stage or grounding.stage_for_grounded_age(age)
+    if stage not in {"adult", "elder"}:
         return f"{stage} facial proportions appropriate to the stated age"
     decade = age // 10
     band = _DECADES[decade - 1] if 1 <= decade <= len(_DECADES) else f"{decade * 10}s"
@@ -3863,7 +3870,7 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         )
         supported = infer_stage_from_text(named) or ""
         if person.age is not None:
-            supported = supported or _stage_for_age(person.age)
+            supported = supported or grounding.stage_for_grounded_age(person.age)
         planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
         resolved = grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
         locked = ""
@@ -3879,12 +3886,10 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             or subject.explicit
             or (subject.default if not person.stage else "")
         )
-        if intended and person.stage != intended:
+        if person.age is None and intended and person.stage != intended:
             person.stage = intended
-            if person.age is not None and _stage_for_age(person.age) != intended:
-                person.age = None
             changed = True
-        elif not person.stage and intended:
+        elif person.age is None and not person.stage and intended:
             person.stage = intended
             changed = True
         if person.age is None and (shot.timeline or spec.timeline or "present") == "present":
@@ -3894,6 +3899,8 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             if age is not None:
                 person.age = age
                 changed = True
+        if grounding.enforce_age_stage(person):
+            changed = True
     if changed:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -3966,6 +3973,8 @@ def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: b
         parts.append(f"depicted as: {person.depicted_role}")
     if person.focus:
         parts.append(f"shot focuses on this person's {person.focus}")
+    if person.age is not None:
+        grounding.enforce_age_stage(person)
     if person.stage:
         parts.append(f"stage: {person.stage}")
     if person.age is not None:
@@ -6270,7 +6279,7 @@ def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
 
 async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpec]) -> str:
     """A mixed plan protects ready art even when replan=true was requested."""
-    gaps = [s for s in specs if _incomplete(s)]
+    gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     if state.partial_repair_used:
         blocked = ", ".join(s.panel_id for s in gaps)
         return (
@@ -6290,7 +6299,7 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
         state.partial_repair_used = True
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
     state.partial_repair_used = True
-    for spec in specs:
+    for spec in gaps:
         if spec.shot_decision and spec.shot_decision.grounded:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     for spec in gaps:
@@ -6306,6 +6315,12 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
 async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     if state.pages and not state.pending_plan:
         published = [s for page in state.pages.pages for s in page.panels]
+        frozen = [s for s in published if grounding.panel_frozen(state, s)]
+        if published and frozen:
+            gaps = [s for s in published if not grounding.panel_frozen(state, s)]
+            if gaps:
+                return await _repair_partial_plan(state, chat, published)
+            return _plan_status(state, published)
         if published and all(grounding.current(state, s) for s in published):
             if 0 < sum(map(_incomplete, published)) < len(published):
                 return await _repair_partial_plan(state, chat, published)
@@ -7730,8 +7745,16 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
                 spec
                 for page in state.pages.pages
                 for spec in page.panels
-                if not grounding.current(state, spec)
+                if not grounding.current(state, spec) and not grounding.panel_frozen(state, spec)
             ]
+            if (
+                found
+                and action in {"render_panel", "redraw_panel"}
+                and not grounding.current(state, found[1])
+                and not grounding.panel_frozen(state, found[1])
+                and found[1] not in stale
+            ):
+                stale.append(found[1])
         if stale:
             if chat is None:
                 return "replan with source grounding before drawing this checkpoint"
