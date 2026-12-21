@@ -375,7 +375,12 @@ class AgentArtifacts:
                     row = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(row, dict) and row.get("kind") in {"gate", "rebuild", "export"}:
+                if isinstance(row, dict) and row.get("kind") in {
+                    "gate",
+                    "rebuild",
+                    "export",
+                    "user_accept",
+                }:
                     rows.append(row)
         path = self.root / "decisions.jsonl"
         path.write_text(

@@ -103,6 +103,9 @@ class PanelArt(BaseModel):
     # Digest of the inspected image and the decision it was inspected against.
     reviewed_shot: str = ""
     review_failed: bool = False
+    # Set only when a recorded ask_user answer explicitly accepts this drawn
+    # panel as-is. The director cannot mark this on its own.
+    user_accepted: bool = False
 
 
 class BibleCharacter(BaseModel):
@@ -366,6 +369,9 @@ class AgentState(BaseModel):
     partial_repair_used: bool = False
     partial_repair_malformed: bool = False
     panels: list[PanelArt] = Field(default_factory=list)
+    # Panels the user explicitly accepted after a blocked redraw pause.
+    user_accepted_panels: list[str] = Field(default_factory=list)
+    user_accept_answer: str = ""
     lettering: list[PageLettering] = Field(default_factory=list)
     structure: StructureEvidence | None = None
     knowledge_refs: list[KnowledgeRef] = Field(default_factory=list)
@@ -397,6 +403,45 @@ class AgentState(BaseModel):
     def save(self, path: Path) -> None:
         """Write the checkpoint atomically; a crash leaves the previous one."""
         atomic_write_text(path, self.model_dump_json(indent=2) + "\n")
+
+    def rebind_out_dir(self, directory: str | Path) -> None:
+        """Point this run at ``directory`` and rewrite paths saved under the old out_dir."""
+        new = Path(directory)
+        old = Path(self.out_dir) if self.out_dir else new
+        self.out_dir = str(new)
+        try:
+            same = old.resolve() == new.resolve()
+        except OSError:
+            same = str(old) == str(new)
+        if same:
+            return
+
+        def rewrite(value: str) -> str:
+            if not value:
+                return value
+            current = Path(value)
+            if not current.is_absolute():
+                return value
+            try:
+                relative = current.resolve().relative_to(old.resolve())
+            except (OSError, ValueError):
+                prefix = str(old)
+                text = str(current)
+                if text == prefix:
+                    return str(new)
+                if text.startswith(prefix.rstrip("/") + "/"):
+                    return str(new / text[len(prefix.rstrip("/")) + 1 :])
+                return value
+            return str(new / relative)
+
+        for art in self.panels:
+            art.path = rewrite(art.path)
+        self.export_path = rewrite(self.export_path)
+        self.review_path = rewrite(self.review_path)
+        self.trace_path = rewrite(self.trace_path)
+        for entry in self.lettering:
+            entry.blank_path = rewrite(entry.blank_path)
+            entry.lettered_path = rewrite(entry.lettered_path)
 
     @classmethod
     def load(cls, path: Path) -> AgentState:
