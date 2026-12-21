@@ -68,17 +68,17 @@ def test_station_panel_does_not_also_demand_the_card_parlor() -> None:
     assert lowered.count("glossy hair") == 0
 
 
-def test_handwritten_letter_panel_keeps_diegetic_letters() -> None:
+def test_handwritten_letter_panel_asks_for_blank_unmarked_paper() -> None:
     prompt = panel_prompt(
         _state(),
         _spec("the last handwritten line on the letter", "a desk beside the window"),
     )
     lowered = prompt.lower()
 
-    assert "handwritten" in lowered
+    assert "handwritten line" not in lowered
+    assert "blank" in lowered and "unmarked" in lowered
     assert "no speech balloons" in lowered
     assert "no captions" in lowered
-    assert "no letters" not in lowered
 
 
 def test_ordinary_panel_still_suppresses_letters() -> None:

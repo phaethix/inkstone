@@ -902,9 +902,34 @@ def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
     return surface_is_blank(action, setting, source, flagged=flagged, extra=extra)
 
 
+def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
+    """One blank-paper decision for both the draw prompt and the review input."""
+    if _requires_blank_paper(spec, note):
+        return True
+    shot = spec.shot_decision
+    if shot and shot.grounded:
+        action = unquoted(shot.action)
+        setting = unquoted(shot.setting)
+        source = shot.source_beat or spec.source_beat or ""
+    else:
+        action = spec.action
+        setting = spec.setting_ref
+        source = spec.source_beat or ""
+    extra = " ".join(part for part in (spec.lettering_notes, note) if part)
+    text = f"{action} {setting} {source} {extra}"
+    if _PRINT_MEDIA.search(text) and not _PAPER_SURFACE.search(text):
+        return False
+    if not _PAPER_SURFACE.search(text):
+        return False
+    # A marked page that only asks for indecipherable marks is not blank-paper mode.
+    # Visible heading, letter, or written-text demands cannot be drawn, so the
+    # prompt and review both treat the sheet as unmarked paper.
+    return bool(_VISIBLE_WRITING_DEMAND.search(text))
+
+
 def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
     """Prompt and review share one reconciled action, setting and blank flag."""
-    blank = _requires_blank_paper(spec)
+    blank = _blank_paper_mode(spec)
     action = shot.action
     setting = shot.setting
     if not blank:
@@ -3225,8 +3250,10 @@ _ELDER_METAPHOR = re.compile(r"(?i)\b(?:elder|elderly|old man|old woman)\b")
 _HANDWRITING_CUE = re.compile(
     r"(?i)\b(?:with\s+)?(?:handwritten|hand-written|handwriting|written)\s+"
     r"(?:lines|text|words|letters|notes|characters)\b"
-    r"|\b(?:small|unsteady|shaky)\s+(?:handwritten\s+)?(?:characters|letters|lines)\b"
-    r"|手写|笔迹|字迹|一行[^。；;]{0,12}(?:字|手写)"
+    r"|\b(?:small|unsteady|uneven|shaky)\s+(?:handwritten\s+)?(?:characters|letters|lines|handwriting)\b"
+    r"|\b(?:scrawled|handwritten)\s+(?:heading|title|line|text|lettering)\b"
+    r"|\b(?:visible|written)\s+(?:letter|text|words|writing|handwriting)\b"
+    r"|手写|笔迹|字迹|标题|一行[^。；;]{0,12}(?:字|手写)"
 )
 _FEMININE_GARMENT = re.compile(r"(?i)\b(?:skirts?|dress(?:es)?|blouses?|gowns?)\b|裙|女衫")
 _FACE_ACTION = re.compile(
@@ -3326,8 +3353,21 @@ def sanitize_stage_look(stage: str, field: str, value: str) -> str:
 _BLANK_WRITING_EXPECTATION = re.compile(
     r"(?i)\b(?:opening|first|top)\s+line\b"
     r"|\b(?:written|visible)\s+(?:across|on)\b"
-    r"|\b(?:readable|visible)\s+(?:text|words|writing|handwriting)\b"
-    r"|第一行|开篇|写着"
+    r"|\b(?:readable|visible)\s+(?:text|words|writing|handwriting|letter)\b"
+    r"|\b(?:scrawled|handwritten|uneven)\s+(?:heading|title|handwriting|text|lettering)\b"
+    r"|\b(?:handwritten|hand-written|handwriting)\b"
+    r"|第一行|开篇|写着|标题|手写|笔迹|字迹"
+)
+_PAPER_SURFACE = re.compile(
+    r"(?i)\b(?:letters?|notes?|papers?|sheets?|pages?|envelopes?|cards?)\b"
+    r"|信纸|纸页|信笺|便条|纸张"
+)
+_VISIBLE_WRITING_DEMAND = re.compile(
+    r"(?i)\b(?:scrawled|uneven)\s+(?:heading|handwriting|title)\b"
+    r"|\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
+    r"|\b(?:opening|first|last)\s+(?:handwritten\s+)?line\b"
+    r"|\bhandwritten\s+(?:lines?|letter|heading|text)\b"
+    r"|标题|第一行|开篇|写着|手写的信|手写字"
 )
 
 
@@ -5207,8 +5247,6 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         if _PRINT_RULE not in correction:
             parts.append(_PRINT_RULE)
     elif written or held_prop:
-        if _PRINT_RULE not in correction:
-            parts.append(_PRINT_RULE)
         if script_rule not in correction:
             parts.append(script_rule)
     if outdoor and _PUBLIC_SIGN_RULE not in correction:
@@ -5276,7 +5314,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     action = _strip_outfit_phrases(action, forbidden_outfits)
     clean_note = _strip_outfit_phrases(clean_note, forbidden_outfits)
     writing = _depicts_writing(spec)
-    blank_paper = _requires_blank_paper(spec, note)
+    blank_paper = _blank_paper_mode(spec, note)
     # A prop the panel says is blank is not a place for decorative marks.
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
@@ -5298,8 +5336,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(action)
     if clean_note:
         parts.append(clean_note)
-    if cjk_writing or writing:
+    if blank_paper:
         parts.append(_PRINT_RULE)
+    elif cjk_writing or writing:
+        parts.append(_BLANK_RULE)
     inset = _is_inset_panel(spec)
     if inset:
         suffix = (
@@ -5309,11 +5349,11 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     else:
         suffix = "single comic panel, one continuous scene"
     suffix += ", no speech balloons, no captions, no readable text"
-    if writing:
+    if blank_paper:
         suffix += f", {_PRINT_RULE}"
-    elif blank_paper:
+    elif writing:
         suffix += f", {_BLANK_RULE}"
-    if not writing:
+    if not writing and not blank_paper:
         suffix += ", no letters"
     suffix += f", {_WORDLESS_RULE}"
     parts.append(suffix)
@@ -5863,6 +5903,7 @@ async def _review_image(
             draw_prompt += (
                 " Keep every surface free of readable marks."
                 " Blank unmarked paper is the intended visual state."
+                " Do not reject for missing handwriting or text on the paper."
             )
     else:
         action = _without_style_bans(_art_only(shot.action if shot else ""), state.style_guide)
@@ -5910,11 +5951,9 @@ async def _review_image(
                         f"Draw prompt: {draw_prompt}"
                         + (
                             "\nBlank unmarked paper is the intended visual state. "
+                            "Do not reject for missing handwriting or text on the paper. "
                             "Reject readable or garbled text on the paper or background."
-                            if spec is not None
-                            and shot
-                            and shot.grounded
-                            and _requires_blank_paper(spec)
+                            if spec is not None and shot and shot.grounded and blank
                             else ""
                         )
                     ),
@@ -7927,6 +7966,22 @@ def _premature_scope_question(state: AgentState, question: str) -> str | None:
     )
 
 
+def _exhausted_redraw_blocker(state: AgentState) -> bool:
+    """Rejected panels that cannot be redrawn, lettered, or exported."""
+    if state.pages is None or not state.pages.pages:
+        return False
+    planned = state.planned_panel_ids()
+    drawn = set(state.rendered_panel_ids())
+    if any(panel_id not in drawn for panel_id in planned):
+        return False
+    if any(art.panel_id in planned and art.path and art.consistent is None for art in state.panels):
+        return False
+    if _pending_redraws(state) or _unreviewed_redraws(state):
+        return False
+    blocked, _reason = _blocked_redraws(state)
+    return bool(blocked)
+
+
 def _ask_user_audit(state: AgentState, question: str) -> str | None:
     """Reject a budget/panel stop whose premise the checkpoint contradicts."""
     q = (question or "").strip()
@@ -7935,6 +7990,8 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
     scope = _premature_scope_question(state, q)
     if scope is not None:
         return scope
+    if _exhausted_redraw_blocker(state):
+        return None
     planned = state.planned_panel_ids()
     drawn = set(state.rendered_panel_ids())
     undrawn = [panel_id for panel_id in planned if panel_id not in drawn]
