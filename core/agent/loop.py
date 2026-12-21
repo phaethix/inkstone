@@ -36,6 +36,7 @@ from core.agent.tools import (
     TOOL_CONTRACT_DECIDE,
     TOOL_CONTRACT_DIRECT,
     Decision,
+    apply_user_panel_acceptance,
     execute,
 )
 from core.agent.toolset import (
@@ -152,6 +153,7 @@ async def run_comic_agent(
             return state
         state.observations.append(f"user: {answer.strip()}")
         append_answer(state, answer)
+        apply_user_panel_acceptance(state)
         state.pending_question = ""
         state.status = "running"
         state.stop_reason = ""

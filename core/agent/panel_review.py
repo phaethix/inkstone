@@ -139,6 +139,8 @@ Readable characters, including headlines and numbers, are defects. Dense tiny
 brush strokes or indecipherable marks that cannot be read as words are not
 readable_text. On printed or written surfaces, abstract lines and indecipherable
 marks are compliant unlettered art, not a defect. Never demand legible handwriting.
+Never demand a legible date, headline, number or other readable string in
+unlettered art. Printed newspapers, books, signs and tickets are not handwriting.
 Readable characters on architectural fixtures, door plaques, signs or labels are
 also defects. Unreadable gibberish, blurry sign texture or weathered blank
 plaques are not readable_text. Check required unmarked surfaces separately.

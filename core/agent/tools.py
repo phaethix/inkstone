@@ -346,6 +346,11 @@ Request a redraw when:
 - readable characters on architectural fixtures, door plaques, signs or labels
   are defects, even when no paper or book is shown. Unreadable gibberish, blurry
   sign texture or weathered blank plaques are not readable text.
+- Unlettered art must not contain readable text, dates, headlines or numbers.
+  Do not demand a legible date, headline or other readable string on a printed
+  prop such as a newspaper, book, sign or ticket. Unreadable printed marks are
+  acceptable. Handwriting-script checks apply to handwritten letters and
+  manuscripts, not to printed props.
 - In a wide or extreme-wide public venue, distant unnamed background passersby
   are atmosphere. Do not reject the cast for those figures alone. Still reject
   any extra foreground or focal person.
@@ -499,6 +504,180 @@ def _find_spec(state: AgentState, panel_id: str) -> tuple[ComicPagePlan, PagePan
 def _incomplete(spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     return bool(shot and shot.grounded and not shot.complete)
+
+
+_USER_ACCEPT_RE = re.compile(
+    r"(?i)\b(?:accept|approve|keep)\b.{0,100}\b(?:panels?|art|drawings?|images?|as[- ]is|current)\b"
+    r"|\b(?:as[- ]is|current drawn panels)\b"
+    r"|接受.{0,24}(?:画面|面板|当前)|按现有画面|保持当前画面"
+)
+_USER_ACCEPT_REFUSAL_RE = re.compile(
+    r"(?i)\b(?:do not|don't|never|reject|redraw|stop)\b.{0,40}\b(?:accept|keep|approve)\b"
+)
+_HANDWRITTEN_PROP = re.compile(
+    r"(?i)\b(?:handwrit(?:ten|ing)|manuscript|cursive|letters?|envelopes?)\b"
+    r"|手写|手稿|信纸|书信|信封"
+)
+_PRINTED_PROP = re.compile(
+    r"(?i)\b(?:newspapers?|tickets?|signs?|magazines?|posters?|printed|print)\b"
+    r"|报纸|车票|招牌|印刷|书刊"
+)
+_LEGIBLE_DEMAND_RE = re.compile(
+    r"(?i)(?:\b(?:legible|readable)\b.{0,48}\b(?:date|text|headline|number|glyph|letter|string)s?\b"
+    r"|\b(?:date|text|headline|number)s?\b.{0,48}"
+    r"\b(?:not visible|illegible|unreadable|not legible)\b"
+    r"|看不清.{0,12}(?:日期|文字)|(?:日期|文字).{0,12}(?:看不清|无法辨认))"
+)
+
+
+def _latest_user_answer(state: AgentState) -> str:
+    for line in reversed(state.observations):
+        if line.startswith("user: "):
+            return line[6:].strip()
+    return ""
+
+
+def _explicit_user_accept(answer: str) -> bool:
+    text = (answer or "").strip()
+    if not text or _USER_ACCEPT_REFUSAL_RE.search(text):
+        return False
+    return bool(_USER_ACCEPT_RE.search(text))
+
+
+def apply_user_panel_acceptance(state: AgentState) -> list[str]:
+    """Accept already-drawn rejected panels only after an explicit user answer.
+
+    The director cannot call this into existence: without a recorded ask_user
+    answer that accepts the current art as-is, the redraw block stays.
+    """
+    answer = _latest_user_answer(state)
+    if not _explicit_user_accept(answer):
+        return []
+    accepted: list[str] = []
+    planned = set(state.planned_panel_ids())
+    for art in state.panels:
+        if art.panel_id not in planned or not art.path or art.user_accepted:
+            continue
+        if art.consistent is None:
+            continue
+        if not (art.redraw_requested or art.consistent is False):
+            continue
+        art.user_accepted = True
+        art.redraw_requested = False
+        accepted.append(art.panel_id)
+    if not accepted:
+        return []
+    state.user_accepted_panels = list(dict.fromkeys([*state.user_accepted_panels, *accepted]))
+    state.user_accept_answer = answer
+    state.observations.append("user_accept: " + ", ".join(accepted))
+    try:
+        append_run(
+            Path(state.out_dir),
+            {
+                "kind": "user_accept",
+                "source": "user",
+                "panels": accepted,
+                "answer": answer[:400],
+            },
+        )
+    except OSError:
+        pass
+    return accepted
+
+
+def _printed_prop_text(action: str = "", setting: str = "", source: str = "") -> bool:
+    text = f"{action} {setting} {source}"
+    handwritten = bool(_HANDWRITTEN_PROP.search(text))
+    printed = bool(_PRINTED_PROP.search(text) or _PRINT_MEDIA.search(text))
+    return printed and not (handwritten and not _PRINTED_PROP.search(text))
+
+
+def _legible_text_demand(text: str) -> bool:
+    return bool(_LEGIBLE_DEMAND_RE.search(text or ""))
+
+
+def _ungrounded_orphan(spec: PagePanelSpec) -> bool:
+    """A planned inset/filler with no action, source beat, or supported moment."""
+    shot = spec.shot_decision
+    if shot is None or shot.complete:
+        return False
+    if shot.source_ids:
+        return False
+    reason = (shot.disagreement or "").strip()
+    if reason and reason != "no supported source moment":
+        return False
+    action = (spec.action or "").strip()
+    beat = (spec.source_beat or (shot.source_beat if shot else "") or "").strip()
+    if not action and not beat:
+        return True
+    return _is_inset_panel(spec) and (not action or not beat)
+
+
+def _drop_ungrounded_orphans(pages: ComicPagePlanSet) -> list[str]:
+    planned = [spec for page in pages.pages for spec in page.panels]
+    orphans = [spec.panel_id for spec in planned if _ungrounded_orphan(spec)]
+    if not orphans or len(orphans) == len(planned):
+        return []
+    kept_pages = []
+    dropped: list[str] = []
+    for page in pages.pages:
+        kept = []
+        for spec in page.panels:
+            if _ungrounded_orphan(spec):
+                dropped.append(spec.panel_id)
+            else:
+                kept.append(spec)
+        if kept:
+            page.panels = kept
+            kept_pages.append(page)
+    pages.pages = kept_pages
+    return dropped
+
+
+def _neighbor_source_beat(page: ComicPagePlan, index: int) -> str:
+    panels = page.panels
+    for other in [*reversed(panels[:index]), *panels[index + 1 :]]:
+        beat = (other.source_beat or "").strip()
+        if not beat and other.shot_decision:
+            beat = (other.shot_decision.source_beat or "").strip()
+        if beat:
+            return beat
+    return ""
+
+
+async def _resolve_ungrounded_orphans(
+    state: AgentState, pages: ComicPagePlanSet, chat
+) -> list[str]:
+    """Re-anchor filler insets to a sibling beat, then drop any still ungrounded."""
+    reanchored: list[PagePanelSpec] = []
+    for page in pages.pages:
+        for index, spec in enumerate(page.panels):
+            if not _ungrounded_orphan(spec):
+                continue
+            beat = _neighbor_source_beat(page, index)
+            if not beat:
+                continue
+            if not (spec.source_beat or "").strip():
+                spec.source_beat = beat
+            if not (spec.action or "").strip():
+                spec.action = beat
+            spec.shot_decision = None
+            reanchored.append(spec)
+    if reanchored and chat is not None:
+        try:
+            await grounding.ground_shots(state, reanchored, chat)
+        except grounding.GroundingFailure:
+            pass
+        for spec in reanchored:
+            if spec.shot_decision and spec.shot_decision.grounded:
+                spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+    dropped = _drop_ungrounded_orphans(pages)
+    if dropped:
+        known = {spec.panel_id for page in pages.pages for spec in page.panels}
+        state.panels = [art for art in state.panels if art.panel_id in known]
+        state.lettering = []
+        state.structure = None
+    return dropped
 
 
 def _pending_panel_id(state: AgentState) -> str:
@@ -662,7 +841,11 @@ def _blocked_redraws(state: AgentState) -> tuple[list[str], str]:
     pending = _pending_redraws(state)
     if pending:
         return pending, "still marked for redraw; " + _redraw_hint(state, pending)
-    unresolved = _unresolved_redraws(state)
+    unresolved = [
+        panel_id
+        for panel_id in _unresolved_redraws(state)
+        if not (art := state.panel(panel_id)) or not art.user_accepted
+    ]
     if unresolved:
         return unresolved, (
             "still marked for redraw; image budget or per-panel redraw limit "
@@ -683,6 +866,12 @@ def _blocked_redraws(state: AgentState) -> tuple[list[str], str]:
                 continue
             if not grounding.current(state, spec) or not spec.shot_decision.complete:
                 return [spec.panel_id], "needs a source-grounded shot and review"
+            if art.user_accepted:
+                try:
+                    _png_data_url(Path(art.path))
+                except OSError:
+                    return [spec.panel_id], "reviewed image missing or unreadable"
+                continue
             if art.consistent is not True or not art.reviewed_shot:
                 return [spec.panel_id], "has no accepted image review (review coverage incomplete)"
             try:
@@ -5481,6 +5670,8 @@ def _redraw_correction(
             "reproduce every stated prop, placement, count and detail exactly as written: "
             + "; ".join(filter(None, (detail_setting, detail_action)))
         )
+    if setting:
+        instructions.append(f"keep the grounded setting: {setting}")
     if len(instructions) == 1:
         instructions.append("preserve the specified crop and pose without adding another view")
     # Vary the priority on consecutive rejects even when the same checks fail.
@@ -6929,6 +7120,7 @@ def production_next_step(state: AgentState) -> str:
         return f"redraw_panel {redraws[0]}"
     if state.pages is None:
         return "plan_pages"
+    apply_user_panel_acceptance(state)
     blocked, _reason = _blocked_redraws(state)
     if blocked:
         return "ask_user how to resolve the blocked panels"
@@ -6988,6 +7180,13 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
     """A mixed plan protects ready art even when replan=true was requested."""
     gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     if state.partial_repair_used:
+        dropped = _drop_ungrounded_orphans(state.pages) if state.pages is not None else []
+        if dropped:
+            known = {spec.panel_id for page in state.pages.pages for spec in page.panels}
+            state.panels = [art for art in state.panels if art.panel_id in known]
+            remaining = [s for page in state.pages.pages for s in page.panels]
+            AgentArtifacts(state).record_plan("page_plan", state.pages.model_dump(mode="json"))
+            return _plan_status(state, remaining)
         blocked = ", ".join(s.panel_id for s in gaps)
         return (
             f"gap repair exhausted (already attempted for {blocked}); nothing changed; "
@@ -7004,11 +7203,18 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
                 "plan_pages can retry the gaps once"
             )
         state.partial_repair_used = True
+        if state.pages is not None:
+            await _resolve_ungrounded_orphans(state, state.pages, chat)
+            specs = [spec for page in state.pages.pages for spec in page.panels]
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
     state.partial_repair_used = True
     for spec in gaps:
         if spec.shot_decision and spec.shot_decision.grounded:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+    if state.pages is not None:
+        await _resolve_ungrounded_orphans(state, state.pages, chat)
+        specs = [spec for page in state.pages.pages for spec in page.panels]
+        gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     for spec in gaps:
         if art := state.panel(spec.panel_id):
             art.consistent = None
@@ -7104,6 +7310,8 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         if state.pending_plan is not None:
             state.pending_plan.pages = pages.model_copy(deep=True)
         return f"grounding failed: {exc}; draft saved, retry plan_pages or use replan=true"
+    await _resolve_ungrounded_orphans(state, pages, chat)
+    specs = [spec for page in pages.pages for spec in page.panels]
     _keep_existing_plans(state, pages)
     state.pending_plan = None
     for spec in specs:
@@ -7291,12 +7499,14 @@ async def _compare_art(
             if report.age_consistent is False:
                 report.age_consistent = True
     raw_defects = list(inspection.defects)
+    printed_prop = _printed_prop_text(camera.action, camera.setting, camera.source_beat)
     inspection.defects = [
         defect
         for defect in inspection.defects
         if not _omitted_source_prop(defect, camera)
         and not _indecipherable_mark_defect(defect)
         and not (public_wide and atmosphere_defect(defect))
+        and not (printed_prop and not inspection.readable_text and _legible_text_demand(defect))
         and keep_review_defect(
             defect,
             {
@@ -7322,6 +7532,11 @@ async def _compare_art(
         if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
+        if printed_prop and all(_legible_text_demand(defect) for defect in raw_defects):
+            inspection.action_matches = True
+            inspection.observations_match = True
+            if report.action_consistent is False:
+                report.action_consistent = True
         if all(_indecipherable_mark_defect(defect) for defect in raw_defects):
             inspection.observations_match = True
         if public_wide and all(
@@ -7379,6 +7594,12 @@ async def _compare_art(
         categories=defects,
     )
     prose = "; ".join([report.note, *report.issues, *inspection.defects])
+    if printed_prop and not inspection.readable_text:
+        prose = "; ".join(
+            part
+            for part in (report.note, *report.issues, *inspection.defects)
+            if part and not _legible_text_demand(part)
+        )
     if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
         defects.add("readable_text")
         issues.append("readable text in unlettered art")
@@ -7402,7 +7623,7 @@ async def _compare_art(
         if camera.blank_paper:
             defects.add("blank_surface_marks")
             issues.append("marks on a required blank surface")
-    if report.latin_handwriting and _cjk_source(state):
+    if report.latin_handwriting and _cjk_source(state) and not printed_prop:
         defects.add("handwriting_script")
         issues.append("wrong handwriting script")
     known_life = any(person.stage or person.age is not None for person in camera.people.values())
@@ -7430,6 +7651,16 @@ async def _compare_art(
         observed = (report.visible_action or "").strip()
         if not inspection.action_matches or not observed:
             report.action_consistent = False
+    if (
+        printed_prop
+        and not inspection.readable_text
+        and _legible_text_demand(
+            " ".join(part for part in (report.note, *report.issues, *raw_defects) if part)
+        )
+    ):
+        report.action_consistent = True
+        inspection.action_matches = True
+        inspection.observations_match = True
     if report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
@@ -7683,6 +7914,7 @@ def _lettering_texts(spec: PagePanelSpec) -> list[str]:
 def _letter_pages(state: AgentState) -> str:
     if state.pages is None:
         return "plan pages before lettering"
+    apply_user_panel_acceptance(state)
     blocked, reason = _blocked_redraws(state)
     if blocked:
         return (
@@ -7776,6 +8008,7 @@ def _planned_ids(state: AgentState) -> tuple[int, int, int]:
 
 
 def _check_structure(state: AgentState) -> str:
+    apply_user_panel_acceptance(state)
     planned, rendered, reviewed = _planned_ids(state)
     checks: list[StructureCheck] = []
     checks.append(
@@ -7808,7 +8041,9 @@ def _check_structure(state: AgentState) -> str:
     )
     drawn_arts = [art for art in state.panels if art.path]
     rejected = [
-        art.panel_id for art in drawn_arts if art.consistent is False or art.redraw_requested
+        art.panel_id
+        for art in drawn_arts
+        if not art.user_accepted and (art.consistent is False or art.redraw_requested)
     ]
     unreviewed = [art.panel_id for art in drawn_arts if art.consistent is None]
     redrawn_unreviewed = _unreviewed_redraws(state)
@@ -8120,6 +8355,7 @@ def _export_page_dir(state: AgentState) -> tuple[Path, int, int]:
 def _export(state: AgentState, decision: Decision) -> str:
     if state.pages is None:
         return "plan pages before exporting"
+    apply_user_panel_acceptance(state)
     blocked, reason = _blocked_redraws(state)
     if blocked:
         return "export refused: " + ", ".join(blocked) + " " + reason

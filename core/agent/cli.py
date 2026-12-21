@@ -191,11 +191,10 @@ def run_agent_command(args) -> int:
     if path.is_file() and not args.fresh:
         state = AgentState.load(path)
         state.schema_version = SCHEMA_VERSION
-        if chapter is not None:
-            # An old chapter checkpoint may have been written with the parent
-            # out_dir. Correct the in-memory target to this chapter's directory
-            # without moving or deleting any evidence already in the parent.
-            state.out_dir = str(path.parent)
+        # A copied or relocated run keeps the saved out_dir from the original
+        # directory. Rebind every resume, including non-chapter copies, so
+        # trace, runs and review evidence stay inside the active --out.
+        state.rebind_out_dir(path.parent)
         _apply_cli_policy(state, args)
     else:
         source = args.book
