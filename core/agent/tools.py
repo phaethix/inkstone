@@ -1004,7 +1004,8 @@ def _trim_outfit_tail(clause: str) -> str:
 _STYLE_FACE_RE = re.compile(
     r"(?i)(?:\bmanhua/comic\s+style\s*:?|\bclean black ink line art\b|"
     r"\bsoft cel shading\b|\bflat colors\b|\bcinematic panel composition\b|"
-    r"\bsingle cinematic scene\b|\bmanhua ink\b)"
+    r"\bsingle cinematic scene\b|\bmanhua ink\b|\bcinematic\b|"
+    r"\bmanhua/comic\b|\bpanel composition\b|\bart style\b)"
 )
 
 
@@ -1186,12 +1187,25 @@ _PLACEHOLDER_LOCK_RE = re.compile(
     r"(?i)^(?:n\s*/?\s*a\.?|na|none|null|nil|unknown|unspecified|not\s+stated|"
     r"待定|未知|无|不适用|未详述|-+|—+)$"
 )
+_META_PLACEHOLDER_RE = re.compile(
+    r"(?i)\b(?:no explicit description|left empty|not specified|not described|"
+    r"unspecified|no description|not stated)\b"
+    r"|未详述|未描述|留空|不详"
+)
+_STYLE_BOILERPLATE_RE = re.compile(
+    r"(?i)\b(?:cinematic|manhua(?:/comic)?|comic panel|panel composition|art style)\b"
+)
 
 
 def _is_placeholder_lock(value: str | None) -> bool:
     """An empty or placeholder stage value is not a real appearance lock."""
     text = (value or "").strip().strip(" .。;；,，")
-    return not text or bool(_PLACEHOLDER_LOCK_RE.fullmatch(text))
+    if not text or _PLACEHOLDER_LOCK_RE.fullmatch(text):
+        return True
+    leftover = _META_PLACEHOLDER_RE.sub(" ", text)
+    leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
+    leftover = re.sub(r"[\s\(\)\[\]（）:：,，.;；-]+", "", leftover)
+    return not leftover
 
 
 def _stage_value(mapping: dict[str, str] | None, stage: str) -> str:
@@ -3309,6 +3323,14 @@ def sanitize_stage_look(stage: str, field: str, value: str) -> str:
     return ", ".join(kept)
 
 
+_BLANK_WRITING_EXPECTATION = re.compile(
+    r"(?i)\b(?:opening|first|top)\s+line\b"
+    r"|\b(?:written|visible)\s+(?:across|on)\b"
+    r"|\b(?:readable|visible)\s+(?:text|words|writing|handwriting)\b"
+    r"|第一行|开篇|写着"
+)
+
+
 def _blank_paper_wording(text: str) -> str:
     kept = []
     for clause in re.split(r"(?<=[.!?。！？;；])\s*", text or ""):
@@ -3320,6 +3342,23 @@ def _blank_paper_wording(text: str) -> str:
     cleaned = " ".join(kept)
     cleaned = _HANDWRITING_CUE.sub("", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
+
+
+def _blank_paper_review_text(text: str) -> str:
+    if not (text or "").strip():
+        return ""
+    cleaned = _blank_paper_wording(text)
+    kept = []
+    for clause in re.split(r"(?<=[.!?。！？;；])\s*", cleaned):
+        if not clause.strip():
+            continue
+        if _BLANK_WRITING_EXPECTATION.search(clause):
+            continue
+        kept.append(clause.strip())
+    cleaned = " ".join(kept)
+    cleaned = _BLANK_WRITING_EXPECTATION.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
+    return cleaned or "blank unmarked paper"
 
 
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
@@ -3338,8 +3377,14 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
         return deterministic_outfit_lock(name, "male")
     if outfit:
         return outfit
-    if own and not (gender == "male" and _FEMININE_GARMENT.search(own)):
+    if (
+        own
+        and not _is_placeholder_lock(own)
+        and not (gender == "male" and _FEMININE_GARMENT.search(own))
+    ):
         return own
+    if not outfit:
+        return deterministic_outfit_lock(name, gender if gender in {"male", "female"} else "")
     return outfit
 
 
@@ -3883,7 +3928,7 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     drawable action. A redraw note is not an input.
     """
     if spec.shot_decision and spec.shot_decision.grounded:
-        if not grounding.current(state, spec):
+        if not grounding.current(state, spec) and not grounding.reconcile_changed_shot(state, spec):
             raise ValueError(f"{spec.panel_id}: ground the changed shot before use")
         if not spec.shot_decision.complete:
             raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
@@ -4045,10 +4090,15 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
         ("outfit", row.stage_outfits, row.outfit_lock),
     ):
         current = getattr(filled, field)
+        if _is_placeholder_lock(current):
+            current = ""
+            setattr(filled, field, "")
         narrative = grounding._narrative_look(current)
+        fallback = _clean_bible_lock(field, fallback, state.style_guide)
         value = _timed_lock(
             mapping, fallback, filled, shared=shared, cross_timeline=field in {"face", "hair"}
         )
+        value = _clean_bible_lock(field, value, state.style_guide)
         if field in {"face", "hair"}:
             if value and not grounding._narrative_look(value):
                 if field == "face":
@@ -4926,10 +4976,43 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     return True
 
 
+_OBJECT_DETAIL = re.compile(
+    r"(?i)\b(?:envelopes?|packets?|cards?|keys?|papers?|sheets?|notes?|letters?|"
+    r"cups?|props?|objects?|parcels?|boxes?)\b"
+    r"|\btop[- ]down\b|信封|纸页|卡片|钥匙"
+)
+_PERSON_OBJECT_ACTION = re.compile(
+    r"(?i)\b(?:holds?|holding|reads?|reading|looks?|looking|reaches?|reaching|"
+    r"writes?|writing|opens?|opening|carries|carrying|picks?|picking|"
+    r"handing|shows?|showing)\b"
+)
+
+
+def _object_close_crop(spec: PagePanelSpec) -> bool:
+    """A close shot of a prop or top-down object is not a character portrait."""
+    tokens = _effective_camera_tokens(spec)
+    shot = spec.shot_decision
+    text = " ".join(filter(None, (spec.action, shot.action if shot else "", spec.setting_ref)))
+    close = "close" in tokens or bool(re.search(r"(?i)\bclose[- ]?up\b|\btop[- ]down\b", text))
+    if not close:
+        return False
+    if _FACIAL_DETAIL.search(text):
+        return False
+    if not _OBJECT_DETAIL.search(text):
+        return False
+    if re.search(r"(?i)\btop[- ]down\b", text):
+        return True
+    return not _PERSON_OBJECT_ACTION.search(text)
+
+
 def _detail_frame(spec: PagePanelSpec) -> bool:
     if _full_posture_action(spec) or _face_shot(spec):
         return False
-    return spec.role == "detail" or "extreme_close" in _effective_camera_tokens(spec)
+    return (
+        spec.role == "detail"
+        or "extreme_close" in _effective_camera_tokens(spec)
+        or _object_close_crop(spec)
+    )
 
 
 def _camera_prefix_tokens(action: str) -> tuple[list[str], str]:
@@ -5036,8 +5119,8 @@ def _redraw_correction(
             "match this framing and visible action precisely" + ("" if detail else ": " + action)
         )
     if detail:
-        detail_action = _blank_paper_wording(action) if blank else action
-        detail_setting = _blank_paper_wording(setting) if blank else setting
+        detail_action = _blank_paper_review_text(action) if blank else action
+        detail_setting = _blank_paper_review_text(setting) if blank else setting
         instructions.append(
             "reproduce every stated prop, placement, count and detail exactly as written: "
             + "; ".join(filter(None, (detail_setting, detail_action)))
@@ -5080,7 +5163,10 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
-    if blank or depicts_writing(f"{drawn_action} {drawn_setting}"):
+    if blank:
+        drawn_action = _blank_paper_review_text(drawn_action)
+        drawn_setting = _blank_paper_review_text(drawn_setting)
+    elif depicts_writing(f"{drawn_action} {drawn_setting}"):
         drawn_action = _blank_paper_wording(drawn_action)
         drawn_setting = _blank_paper_wording(drawn_setting)
     drawn_action = _one_scene_action(drawn_action)
@@ -5202,7 +5288,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         action = re.sub(r"(?i)\b(?:legible|readable)\b", "", action)
         action = re.sub(r"(?i)\bin\s*$", "", action)
         action = re.sub(r"\s+", " ", action).strip(" ,;.-")
-    if writing or blank_paper or depicts_writing(f"{action} {spec.setting_ref}"):
+    if blank_paper:
+        action = _blank_paper_review_text(action)
+        clean_note = _blank_paper_review_text(clean_note)
+    elif writing or depicts_writing(f"{action} {spec.setting_ref}"):
         action = _blank_paper_wording(action)
         clean_note = _blank_paper_wording(clean_note)
     if action:
@@ -5760,15 +5849,21 @@ async def _review_image(
     cast = shot.people if shot else {}
     if shot and shot.grounded:
         drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+        if blank:
+            drawn_action = _blank_paper_review_text(drawn_action)
+            drawn_setting = _blank_paper_review_text(drawn_setting)
         camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
         action, setting, source_beat = (
             _camera_action(spec, camera_shot),
             drawn_setting,
-            shot.source_beat,
+            _blank_paper_review_text(shot.source_beat) if blank else shot.source_beat,
         )
         draw_prompt = "Use the stated shot, not any earlier draw prompt."
         if blank:
-            draw_prompt += " Keep every surface free of readable marks."
+            draw_prompt += (
+                " Keep every surface free of readable marks."
+                " Blank unmarked paper is the intended visual state."
+            )
     else:
         action = _without_style_bans(_art_only(shot.action if shot else ""), state.style_guide)
         setting = _without_style_bans(
@@ -5813,6 +5908,15 @@ async def _review_image(
                         f"Source script: {script}\n"
                         f"Stated appearance:\n{appearance}\n"
                         f"Draw prompt: {draw_prompt}"
+                        + (
+                            "\nBlank unmarked paper is the intended visual state. "
+                            "Reject readable or garbled text on the paper or background."
+                            if spec is not None
+                            and shot
+                            and shot.grounded
+                            and _requires_blank_paper(spec)
+                            else ""
+                        )
                     ),
                 },
                 {"type": "image_url", "image_url": {"url": image or _png_data_url(Path(art.path))}},
@@ -6256,9 +6360,25 @@ def _known_bible_age(state: AgentState, row: BibleCharacter) -> int | None:
     return _named_ages(state).get(row.name)
 
 
+def _clean_bible_lock(field: str, value: str, style_guide: str = "") -> str:
+    """Drop placeholder, style, and transient clauses from one bible lock."""
+    text = (value or "").strip()
+    if _is_placeholder_lock(text):
+        return ""
+    if field == "face":
+        text = _strip_style_from_face(text, style_guide)
+    else:
+        text = _STYLE_BOILERPLATE_RE.sub(" ", text)
+        text = re.sub(r"\s+", " ", text).strip(" ,;.-")
+    if _is_placeholder_lock(text):
+        return ""
+    return strip_transient_look(field, text)
+
+
 def _sanitize_bible_looks(state: AgentState) -> None:
     """Drop held props and scene actions from stored face and hair anchors."""
     for row in state.bible.values():
+        row.face_lock = _clean_bible_lock("face", row.face_lock, state.style_guide)
         row.face_lock = strip_transient_look("face", row.face_lock)
         if row.face_lock:
             row.face_lock = sanitize_stage_look(
@@ -6282,22 +6402,34 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                 field: _remap_stage_keys(quotes, age)
                 for field, quotes in (row.stage_evidence or {}).items()
             }
-        row.hair_lock = strip_transient_look("hair", row.hair_lock)
+        row.hair_lock = _clean_bible_lock("hair", row.hair_lock, state.style_guide)
         row.stage_faces = {
             key: cleaned
             for key, value in (row.stage_faces or {}).items()
-            if (cleaned := sanitize_stage_look(key, "face", value))
+            if (
+                cleaned := sanitize_stage_look(
+                    key, "face", _clean_bible_lock("face", value, state.style_guide)
+                )
+            )
         }
         row.stage_hair = {
             key: cleaned
             for key, value in (row.stage_hair or {}).items()
-            if (cleaned := sanitize_stage_look(key, "hair", value))
+            if (
+                cleaned := sanitize_stage_look(
+                    key, "hair", _clean_bible_lock("hair", value, state.style_guide)
+                )
+            )
         }
-        row.outfit_lock = strip_transient_look("outfit", row.outfit_lock)
+        row.outfit_lock = _clean_bible_lock("outfit", row.outfit_lock, state.style_guide)
         row.stage_outfits = {
             key: cleaned
             for key, value in (row.stage_outfits or {}).items()
-            if (cleaned := sanitize_stage_look(key, "outfit", value))
+            if (
+                cleaned := sanitize_stage_look(
+                    key, "outfit", _clean_bible_lock("outfit", value, state.style_guide)
+                )
+            )
         }
 
 
@@ -6750,6 +6882,9 @@ async def _compare_art(
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
     drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
+    if blank:
+        drawn_action = _blank_paper_review_text(drawn_action)
+        drawn_setting = _blank_paper_review_text(drawn_setting)
     camera.action = drawn_action
     camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
@@ -8016,6 +8151,10 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
             else:
                 return f"{target}: replan with source grounding before review"
         else:
+            for page in state.pages.pages:
+                for spec in page.panels:
+                    if not grounding.current(state, spec):
+                        grounding.reconcile_changed_shot(state, spec)
             stale = [
                 spec
                 for page in state.pages.pages
@@ -8026,7 +8165,6 @@ async def execute(state: AgentState, decision: Decision, chat, image) -> str:
                 found
                 and action in {"render_panel", "redraw_panel"}
                 and not grounding.current(state, found[1])
-                and not grounding.panel_frozen(state, found[1])
                 and found[1] not in stale
             ):
                 stale.append(found[1])

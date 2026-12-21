@@ -697,6 +697,39 @@ def current(state: AgentState, spec: PagePanelSpec) -> bool:
     return bool(shot and shot.grounded and shot.inputs == fingerprint(state, spec, shot))
 
 
+def reconcile_changed_shot(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Refresh a complete grounded shot after a plan or source fingerprint drift.
+
+    Valid citations, cast, and stage locks stay on the saved decision. A missing
+    source beat still needs a fresh grounding pass.
+    """
+    shot = spec.shot_decision
+    if shot is None or not shot.grounded or not shot.complete:
+        return False
+    if current(state, spec):
+        return True
+    source = state.read_text() or state.source_text or ""
+    beat = (shot.source_beat or spec.source_beat or "").strip()
+    if beat and source and beat not in source:
+        return False
+    planned = (spec.action or "").strip()
+    if planned and planned != (shot.action or "").strip():
+        shot.action = planned
+    if (spec.setting_ref or "").strip():
+        shot.setting = spec.setting_ref
+    if spec.source_beat:
+        shot.source_beat = spec.source_beat
+    elif beat:
+        spec.source_beat = beat
+    if spec.timeline:
+        shot.timeline = spec.timeline
+    elif shot.timeline:
+        spec.timeline = shot.timeline
+    shot.inputs = fingerprint(state, spec, shot)
+    spec.shot_decision = shot
+    return current(state, spec)
+
+
 def _drop_reference(binding: ShotBinding, role: str) -> None:
     """Drop an unsupported viewpoint, not the visible identity or its evidence."""
     setattr(binding, role, "")
@@ -904,7 +937,7 @@ def _planned_stages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, str
 
 def _bible_stage_map(state: AgentState, name: str) -> dict[str, set[str]]:
     """Life stages on the bible, each with the timeline tags that name it."""
-    row = state.bible.get(name)
+    row = bible_row(state, name) or state.bible.get(name)
     mapping: dict[str, set[str]] = {}
     if row is None:
         return mapping
@@ -1274,6 +1307,21 @@ def _recover_binding(
     return None
 
 
+def _named_lookup(mapping: dict | None, name: str):
+    """Resolve a canonical or alias key without raising on a missing name."""
+    if not mapping or not (name or "").strip():
+        return None
+    if name in mapping:
+        return mapping[name]
+    folded = name.casefold()
+    for key, value in mapping.items():
+        if (key or "").casefold() == folded:
+            return value
+    if len(mapping) == 1:
+        return next(iter(mapping.values()))
+    return None
+
+
 def _person_for_name(people: dict | None, name: str, index: dict[str, str]):
     if not people:
         return None
@@ -1540,7 +1588,7 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
                 None,
             )
         }
-        required = moment_ids | set(panel["life_candidates"][name])
+        required = moment_ids | set(_named_lookup(panel.get("life_candidates") or {}, name) or [])
         required.update({item.age_at, item.explicit_stage_at, *item.support} & available)
         unchecked = required - {row.at for row in item.life}
         if unchecked:
@@ -2766,7 +2814,9 @@ def _bind(
         name = item.name.strip()
         if not name or item.seen not in shot.source_ids:
             continue
-        subject = subjects[name]
+        subject = _named_lookup(subjects, name)
+        if subject is None:
+            continue
         others = [person.name.strip() for person in cast.people if person.name.strip()]
         applicable = [
             row
@@ -2787,7 +2837,7 @@ def _bind(
         ):
             subject.stage, subject.stage_at = stage_fact.stage, stage_fact.at
 
-        proposed = set(candidates[name]) | {row.at for row in item.life}
+        proposed = set(_named_lookup(candidates, name) or []) | {row.at for row in item.life}
         proposed.update({item.age_at, item.explicit_stage_at} & scope.keys())
         invalid = proposed - {row.at for row in applicable}
         rejected.update(invalid)
@@ -2861,7 +2911,9 @@ def _describe(shot: ShotDecision, facts: list[dict], checks: list[LookCheck]) ->
             continue
         if field in {"face", "hair", "outfit"} and _narrative_look(phrase):
             continue
-        person = shot.people[owner]
+        person = _person_for_name(shot.people, owner, {})
+        if person is None:
+            continue
         if not getattr(person, field):
             setattr(person, field, phrase)
             shot.evidence.setdefault(owner, {})[field] = fact["sentence"]
@@ -3043,7 +3095,7 @@ def panel_frozen(state: AgentState, spec: PagePanelSpec) -> bool:
 
 
 def _batch_already_grounded(state: AgentState, spec: PagePanelSpec) -> bool:
-    return panel_frozen(state, spec)
+    return panel_frozen(state, spec) and current(state, spec)
 
 
 async def ground_shots(state: AgentState, specs: list[PagePanelSpec], chat) -> None:
@@ -3260,10 +3312,11 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                         people={
                             subject.name: dict(
                                 reference=subject.reference,
-                                stage=shot.people[subject.name].stage,
-                                age=shot.people[subject.name].age,
+                                stage=person.stage,
+                                age=person.age,
                             )
                             for subject in shot.binding.subjects
+                            if (person := _person_for_name(shot.people, subject.name, index))
                         },
                     )
                 )
