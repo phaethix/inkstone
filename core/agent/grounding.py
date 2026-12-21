@@ -1426,16 +1426,14 @@ def _fill_beat_life(
             sentence = source.get(at) or ""
             if sentence and _DEATH_OR_STAGE_SHIFT.search(sentence):
                 continue
-                if sentence and not _life_row_belongs(
-                    person.name.strip(),
-                    LifeCitation(
-                        at=at, timeline=shot.timeline, period="depicted", age=None, stage=""
-                    ),
-                    source,
-                    others,
-                    None,
-                ):
-                    continue
+            if sentence and not _life_row_belongs(
+                person.name.strip(),
+                LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None, stage=""),
+                source,
+                others,
+                None,
+            ):
+                continue
             person.life.append(
                 LifeCitation(
                     at=at,
@@ -1525,10 +1523,24 @@ def _restore_omitted_planned(
 def _missing_citations(panel: dict, cast: Cast) -> str:
     missing = []
     available = panel["source"].keys() | panel["nearby"].keys()
+    source = panel.get("source") or {}
+    others = [item.name.strip() for item in cast.people if item.name.strip()]
     for item in cast.people:
         if item.seen not in panel["moment_ids"]:
             continue
-        required = set(panel["moment_ids"]) | set(panel["life_candidates"][item.name.strip()])
+        name = item.name.strip()
+        moment_ids = {
+            at
+            for at in panel["moment_ids"]
+            if _life_row_belongs(
+                name,
+                LifeCitation(at=at, timeline="unknown", period="unknown", age=None, stage=""),
+                source,
+                others,
+                None,
+            )
+        }
+        required = moment_ids | set(panel["life_candidates"][name])
         required.update({item.age_at, item.explicit_stage_at, *item.support} & available)
         unchecked = required - {row.at for row in item.life}
         if unchecked:

@@ -103,7 +103,7 @@ def test_two_person_prompt_keeps_each_outfit_on_its_owner(tmp_path):
                 label=OREN,
                 gender="male",
                 stage="adult",
-                outfit="a grey pleated skirt with a white blouse",
+                outfit="a lavender wrap dress with a ribbon sash",
             ),
             LINA: PanelPerson(
                 timeline="present",
@@ -120,7 +120,7 @@ def test_two_person_prompt_keeps_each_outfit_on_its_owner(tmp_path):
     male = prompt.split("identity: person A;", 1)[1].split("identity:", 1)[0]
     female = prompt.split("identity: person B;", 1)[1].split("the only people", 1)[0]
     assert "gender: male" in male
-    assert "skirt" not in male.casefold() and "blouse" not in male.casefold()
+    assert "dress" not in male.casefold() and "sash" not in male.casefold()
     assert "jacket" in male.casefold() or "shirt" in male.casefold()
     assert "skirt" in female.casefold() or "blouse" in female.casefold()
     assert MALE_OUTFIT not in female

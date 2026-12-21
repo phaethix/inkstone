@@ -430,6 +430,9 @@ Actions:
 - ask_user: pause and ask one question when a name, an alias, or a style choice is
   ambiguous, or when a gate needs a human decision. Exhausted source gaps are a
   human decision once ready art is finished, even if budget remains.
+  When target_pages is already set and no pages are planned yet, do not ask
+  whether to read remaining chapters or adapt the whole book versus a partial
+  book. The page budget is decided: plan and draw those target_pages pages.
 - export: compose and bind the pages as pdf, cbz, or png. Gate-blocked export is
   refused with the reason; fix the reason first.
 - finish: stop after a successful export. Put a one-line summary in summary.
@@ -7766,11 +7769,37 @@ _ASK_HUMAN_RE = re.compile(
 )
 
 
+_SCOPE_ASK_RE = re.compile(
+    r"(?i)\b(?:remaining chapters?|more chapters?|other chapters?|all chapters?|"
+    r"whole book|full[- ]book|entire book|partial book|rest of the (?:book|novel)|"
+    r"read (?:all|the rest|further)|continue reading)\b"
+    r"|其余章节|剩下的章|全书|整本书"
+)
+
+
+def _premature_scope_question(state: AgentState, question: str) -> str | None:
+    """A set page budget already decides scope before any page is planned."""
+    if int(getattr(state, "target_pages", 0) or 0) <= 0:
+        return None
+    if state.pages is not None and state.pages.pages:
+        return None
+    if not _SCOPE_ASK_RE.search(question or ""):
+        return None
+    pages = int(state.target_pages)
+    return (
+        "ask_user refused: the page budget is already set. "
+        f"Proceed directly to planning and drawing the requested {pages} pages."
+    )
+
+
 def _ask_user_audit(state: AgentState, question: str) -> str | None:
     """Reject a budget/panel stop whose premise the checkpoint contradicts."""
     q = (question or "").strip()
     if not q:
         return None
+    scope = _premature_scope_question(state, q)
+    if scope is not None:
+        return scope
     planned = state.planned_panel_ids()
     drawn = set(state.rendered_panel_ids())
     undrawn = [panel_id for panel_id in planned if panel_id not in drawn]
