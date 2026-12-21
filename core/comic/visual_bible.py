@@ -392,7 +392,9 @@ def present_age_from_text(text: str) -> int | None:
     return max(candidates, key=lambda candidate: candidate[1])[2]
 
 
-def stated_present_age(text: str, *, name: str = "", role: str = "") -> int | None:
+def stated_present_age(
+    text: str, *, name: str = "", role: str = "", pronoun_fallback: bool = True
+) -> int | None:
     """A numeric age stated for this character in a present-scene sentence.
 
     The window includes two preceding sentences because prose often introduces
@@ -417,7 +419,7 @@ def stated_present_age(text: str, *, name: str = "", role: str = "") -> int | No
         score = 4 + (2 if present else 0) - (5 if past else 0)
         candidates.append((present and not past, score, age))
     if not candidates:
-        if _is_literary_identity(name, role):
+        if pronoun_fallback and _is_literary_identity(name, role):
             return present_age_from_text(text)
         return None
     present = [candidate for candidate in candidates if candidate[0]]

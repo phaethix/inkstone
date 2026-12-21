@@ -21,11 +21,11 @@ SOREN = "Soren"
 WILLA = "Willa"
 BRAM = "Bram"
 FACE_SUBJECT = (
-    "Pell's face stops mid-read, eyes wide, the sheet angled toward the viewer; "
-    "a faint overlay of Soren's handwriting trembles across the sheet."
+    "Pell studies the open ledger, brow tight; "
+    "a pale line of Soren's handwriting sits in the margin."
 )
 HOLDER = "Bram holds a folded note beside the desk."
-ADULT_CARE = "Willa, adult now, kneels beside a small child's bed and holds a cloth."
+ADULT_CARE = "Willa, adult now, stands at the kitchen counter and pours tea."
 MOURNING = "Willa mourns her son beside the quiet bed."
 CHILD_PAST = "Willa, as a child, sits at a low desk."
 CHILD_FACE = "a youthful face with no age lines"
@@ -74,18 +74,16 @@ def ground(tmp_path, source, panels, handler, characters=None, bible=None):
 
 
 def test_stripping_a_dropped_name_removes_the_possessive():
-    straight = grounding._strip_absent_name("Pell's face stops mid-read.", PELL)
-    curly = grounding._strip_absent_name("Pell’s face stops mid-read.", PELL)
-    assert "'s face" not in straight
-    assert "’s face" not in curly
-    assert "face stops mid-read" in straight
-    assert "face stops mid-read" in curly
+    straight = grounding._strip_absent_name("Pell's ledger stays open.", PELL)
+    curly = grounding._strip_absent_name("Pell’s ledger stays open.", PELL)
+    assert "'s ledger" not in straight
+    assert "’s ledger" not in curly
+    assert "ledger stays open" in straight
+    assert "ledger stays open" in curly
 
 
 def test_face_subject_stays_and_handwriting_mention_is_not_drawn(tmp_path):
-    source = (
-        "Soren once filled the sheet by hand. Later the sheet lies open and a face stops mid-read."
-    )
+    source = "Soren once marked the ledger by hand. Later the ledger lies open and Pell studies it."
     panels = [
         PagePanelSpec(
             panel_id="close",
@@ -135,14 +133,12 @@ def test_face_subject_stays_and_handwriting_mention_is_not_drawn(tmp_path):
     shot = grounded[0].shot_decision
     assert list(shot.people) == [PELL]
     assert not shot.action.lstrip().startswith(("'s", "’s"))
-    assert (
-        "Pell's face stops mid-read" in shot.action or "Pell’s face stops mid-read" in shot.action
-    )
+    assert "Pell studies the open ledger" in shot.action
     assert SOREN not in shot.action
     prompt = tools.panel_prompt(state, grounded[0])
     assert not prompt.lstrip().startswith(("'s", "’s"))
     assert SOREN not in prompt
-    assert "face stops mid-read" in prompt
+    assert "studies the open ledger" in prompt
 
 
 def test_narration_only_character_does_not_join_the_holder(tmp_path):

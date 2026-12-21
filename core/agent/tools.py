@@ -141,6 +141,7 @@ from core.comic.page_compose import compose_page_panels
 from core.comic.runs import append_run, image_failure, image_intent, image_result
 from core.comic.visual_bible import (
     _age_from_text,
+    _is_literary_identity,
     apply_stated_age_to_face_lock,
     default_outfit_for_era,
     deterministic_outfit_lock,
@@ -1293,6 +1294,16 @@ def _timed_lock(
         timed = _stage_value(mapping, f"default@{timeline}")
     if timed:
         return timed
+    if not cross_timeline:
+        for key in mapping:
+            key_stage, _, key_timeline = (key or "").partition("@")
+            if key_stage.strip().lower() == (stage or "").strip().lower() and key_timeline:
+                other = _stage_value(mapping, key)
+                if other:
+                    return other
+        bare = _stage_value(mapping, stage)
+        if bare and time_hint(bare) in {"", timeline}:
+            return bare
     if any(key.startswith((f"{stage}@", "default@")) for key in mapping) and not cross_timeline:
         return ""
     value = _stage_value(mapping, stage)
@@ -3411,7 +3422,15 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
         gender = row.gender
     own = ""
     if row is not None:
-        own = (row.stage_outfits or {}).get(f"{person.stage}@{person.timeline}") or row.outfit_lock
+        own = (
+            _timed_lock(
+                row.stage_outfits or {},
+                "",
+                person,
+                shared=person.stage not in YOUNG,
+            )
+            or row.outfit_lock
+        )
     if gender == "male" and _FEMININE_GARMENT.search(outfit):
         if own and not _FEMININE_GARMENT.search(own):
             return own
@@ -3426,6 +3445,73 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
         return own
     if not outfit:
         return deterministic_outfit_lock(name, gender if gender in {"male", "female"} else "")
+    return outfit
+
+
+_SHOT_GARMENT = re.compile(
+    r"(?i)\b((?:a|an|the)\s+(?:[\w'-]+\s+){0,4}"
+    r"(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|"
+    r"vest|tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl))\b"
+    r"|((?:[\u4e00-\u9fff]{0,4})(?:衬衫|外套|长裙|短裙|长裤|罩衫|袍子|毛衣))"
+)
+
+
+def _generic_outfit(state: AgentState, name: str, outfit: str, row: BibleCharacter | None) -> bool:
+    text = (outfit or "").strip()
+    if not text:
+        return True
+    gender = row.gender if row is not None else ""
+    defaults = {
+        (row.outfit_lock if row is not None else "") or "",
+        deterministic_outfit_lock(name, gender if gender in {"male", "female"} else ""),
+        default_outfit_for_era(state.era, state.style_guide),
+    }
+    if text in defaults:
+        return True
+    if row is None:
+        return False
+    stage_values = {
+        (value or "").strip()
+        for value in (row.stage_outfits or {}).values()
+        if (value or "").strip() and not _is_placeholder_lock(value)
+    }
+    return text not in stage_values and text == (row.outfit_lock or "").strip()
+
+
+def _shot_garment(name: str, moment: str, *, sole: bool) -> str:
+    text = moment or ""
+    if not text:
+        return ""
+    window = text
+    if not sole:
+        clauses = [part.strip() for part in re.split(r"(?<=[.;。；])\s*", text) if part.strip()]
+        named = [clause for clause in clauses if name and name.casefold() in clause.casefold()]
+        if not named:
+            return ""
+        window = " ".join(named)
+    match = _SHOT_GARMENT.search(window)
+    if not match:
+        return ""
+    return (match.group(1) or match.group(2) or "").strip()
+
+
+def _prefer_shot_garment(
+    state: AgentState,
+    name: str,
+    person: PanelPerson,
+    moment: str,
+    *,
+    sole: bool,
+) -> str:
+    outfit = (person.outfit or "").strip()
+    garment = _shot_garment(name, moment, sole=sole)
+    if not garment:
+        return outfit
+    if garment.casefold() in outfit.casefold():
+        return outfit
+    row = bible_row(state, name)
+    if _generic_outfit(state, name, outfit, row):
+        return garment
     return outfit
 
 
@@ -4114,15 +4200,37 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
     return changed
 
 
+def _shot_moment(shot: ShotDecision | None, spec: PagePanelSpec | None = None) -> str:
+    parts = []
+    if spec is not None:
+        parts.extend((spec.action or "", spec.source_beat or "", spec.caption or ""))
+    if shot is not None:
+        parts.extend((shot.action or "", shot.source_beat or "", shot.caption or ""))
+    return " ".join(part for part in parts if part)
+
+
 def _review_person(
     state: AgentState, name: str, person: PanelPerson, shot: ShotDecision | None
 ) -> PanelPerson:
     if shot and shot.grounded:
-        return _with_bible_anchors(state, name, person)
+        return _with_bible_anchors(
+            state,
+            name,
+            person,
+            moment=_shot_moment(shot),
+            sole=len(shot.people) == 1,
+        )
     return person
 
 
-def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
+def _with_bible_anchors(
+    state: AgentState,
+    name: str,
+    person: PanelPerson,
+    *,
+    moment: str = "",
+    sole: bool = False,
+) -> PanelPerson:
     """Put bible stage anchors on the draw prompt without rewriting the shot."""
     row = bible_row(state, name)
     filled = person.model_copy(deep=True)
@@ -4179,6 +4287,7 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
     filled.outfit = _gendered_outfit(state, name, filled)
     if filled.stage in {"adult", "elder"} and _young_stage_look(state, name, filled.outfit):
         filled.outfit = default_outfit_for_era(state.era, state.style_guide)
+    filled.outfit = _prefer_shot_garment(state, name, filled, moment, sole=sole)
     return filled
 
 
@@ -4240,7 +4349,13 @@ def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> P
     return filled
 
 
-def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: bool = True) -> str:
+def _appearance(
+    person: PanelPerson,
+    *,
+    reviewing: bool = False,
+    face_visible: bool = True,
+    distant: bool = False,
+) -> str:
     parts = [f"timeline: {person.timeline}"]
     if person.depicted_role:
         parts.append(f"depicted as: {person.depicted_role}")
@@ -4250,7 +4365,9 @@ def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: b
         grounding.enforce_age_stage(person)
     if person.stage:
         parts.append(f"stage: {person.stage}")
-    if person.age is not None:
+    if distant:
+        parts.append("distant figure, era-appropriate silhouette")
+    elif person.age is not None:
         time = "present-day" if person.timeline == "present" else person.timeline
         parts.append(
             f"age: about {person.age} ({time})" if reviewing else f"about {person.age} years old"
@@ -4259,7 +4376,8 @@ def _appearance(person: PanelPerson, *, reviewing: bool = False, face_visible: b
             parts.append(_age_cue(person))
     if reviewing and person.gender in {"male", "female"}:
         parts.append(f"gender: {person.gender} (locked)")
-    for field in ("face", "hair", "outfit"):
+    fields = ("outfit",) if distant else ("face", "hair", "outfit")
+    for field in fields:
         value = getattr(person, field)
         if value:
             parts.append(f"{field}: {value}")
@@ -5165,6 +5283,7 @@ def _redraw_correction(
     identities: list[str],
     blank: bool,
     script_rule: str = _SCRIPT_RULE,
+    framing: str = "",
 ) -> str:
     """Use only the rejected verdict and structured checks, never generated review prose.
 
@@ -5228,6 +5347,16 @@ def _redraw_correction(
         instructions.append(
             "match this framing and visible action precisely" + ("" if detail else ": " + action)
         )
+        tokens = _camera_tokens(framing)
+        if "extreme_wide" in tokens:
+            instructions.append(
+                "pull the camera far back; the figure is tiny in the distant environment"
+            )
+        elif "close" in tokens or "extreme_close" in tokens:
+            instructions.append(
+                "tight crop on the upper torso and face, subject filling the frame; "
+                "no full-body or full-bed wide view"
+            )
     if detail:
         detail_action = _blank_paper_review_text(action) if blank else action
         detail_setting = _blank_paper_review_text(setting) if blank else setting
@@ -5257,18 +5386,30 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         state.era = _source_period(state)
     if state.era:
         parts.append(f"era: {state.era}; use period details only where unspecified")
+    camera_tokens = _effective_camera_tokens(spec)
+    distant = "extreme_wide" in camera_tokens
+    if distant:
+        parts.append(
+            "camera far back; distant small figure occupying a small fraction of the frame; "
+            "expansive environment dominating the scene"
+        )
     object_crop = _object_detail_crop(spec, shot)
     hands_crop = object_crop and body_part_visible(f"{shot.action} {spec.action}")
+    moment = _shot_moment(shot, spec)
+    sole = len(shot.people) == 1
     if not object_crop or hands_crop:
         for name, person in shot.people.items():
             gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
             visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
-            visual = _with_bible_anchors(state, name, visual)
+            visual = _with_bible_anchors(state, name, visual, moment=moment, sole=sole)
             visible = _face_in_frame(spec, visual, visible_action)
             if object_crop:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
             else:
-                identity = f"{tags[name]}{gender}; {_appearance(visual, face_visible=visible)}"
+                identity = (
+                    f"{tags[name]}{gender}; "
+                    f"{_appearance(visual, face_visible=visible, distant=distant)}"
+                )
             identities.append(identity)
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
@@ -5301,6 +5442,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         identities,
         blank,
         script_rule=_script_rule(state),
+        framing=spec.shot,
     )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
@@ -5931,10 +6073,12 @@ def _source_age(
         return ages[identity_name]
     alias_blob = " ".join(row.aliases) if row is not None else ""
     role_for_age = " ".join(part for part in (role, alias_blob) if part.strip())
+    literary = sum(1 for card in state.characters if _is_literary_identity(card.name, card.role))
     age = stated_present_age(
         state.read_text() or state.source_text,
         name=identity_name,
         role=role_for_age,
+        pronoun_fallback=literary <= 1,
     )
     return None if age in ages.values() else age
 
@@ -6234,6 +6378,9 @@ def _derive_bible_rows(
         present_age = _source_age(
             state, character.name, state.bible.get(character.name), character, ages
         )
+        locked_age = _age_from_text(face)
+        if locked_age is not None and locked_age != present_age:
+            face = strip_age_expressions(face)
         if present_age is not None:
             face = apply_stated_age_to_face_lock(face, present_age)
         canon = CharacterCanon(

@@ -32,6 +32,7 @@ from core.comic.visual_bible import (
     _EXPLICIT_ADULT_CUE,
     _OWN_CHILDHOOD_CUE,
     _age_from_text,
+    infer_gender,
     infer_stage_from_text,
     stage_for_grounded_age,
 )
@@ -1123,9 +1124,15 @@ def _present_timeline_stage(
 _PARENT_CARE_CUE = re.compile(
     r"(?i)\b(?:mourns?|mourning|tends?|tending|nurses?|nursing|cares for)\b"
     r".{0,48}\b(?:son|daughter|child)\b"
-    r"|\b(?:her|his|their)\s+(?:sick\s+|dead\s+|lost\s+|small\s+)?(?:son|daughter|child)\b"
+    r"|\b(?:my|her|his|their)\s+(?:sick\s+|dead\s+|lost\s+|small\s+)?(?:son|daughter|child)\b"
+    r"|\bdead child's (?:bed|cot)\b"
     r"|\b(?:mother|father|parent)\b"
-    r"|丧子|母亲|父亲"
+    r"|丧子|母亲|父亲|我的儿子|我的女儿|我的孩子"
+)
+_ADULT_NOUN = re.compile(r"(?i)\bthe woman\b|\bthe man\b|那个女人|那个男人")
+_YOUTH_ON_CHARACTER = re.compile(
+    r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child))\b(?!')"
+    r"|女孩|男孩|小孩|小姑娘|小男孩"
 )
 
 
@@ -1146,6 +1153,44 @@ def _text_about_name(name: str, text: str) -> str:
     return " ".join(named)
 
 
+def _shot_stage_blob(spec: PagePanelSpec, shot: ShotDecision | None) -> str:
+    parts = [
+        spec.action or "",
+        spec.caption or "",
+        spec.dialogue or "",
+        spec.source_beat or "",
+    ]
+    if shot is not None:
+        parts.extend((shot.action or "", shot.caption or "", shot.source_beat or ""))
+    return " ".join(part for part in parts if part)
+
+
+def _character_gender(state: AgentState, name: str) -> str:
+    row = bible_row(state, name)
+    if row is not None and row.gender in {"male", "female"}:
+        return row.gender
+    role = row.role if row is not None else ""
+    face = row.face_lock if row is not None else ""
+    for card in state.characters:
+        if card.name == name:
+            role = role or card.role
+            face = face or card.l1_prompt
+            break
+    gender = infer_gender(name=name, role=role, face_lock=face)
+    return gender if gender in {"male", "female"} else ""
+
+
+def _adult_noun_for(gender: str, text: str) -> bool:
+    if not _ADULT_NOUN.search(text or ""):
+        return False
+    lowered = text.casefold()
+    if gender == "female":
+        return "the woman" in lowered or "那个女人" in text
+    if gender == "male":
+        return "the man" in lowered or "那个男人" in text
+    return False
+
+
 def action_stage_override(
     state: AgentState,
     spec: PagePanelSpec,
@@ -1154,19 +1199,31 @@ def action_stage_override(
     shot: ShotDecision | None = None,
 ) -> str:
     """An adult cue in this shot outranks a child-only plan tag or bible row."""
-    del state
-    parts = [spec.action or "", spec.caption or ""]
-    if shot is not None:
-        parts.append(shot.action or "")
-    blob = " ".join(part for part in parts if part)
+    blob = _shot_stage_blob(spec, shot)
     window = _text_about_name(name, blob)
-    if not window and _sole_planned_character(spec, name):
+    sole = _sole_planned_character(spec, name) or (shot is not None and list(shot.people) == [name])
+    spoken = " ".join(
+        part
+        for part in (
+            spec.caption or "",
+            spec.dialogue or "",
+            shot.caption if shot is not None else "",
+        )
+        if part
+    )
+    if sole:
+        window = " ".join(part for part in (window, spoken, blob) if part)
+    elif not window and _adult_noun_for(_character_gender(state, name), blob):
         window = blob
+    elif window and spoken and (spec.speaker or "").casefold() in {"", name.casefold()}:
+        window = f"{window} {spoken}"
     if not window:
         return ""
-    if _OWN_CHILDHOOD_CUE.search(window):
+    if _OWN_CHILDHOOD_CUE.search(window) or _YOUTH_ON_CHARACTER.search(window):
         return ""
     if _EXPLICIT_ADULT_CUE.search(window) or _PARENT_CARE_CUE.search(window):
+        return "adult"
+    if _adult_noun_for(_character_gender(state, name), window):
         return "adult"
     return ""
 
