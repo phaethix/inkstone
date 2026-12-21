@@ -1407,6 +1407,9 @@ def _recover_binding(
     if not shot.source_ids:
         return None
     own = _planned_names(spec, index)
+    # An explicit empty cast is scenery. Do not borrow a neighbor or narrator.
+    if not spec.characters:
+        return None
     planned = list(own)
     if not planned:
         for neighbor in neighbors:
@@ -3484,6 +3487,17 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             recovered = _recover_binding(spec, shot, sentences, index, specs)
             if recovered is not None:
                 life_candidates = _admit_binding(shot, recovered, sentences)
+        if (
+            not spec.characters
+            and shot.source_ids
+            and shot.binding is None
+            and not body_part_visible(f"{shot.action} {spec.action}")
+            and not re.search(
+                r"\b[A-Z][a-z]{1,30}\s+(?:stands?|sits?|leans?|walks?|checks?|reads?|holds?)\b",
+                f"{shot.action} {spec.action}",
+            )
+        ):
+            shot.binding = ShotBinding(subjects=[])
         framed = f"{shot.action} {spec.action} {spec.shot}"
         if not shot.action and shot.source_ids:
             fallback = _bound_drawable_action(spec, shot)

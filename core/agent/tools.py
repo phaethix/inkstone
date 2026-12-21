@@ -124,6 +124,7 @@ from core.agent.state import (
 from core.agent.unlettered import art_only as _art_only
 from core.agent.unlettered import (
     depicts_writing,
+    handwritten_marks,
     surface_is_blank,
     unquoted,
     visual_text,
@@ -926,7 +927,11 @@ def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     # A marked page that only asks for indecipherable marks is not blank-paper mode.
     # Visible heading, letter, or written-text demands cannot be drawn, so the
     # prompt and review both treat the sheet as unmarked paper.
-    return bool(_VISIBLE_WRITING_DEMAND.search(text))
+    if not _VISIBLE_WRITING_DEMAND.search(text):
+        return False
+    if handwritten_marks(text) and not _READABLE_LINE_DEMAND.search(text):
+        return False
+    return True
 
 
 def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
@@ -3374,12 +3379,19 @@ _PAPER_SURFACE = re.compile(
     r"(?i)\b(?:letters?|notes?|papers?|sheets?|pages?|envelopes?|cards?)\b"
     r"|信纸|纸页|信笺|便条|纸张"
 )
+_READABLE_LINE_DEMAND = re.compile(
+    r"(?i)\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
+    r"|\b(?:scrawled|uneven|handwritten|hand-written)\s+(?:heading|title|handwriting|lines?)\b"
+    r"|\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
+    r"|第一行|开篇|标题"
+)
 _VISIBLE_WRITING_DEMAND = re.compile(
     r"(?i)\b(?:scrawled|uneven)\s+(?:heading|handwriting|title)\b"
     r"|\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
-    r"|\b(?:opening|first|last)\s+(?:handwritten\s+)?line\b"
+    r"|\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
     r"|\bhandwritten\s+(?:lines?|letter|heading|text)\b"
-    r"|标题|第一行|开篇|写着|手写的信|手写字"
+    r"|\b(?:handwrit(?:ing|ten)|hand-written|script|written|heading|marks?|text)\b"
+    r"|标题|第一行|开篇|写着|手写的信|手写字|手写|笔迹"
 )
 
 
@@ -3399,17 +3411,12 @@ def _blank_paper_wording(text: str) -> str:
 def _blank_paper_review_text(text: str) -> str:
     if not (text or "").strip():
         return ""
-    cleaned = _blank_paper_wording(text)
-    kept = []
-    for clause in re.split(r"(?<=[.!?。！？;；])\s*", cleaned):
-        if not clause.strip():
-            continue
-        if _BLANK_WRITING_EXPECTATION.search(clause):
-            continue
-        kept.append(clause.strip())
-    cleaned = " ".join(kept)
-    cleaned = _BLANK_WRITING_EXPECTATION.sub("", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
+    # Strip writing demands in place so the paper, letter, or sheet stays named.
+    cleaned = unquoted(text)
+    cleaned = _HANDWRITING_CUE.sub(" ", cleaned)
+    cleaned = _BLANK_WRITING_EXPECTATION.sub(" ", cleaned)
+    cleaned = _VISIBLE_WRITING_DEMAND.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;:.-")
     return cleaned or "blank unmarked paper"
 
 
@@ -3863,7 +3870,7 @@ def _install_shot(spec: PagePanelSpec, decision: ShotDecision) -> None:
 
 
 _CAST_ACTION = re.compile(
-    r"(?i)\b(?:stands?|standing|sits?|sitting|leans?|leaning|holds?|holding|"
+    r"(?i)\b(?:stands?(?!\s+out)|standing|sits?|sitting|leans?|leaning|holds?|holding|"
     r"walks?|walking|waits?|waiting|looks?|looking|carries|carrying)\b"
     r"|站|坐|靠|拿|持|握|走|等|看"
 )
@@ -3959,8 +3966,10 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         for name in spec.characters
         if name
     ]
-    if not planned:
+    if not planned and spec.characters:
         planned = [card.name for card in state.characters]
+    if not planned:
+        return False
     roles = {name: grounding.depicted_role(name, action) for name in planned}
     has_subject = any(role == "subject" for role in roles.values())
     if not has_subject and not _CAST_ACTION.search(action):
@@ -4071,6 +4080,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _reconcile_planned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if grounding.dedupe_panel_identities(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _prune_undepicted_people(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _inherit_panel_marks(state, spec, spec.shot_decision):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -5141,30 +5152,58 @@ _WIDER_REDRAW = re.compile(
     r"|脸和肩|面部和肩|半身"
 )
 _FULL_BODY_POSE = re.compile(
-    r"(?i)\b(?:sits?|sitting|seated|stands?|standing|leans?(?:\s+back)?|leaning|"
+    r"(?i)\b(?:sits?|sitting|seated|stands?(?!\s+out)|standing|leans?(?:\s+back)?|leaning|"
     r"lies|lying|kneels?|kneeling|walks?|walking|runs?|running|"
     r"crouch(?:es|ing)?)\b"
     r"|坐|站|躺|跪|走|跑|蹲|倚靠|往.{0,8}一靠"
 )
+_PERSON_IN_ACTION = re.compile(
+    r"(?i)\b(?:man|woman|girl|boy|child|person|people|figure|someone|narrator)\b"
+    r"|男人|女人|女孩|男孩|孩子"
+)
+_NAMED_ACTOR = re.compile(
+    r"\b[A-Z][a-z]{1,30}\s+(?:stands?|standing|sits?|sitting|leans?|leaning|"
+    r"lies|lying|walks?|walking|waits?|waiting|looks?|looking|holds?|holding|"
+    r"checks?|checking|reads?|reading|reaches?|reaching|writes?|writing)\b"
+)
+_HAND_DETAIL = re.compile(r"(?i)\b(?:hands?|thumbs?|fingers?|palms?)\b|手|拇指|手指")
 
 
-def _shot_text(spec: PagePanelSpec) -> str:
+def _framing_text(spec: PagePanelSpec) -> str:
+    """Framing follows the drawable action, not a narrative source beat."""
     shot = spec.shot_decision
-    return " ".join(
-        filter(
-            None,
-            (
-                spec.action,
-                shot.action if shot else "",
-                shot.source_beat if shot else "",
-            ),
-        )
-    )
+    return " ".join(filter(None, (spec.action, shot.action if shot else "")))
+
+
+def _planned_and_shot_names(spec: PagePanelSpec) -> list[str]:
+    names = [raw.split("@", 1)[0] for raw in spec.characters if raw]
+    shot = spec.shot_decision
+    if shot is not None:
+        names.extend(shot.people)
+    return [name for name in names if name]
+
+
+def _name_in_text(name: str, text: str) -> bool:
+    if not name or not text:
+        return False
+    if name.isascii():
+        return bool(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.I))
+    return name.casefold() in text.casefold()
+
+
+def _person_subject_in_action(spec: PagePanelSpec) -> bool:
+    action = _framing_text(spec)
+    if _PERSON_IN_ACTION.search(action) or _NAMED_ACTOR.search(action):
+        return True
+    return any(_name_in_text(name, action) for name in _planned_and_shot_names(spec))
 
 
 def _full_posture_action(spec: PagePanelSpec) -> bool:
     """A seated, standing or multi-step body action cannot be a headless crop."""
-    return bool(_FULL_BODY_POSE.search(_shot_text(spec)))
+    if not _FULL_BODY_POSE.search(_framing_text(spec)):
+        return False
+    # "a packet stands out" and "a sheet lies on the table" are object poses.
+    return _person_subject_in_action(spec)
 
 
 def _multi_person_full_action(spec: PagePanelSpec) -> bool:
@@ -5191,7 +5230,7 @@ def _face_shot(spec: PagePanelSpec) -> bool:
     """A reaction or facial close-up must keep the face in frame."""
     if spec.role == "reaction":
         return True
-    return bool(_FACIAL_DETAIL.search(_shot_text(spec)))
+    return bool(_FACIAL_DETAIL.search(_framing_text(spec)))
 
 
 def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
@@ -5204,15 +5243,86 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     return True
 
 
+def _action_shows_person(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    action = _framing_text(spec)
+    names = [card.name for card in state.characters]
+    names.extend(_planned_and_shot_names(spec))
+    names.extend(shot.people)
+    named = any(_name_in_text(name, action) for name in names)
+    hands = bool(_HAND_DETAIL.search(action))
+    depicted = bool(
+        named or hands or _PERSON_IN_ACTION.search(action) or _NAMED_ACTOR.search(action)
+    )
+    if not spec.characters:
+        # An empty planned cast does not inherit a narrator or a face mentioned
+        # only as part of an object detail. A named person or a requested hand stays.
+        return depicted
+    if _FACIAL_DETAIL.search(action) or body_part_visible(action):
+        return True
+    if _PERSON_IN_ACTION.search(action) or named:
+        return True
+    # A held or handled prop keeps its owner even when the plan used a role noun.
+    if _PERSON_OBJECT_ACTION.search(action) and (spec.characters or shot.people):
+        return True
+    return bool(_FULL_BODY_POSE.search(action) and _person_subject_in_action(spec))
+
+
+def _scenery_close_up(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """Object, detail, or empty-cast close-ups with no depicted person."""
+    if _action_shows_person(state, spec, shot):
+        return False
+    tokens = _effective_camera_tokens(spec)
+    close = "close" in tokens or "extreme_close" in tokens
+    action = _framing_text(spec)
+    objectish = bool(
+        spec.role == "detail"
+        or _OBJECT_DETAIL.search(action)
+        or re.search(r"(?i)\btop[- ]down\b|directly above", action)
+    )
+    if not spec.characters and (close or objectish or not shot.people):
+        return True
+    return bool((close or objectish) and not _action_shows_person(state, spec, shot))
+
+
+def _object_or_empty_cast_shot(spec: PagePanelSpec) -> bool:
+    tokens = _effective_camera_tokens(spec)
+    close = "close" in tokens or "extreme_close" in tokens
+    action = _framing_text(spec)
+    objectish = bool(
+        spec.role == "detail"
+        or _OBJECT_DETAIL.search(action)
+        or re.search(r"(?i)\btop[- ]down\b|directly above", action)
+    )
+    return (not spec.characters) or bool(close and objectish) or objectish
+
+
+def _prune_undepicted_people(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop off-screen people when the drawable action shows no person."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    if _action_shows_person(state, spec, shot):
+        return False
+    if not _object_or_empty_cast_shot(spec):
+        return False
+    shot.people = {}
+    if shot.binding is not None:
+        shot.binding.subjects = []
+        shot.binding.narrator = ""
+        shot.binding.narrator_at = None
+        shot.binding.narrator_span = ""
+    return True
+
+
 _OBJECT_DETAIL = re.compile(
     r"(?i)\b(?:envelopes?|packets?|cards?|keys?|papers?|sheets?|notes?|letters?|"
     r"cups?|props?|objects?|parcels?|boxes?)\b"
     r"|\btop[- ]down\b|信封|纸页|卡片|钥匙"
 )
 _PERSON_OBJECT_ACTION = re.compile(
-    r"(?i)\b(?:holds?|holding|reads?|reading|looks?|looking|reaches?|reaching|"
-    r"writes?|writing|opens?|opening|carries|carrying|picks?|picking|"
-    r"handing|shows?|showing)\b"
+    r"(?i)\b(?:holds?|holding|grips?|gripping|reads?|reading|looks?|looking|"
+    r"reaches?|reaching|touches|touching|writes?|writing|opens?|opening|"
+    r"carries|carrying|picks?|picking|handing|shows?|showing)\b"
 )
 
 
@@ -5284,6 +5394,7 @@ def _redraw_correction(
     blank: bool,
     script_rule: str = _SCRIPT_RULE,
     framing: str = "",
+    scenery: bool = False,
 ) -> str:
     """Use only the rejected verdict and structured checks, never generated review prose.
 
@@ -5353,10 +5464,16 @@ def _redraw_correction(
                 "pull the camera far back; the figure is tiny in the distant environment"
             )
         elif "close" in tokens or "extreme_close" in tokens:
-            instructions.append(
-                "tight crop on the upper torso and face, subject filling the frame; "
-                "no full-body or full-bed wide view"
-            )
+            if scenery:
+                instructions.append(
+                    "tight close-up filling the frame with the specified object/detail; "
+                    "no full-body person or portrait"
+                )
+            else:
+                instructions.append(
+                    "tight crop on the upper torso and face, subject filling the frame; "
+                    "no full-body or full-bed wide view"
+                )
     if detail:
         detail_action = _blank_paper_review_text(action) if blank else action
         detail_setting = _blank_paper_review_text(setting) if blank else setting
@@ -5393,7 +5510,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             "camera far back; distant small figure occupying a small fraction of the frame; "
             "expansive environment dominating the scene"
         )
-    object_crop = _object_detail_crop(spec, shot)
+    scenery = _scenery_close_up(state, spec, shot)
+    object_crop = _object_detail_crop(spec, shot) or scenery
     hands_crop = object_crop and body_part_visible(f"{shot.action} {spec.action}")
     moment = _shot_moment(shot, spec)
     sole = len(shot.people) == 1
@@ -5425,7 +5543,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     setting = visual_text(neutral(drawn_setting))
     action = visual_text(neutral(_camera_action(spec, camera_shot)))
     if object_crop and not hands_crop:
-        parts.append("no people in the image; scenery only")
+        parts.append("no people, no figures in frame; scenery only")
     else:
         parts.append(_people_constraint(shot, tags, action))
     if not object_crop and any(person.outfit for person in shot.people.values()):
@@ -5443,6 +5561,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         blank,
         script_rule=_script_rule(state),
         framing=spec.shot,
+        scenery=scenery or (object_crop and not hands_crop),
     )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"

@@ -23,11 +23,8 @@ DEFAULT_COAT = "a charcoal wool coat with matching trousers"
 CHILD_FACE = "a youthful face with no age lines"
 CHILD_HAIR = "short dark hair"
 CHILD_OUTFIT = "a short child's tunic"
-PLANNED_ROOM = (
-    "Cut to the lamp-lit room: the woman leans over a small table, writing; "
-    "the empty child's cot is visible in the background."
-)
-GROUNDED_ROOM = "我就在这张桌子上写信给你"
+PLANNED_ROOM = "The woman waits beside the stove while a child's coat hangs on the chair."
+GROUNDED_ROOM = "炉边的水壶还在响"
 PARENT_CAPTION = "我的女儿昨天走了"
 DIALOGUE_CARE = "My child is still waiting by the stove."
 ADULT_NOUN = "The woman stands at the window and folds a letter."

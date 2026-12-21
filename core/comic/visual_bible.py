@@ -309,6 +309,9 @@ def _age_sentence_windows(text: str):
         yield age, " ".join(parts[max(0, index - 2) : index + 1])
 
 
+_AGE_STOP_TERMS = frozenset(
+    {"the", "of", "a", "an", "and", "or", "to", "for", "with", "from", "by", "in", "on", "at"}
+)
 _GENERIC_AGE_ROLE_TERMS = frozenset(
     {
         "孩子",
@@ -363,7 +366,11 @@ def _age_identity_terms(name: str, role: str) -> set[str]:
     # Generic family/role words are too common to anchor an age: a servant
     # mentioned after the master's birthday must not inherit 41, and a child
     # must not inherit the narrator's remembered 13.
-    terms = {term for term in terms if term.casefold() not in _GENERIC_AGE_ROLE_TERMS}
+    terms = {
+        term
+        for term in terms
+        if term.casefold() not in _GENERIC_AGE_ROLE_TERMS and term.casefold() not in _AGE_STOP_TERMS
+    }
     # A novelist may be called 作家 in the cast and 小说家 in the prose; search
     # the literary-role synonyms only. Do not expand a generic 主角/protagonist
     # into 小说家: another protagonist would inherit the novelist's age.
@@ -820,10 +827,11 @@ def strip_possessive_mentions(text: str) -> str:
     Marker matching must not read the possessive as this character's identity.
     """
     text = re.sub(r"(写信|读信|收信|看信)的", r"\1", text or "")
-    text = re.sub(r"(?i)\b(?:the\s+)?(?:novelist|writer)(?:'s|’s)\b", " ", text)
+    text = re.sub(r"(?i)\bauthor of the letter\b", " ", text)
+    text = re.sub(r"(?i)\b(?:the\s+)?(?:novelist|writer|author)(?:'s|’s)\b", " ", text)
     text = re.sub(
         r"(?i)\b(?:for|of|to|about|when|from|by|with)\s+(?:the\s+)?"
-        r"(?:novelist|writer)\b",
+        r"(?:novelist|writer|author)\b",
         " ",
         text,
     )
