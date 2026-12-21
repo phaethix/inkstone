@@ -142,6 +142,7 @@ from core.comic.runs import append_run, image_failure, image_intent, image_resul
 from core.comic.visual_bible import (
     _age_from_text,
     apply_stated_age_to_face_lock,
+    default_outfit_for_era,
     deterministic_outfit_lock,
     format_identity_line,
     infer_gender,
@@ -3866,8 +3867,6 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     if shot is None or not shot.people:
         return False
     action = " ".join(filter(None, (shot.action, spec.action)))
-    if not _CAST_ACTION.search(action):
-        return False
     index = grounding._name_index(state)
     planned = [
         grounding._canonical_name(name.split("@", 1)[0], index) or name.split("@", 1)[0]
@@ -3876,6 +3875,10 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     ]
     if not planned:
         planned = [card.name for card in state.characters]
+    roles = {name: grounding.depicted_role(name, action) for name in planned}
+    has_subject = any(role == "subject" for role in roles.values())
+    if not has_subject and not _CAST_ACTION.search(action):
+        return False
     present = {grounding._canonical_name(name, index) or name for name in shot.people}
     missing = []
     for name in planned:
@@ -3885,9 +3888,14 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         return False
     added = []
     for name in missing:
-        if any(
-            _label_in_action(label, action) for label in _planned_labels(state, name)
-        ) or _function_role_in_action(state, name, action):
+        role = roles.get(name) or grounding.depicted_role(name, action)
+        if role == "offscreen" or (has_subject and role != "subject"):
+            continue
+        if (
+            role == "subject"
+            or any(_label_in_action(label, action) for label in _planned_labels(state, name))
+            or _function_role_in_action(state, name, action)
+        ):
             added.append(name)
     if not added:
         known = []
@@ -4167,7 +4175,68 @@ def _with_bible_anchors(state: AgentState, name: str, person: PanelPerson) -> Pa
             setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
+    filled = _neutral_adult_looks(state, name, filled)
     filled.outfit = _gendered_outfit(state, name, filled)
+    if filled.stage in {"adult", "elder"} and _young_stage_look(state, name, filled.outfit):
+        filled.outfit = default_outfit_for_era(state.era, state.style_guide)
+    return filled
+
+
+_YOUNG_LOOK = re.compile(
+    r"(?i)\b(?:youthful|youth|no age lines|early teens|small (?:girl|boy)|"
+    r"child(?:'s|ren's)?|schoolgirl|schoolboy)\b"
+    r"|稚气|幼小|无皱纹"
+)
+
+
+def _young_stage_keys(state: AgentState, name: str) -> set[str]:
+    row = bible_row(state, name)
+    if row is None:
+        return set()
+    keys = set()
+    for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
+        for key in mapping or {}:
+            stage = (key or "").split("@", 1)[0].strip().lower()
+            if stage in YOUNG:
+                keys.add(stage)
+    return keys
+
+
+def _young_stage_look(state: AgentState, name: str, value: str) -> bool:
+    text = (value or "").strip()
+    if not text:
+        return False
+    if _YOUNG_LOOK.search(text):
+        return True
+    row = bible_row(state, name)
+    if row is None:
+        return False
+    for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
+        for key, stored in (mapping or {}).items():
+            stage = (key or "").split("@", 1)[0].strip().lower()
+            if stage in YOUNG and (stored or "").strip() == text:
+                return True
+    return (row.outfit_lock or "").strip() == text and _young_stage_keys(state, name) == set(
+        grounding.bible_stages(state, name)
+    )
+
+
+def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
+    """An adult shot must not inherit a child-only face, build, or wardrobe."""
+    if person.stage not in {"adult", "elder"}:
+        return person
+    stages = grounding.bible_stages(state, name)
+    young_only = bool(stages) and stages <= YOUNG
+    filled = person.model_copy(deep=True)
+    if young_only or _young_stage_look(state, name, filled.face):
+        face = strip_age_phrases(filled.face)
+        face = _YOUNG_LOOK.sub("", face)
+        face = re.sub(r"\s+", " ", face).strip(" ,;，；")
+        filled.face = face or "adult facial proportions"
+    if young_only or _young_stage_look(state, name, filled.outfit):
+        filled.outfit = default_outfit_for_era(state.era, state.style_guide)
+    if _young_stage_look(state, name, filled.hair):
+        filled.hair = strip_age_phrases(filled.hair)
     return filled
 
 
@@ -4755,8 +4824,9 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                 if not stages:
                     rewritten.append(name)
                     continue
-                stage = grounding.single_bible_stage(state, name) or grounding.resolve_panel_stage(
-                    state, spec, name
+                stage = grounding.action_stage_override(state, spec, name) or (
+                    grounding.single_bible_stage(state, name)
+                    or grounding.resolve_panel_stage(state, spec, name)
                 )
                 rewritten.append(f"{name}@{stage}" if stage else name)
             spec.characters = rewritten

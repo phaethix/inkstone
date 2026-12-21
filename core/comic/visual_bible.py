@@ -68,6 +68,15 @@ HAIR_STABILITY_LINE = (
 # tokens pinned to a specific book ("写信", "boarding school") minted stages for
 # unrelated runs and planted a second hallucinated face next to the canonical
 # one. Story-specific ages belong in the bible's per-stage age_look instead.
+_EXPLICIT_ADULT_CUE = re.compile(
+    r"(?i)\b(?:adult now|as an adult|grown[- ]?up|fully grown|now an adult|\badult\b)\b"
+    r"|成年|成人"
+)
+_OWN_CHILDHOOD_CUE = re.compile(
+    r"(?i)\b(?:as a child|in childhood|childhood|when (?:she|he|they) (?:was|were) (?:a )?child)\b"
+    r"|小时候|童年|幼年"
+)
+
 _STAGE_CUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "child",
@@ -462,6 +471,11 @@ def infer_stage_from_text(text: str, excluded_names: Iterable[str] = ()) -> str 
     age = _age_from_text(blob)
     if age is not None:
         return _stage_for_age(age)
+    # "adult now" outranks a child noun that names someone else in the same
+    # clause ("kneels beside a child's bed"). An explicit childhood phrase
+    # still describes this person's own younger stage.
+    if _EXPLICIT_ADULT_CUE.search(blob) and not _OWN_CHILDHOOD_CUE.search(blob):
+        return "adult"
     for stage, pattern in _STAGE_CUE_PATTERNS:
         if pattern.search(blob):
             return stage

@@ -21,9 +21,9 @@ from core.schemas import (
 TAVI = "Tavi"
 NIA = "Nia"
 OREN = "Oren"
-HEADING = "The card's top page fills the frame: the scrawled heading in uneven handwriting."
-HELD = "The page held by the woman shows a visible letter."
-SOURCE = "She opened the card and saw the scrawled heading."
+HEADING = "A loose sheet lies flat, and its handwritten heading is the only mark."
+HELD = "The clerk grips a note that shows visible text."
+SOURCE = "They unfolded the sheet and saw the handwritten heading."
 PRINT = "The sign with the top line visible."
 
 
@@ -127,8 +127,7 @@ def test_prompt_and_review_share_blank_paper_mode_for_handwritten_page(tmp_path)
     panel = _grounded(state, action=HEADING, source=SOURCE)
     prompt = tools.panel_prompt(state, panel).casefold()
     assert tools._PRINT_RULE in tools.panel_prompt(state, panel)
-    assert "scrawled heading" not in prompt
-    assert "uneven handwriting" not in prompt
+    assert "handwritten heading" not in prompt
     path = tmp_path / "desk.png"
     Image.new("RGB", (16, 20), "white").save(path)
     art = PanelArt(panel_id="desk", page_id="leaf", path=str(path))
@@ -136,14 +135,12 @@ def test_prompt_and_review_share_blank_paper_mode_for_handwritten_page(tmp_path)
     chat = _ReviewChat()
     asyncio.run(tools._compare_art(state, chat, panel, art, "data:image/png;base64,xx"))
     review = chat.review_input.casefold()
-    assert "scrawled heading" not in review
-    assert "uneven handwriting" not in review
+    assert "handwritten heading" not in review
     assert "blank" in review and "unmarked" in review
     assert "missing handwriting" in review or "not to reject" in review or "do not reject" in review
     assert chat.inspect_shot.get("blank_paper") is True
     inspected = (chat.inspect_shot.get("action") or "").casefold()
-    assert "scrawled heading" not in inspected
-    assert "uneven handwriting" not in inspected
+    assert "handwritten heading" not in inspected
 
 
 def test_held_page_review_does_not_demand_visible_written_text(tmp_path):
@@ -151,7 +148,7 @@ def test_held_page_review_does_not_demand_visible_written_text(tmp_path):
     panel = _grounded(state, action=HELD, source="Nia holds the page.", panel_id="held")
     prompt = tools.panel_prompt(state, panel)
     assert tools._PRINT_RULE in prompt
-    assert "visible letter" not in prompt.casefold()
+    assert "visible text" not in prompt.casefold()
     path = tmp_path / "held.png"
     Image.new("RGB", (16, 20), "white").save(path)
     art = PanelArt(panel_id="held", page_id="leaf", path=str(path))
@@ -159,7 +156,7 @@ def test_held_page_review_does_not_demand_visible_written_text(tmp_path):
     chat = _ReviewChat()
     asyncio.run(tools._compare_art(state, chat, panel, art, "data:image/png;base64,xx"))
     review = chat.review_input.casefold()
-    assert "visible letter" not in review
+    assert "visible text" not in review
     assert chat.inspect_shot.get("blank_paper") is True
 
 

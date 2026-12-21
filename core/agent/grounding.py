@@ -28,7 +28,13 @@ from core.agent.unlettered import (
     visual_text,
     without_blank_claims,
 )
-from core.comic.visual_bible import _age_from_text, infer_stage_from_text, stage_for_grounded_age
+from core.comic.visual_bible import (
+    _EXPLICIT_ADULT_CUE,
+    _OWN_CHILDHOOD_CUE,
+    _age_from_text,
+    infer_stage_from_text,
+    stage_for_grounded_age,
+)
 from core.schemas import (
     ActionSubject,
     PagePanelSpec,
@@ -979,6 +985,9 @@ def _match_bible_stage(cue: str, stages: set[str]) -> str:
             return "teen"
     if cue in {"adult", "elder"} and cue in stages:
         return cue
+    # A lone child or teen row is not evidence that an adult cue is that stage.
+    if cue in {"adult", "elder"} and stages and stages <= {"child", "teen"}:
+        return cue
     if len(stages) == 1:
         return next(iter(stages))
     return cue
@@ -1111,6 +1120,57 @@ def _present_timeline_stage(
     return _stage_for_timeline(mapping, "present")
 
 
+_PARENT_CARE_CUE = re.compile(
+    r"(?i)\b(?:mourns?|mourning|tends?|tending|nurses?|nursing|cares for)\b"
+    r".{0,48}\b(?:son|daughter|child)\b"
+    r"|\b(?:her|his|their)\s+(?:sick\s+|dead\s+|lost\s+|small\s+)?(?:son|daughter|child)\b"
+    r"|\b(?:mother|father|parent)\b"
+    r"|丧子|母亲|父亲"
+)
+
+
+def _sole_planned_character(spec: PagePanelSpec, name: str) -> bool:
+    names = []
+    for raw in spec.characters:
+        base = (raw or "").split("@", 1)[0].strip()
+        if base and base not in names:
+            names.append(base)
+    return names == [name] or (len(names) == 1 and names[0].casefold() == name.casefold())
+
+
+def _text_about_name(name: str, text: str) -> str:
+    if not name or not text:
+        return ""
+    clauses = [part.strip() for part in re.split(r"(?<=[.;。；])\s*", text) if part.strip()]
+    named = [clause for clause in clauses if _named_in_moment(name, clause, None)]
+    return " ".join(named)
+
+
+def action_stage_override(
+    state: AgentState,
+    spec: PagePanelSpec,
+    name: str,
+    *,
+    shot: ShotDecision | None = None,
+) -> str:
+    """An adult cue in this shot outranks a child-only plan tag or bible row."""
+    del state
+    parts = [spec.action or "", spec.caption or ""]
+    if shot is not None:
+        parts.append(shot.action or "")
+    blob = " ".join(part for part in parts if part)
+    window = _text_about_name(name, blob)
+    if not window and _sole_planned_character(spec, name):
+        window = blob
+    if not window:
+        return ""
+    if _OWN_CHILDHOOD_CUE.search(window):
+        return ""
+    if _EXPLICIT_ADULT_CUE.search(window) or _PARENT_CARE_CUE.search(window):
+        return "adult"
+    return ""
+
+
 def resolve_panel_stage(
     state: AgentState,
     spec: PagePanelSpec,
@@ -1123,6 +1183,13 @@ def resolve_panel_stage(
     """Pick a life stage from the plan, panel cues, then the panel timeline."""
     index = _name_index(state)
     canonical = _canonical_name(name, index) or name
+    young_age = (
+        person is not None
+        and person.age is not None
+        and stage_for_grounded_age(person.age) in {"child", "teen"}
+    )
+    if not young_age and action_stage_override(state, spec, canonical, shot=shot) == "adult":
+        return "adult"
     planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
     if planned:
         timed = _present_timeline_stage(
@@ -1550,8 +1617,11 @@ def _restore_omitted_planned(
         return cast
     if any(_document_or_voice_only(name, moment, directory) for name in omitted):
         return cast
+    action = _action_text(shot, panel)
     filled = cast.model_copy(deep=True)
     for name in omitted:
+        if depicted_role(name, action, directory) == "offscreen":
+            continue
         age, stage = (
             _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
         )
@@ -1700,19 +1770,132 @@ def _fit_multi_person_shot(spec: PagePanelSpec, shot: ShotDecision) -> None:
     )
 
 
+_BODY_NOUN = re.compile(
+    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|palms?|arms?|"
+    r"profile|gaze|brow|body|figure|silhouette)\b"
+    r"|脸|眼|手|头|身"
+)
+_OFFSCREEN_NOUN = re.compile(
+    r"(?i)\b(?:handwriting|letters?|notes?|voice-?overs?|voices?|narrations?|"
+    r"narrators?|manuscripts?|words|scripts?|memories|recollections)\b"
+    r"|笔迹|手稿|旁白|画外音|来信"
+)
+
+
+def _mention_kind(text: str, start: int, end: int) -> str:
+    """A name that owns a body or a verb is on screen; a document possessive is not."""
+    after = text[end:]
+    possessive = re.match(r"(?:['’]s|的)", after)
+    if possessive:
+        rest = after[possessive.end() :]
+        word = re.match(
+            r"\s*(?:(?:the|a|an|ghostly|faint|small|visible)\s+)*([A-Za-z\u3400-\u9fff'-]+)",
+            rest,
+            re.I,
+        )
+        token = word.group(1) if word else ""
+        if token and _BODY_NOUN.search(token):
+            return "subject"
+        if token and _OFFSCREEN_NOUN.search(token):
+            return "offscreen"
+        return "subject"
+    before = text[max(0, start - 48) : start]
+    if re.search(
+        r"(?i)(?:handwriting|voice-?over|narration|letter|note)\s+(?:of|by)\s+$",
+        before,
+    ):
+        return "offscreen"
+    return "subject"
+
+
+def _mention_roles(label: str, text: str) -> list[str]:
+    if not label or not text or len(label) < 2:
+        return []
+    if label.isascii():
+        pattern = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)", re.I)
+    else:
+        pattern = re.compile(re.escape(label))
+    return [_mention_kind(text, match.start(), match.end()) for match in pattern.finditer(text)]
+
+
+def depicted_role(name: str, text: str, directory: dict | None = None) -> str:
+    """How ``name`` appears in the drawable action: subject, offscreen, or absent."""
+    roles: list[str] = []
+    for label in _identity_labels(name, directory):
+        roles.extend(_mention_roles(label, text))
+    if "subject" in roles:
+        return "subject"
+    if roles and all(role == "offscreen" for role in roles):
+        return "offscreen"
+    return ""
+
+
+def _action_text(shot: ShotDecision, panel: dict | None) -> str:
+    return " ".join(
+        part
+        for part in (
+            (panel or {}).get("planned_action") or "",
+            shot.action or "",
+        )
+        if part
+    )
+
+
 def _strip_absent_name(action: str, name: str) -> str:
-    text = (action or "").replace(f"{name}:", " ").replace(name, " ")
+    """Remove a dropped name together with a following possessive."""
+    text = action or ""
+    if name:
+        if name.isascii():
+            pattern = rf"(?<!\w){re.escape(name)}(?:['’]s)?(?!\w)"
+            text = re.sub(pattern, " ", text, flags=re.I)
+        else:
+            text = text.replace(name, " ")
+            text = re.sub(re.escape(name) + r"的", " ", text)
+        text = text.replace(f"{name}:", " ")
     text = re.sub(r"\s*;\s*;+", "; ", text)
-    return text.strip(" ;")
+    text = re.sub(r"\s{2,}", " ", text)
+    text = re.sub(r"\s+([,.;，。；])", r"\1", text)
+    return text.strip(" ;,")
 
 
-def _drop_absent_people(shot: ShotDecision, cast: Cast, directory: dict | None) -> Cast:
-    """Drop offscreen names and bare bystanders before the cast is confirmed."""
+def _drop_absent_people(
+    shot: ShotDecision, cast: Cast, directory: dict | None, panel: dict | None = None
+) -> Cast:
+    """Drop offscreen names and bare bystanders before the cast is confirmed.
+
+    A grammatical subject of the action stays even when the source beat does
+    not repeat the name. A possessive document mention, or a person who appears
+    only in narration, does not stay beside a named visible actor.
+    """
+    action = _action_text(shot, panel)
+    names = [item.name.strip() for item in cast.people if item.name.strip()]
+    for raw in (panel or {}).get("planned_characters") or []:
+        if raw and raw not in names:
+            names.append(raw)
+    has_subject = any(depicted_role(name, action, directory) == "subject" for name in names)
+    asks_for_another = bool(_UNMATCHED_ACTOR.search(action) or _joint_presence(action))
     kept = []
     dropped = []
     for item in cast.people:
+        name = item.name.strip()
+        role = depicted_role(name, action, directory)
+        if role == "subject":
+            kept.append(item)
+            continue
+        if role == "offscreen":
+            dropped.append(name)
+            continue
+        blocked = any(
+            drawable_blocking_span(fact.span) or drawable_blocking_span(fact.predicate)
+            for fact in item.blocking
+        )
+        # A named actor already fills the action. Someone with no pose of their
+        # own, and no role noun left for them, is narration rather than a body.
+        if has_subject and not blocked and not asks_for_another:
+            dropped.append(name)
+            continue
         if item.seen in shot.source_ids and not physically_staged(item, shot, directory):
-            dropped.append(item.name.strip())
+            dropped.append(name)
             continue
         kept.append(item)
     if not dropped:
@@ -1759,8 +1942,19 @@ def _restore_planned_cast(
         names = planned
     if not names:
         return cast
+    action = _action_text(shot, panel)
+    has_subject = any(depicted_role(name, action, directory) == "subject" for name in planned)
     people = []
     for name in names:
+        role = depicted_role(name, action, directory)
+        if role == "offscreen":
+            continue
+        if (
+            has_subject
+            and role != "subject"
+            and not (_UNMATCHED_ACTOR.search(action) or _joint_presence(action))
+        ):
+            continue
         age, stage = (
             _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
         )
@@ -1961,6 +2155,8 @@ def _backfill_omitted_subjects(
             continue
         if not _named_in_moment(name, moment, directory):
             continue
+        if depicted_role(name, _action_text(shot, panel), directory) == "offscreen":
+            continue
         age, stage = (
             _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
         )
@@ -2065,12 +2261,13 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 continue
             empty_stage = not casts[key].people
             cast = _canonicalize_cast(casts[key], index)
-            cast = _drop_absent_people(shot, cast, directory)
+            cast = _drop_absent_people(shot, cast, directory, panel)
             if empty_stage:
                 cast = _restore_planned_cast(shot, cast, panel, directory, state)
             cast = _restore_planned_focus(shot, cast, panel, directory, state)
             cast = _restore_omitted_planned(shot, cast, panel, directory, state)
             cast = _reconcile_staging_subjects(shot, cast, panel, directory)
+            cast = _drop_absent_people(shot, cast, directory, panel)
             _prune_blocking(shot, cast, panel)
             _fill_beat_life(cast, shot, panel, state)
             casts[key] = cast
@@ -2108,6 +2305,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         cast = _backfill_omitted_subjects(
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
+        cast = _drop_absent_people(shot, cast, directory, panel)
         _fill_beat_life(cast, shot, panel, state)
         if cast is casts[key]:
             continue
@@ -2143,6 +2341,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 age, stage = _known_person_marks(state, subject.name, shot.timeline)
                 people.append(_fallback_person(subject.name, shot, age=age, stage=stage))
             cast = Cast(panel_id=key, people=people)
+            cast = _drop_absent_people(shot, cast, directory, panel)
             _prune_blocking(shot, cast, panel)
             if not _disagreement(shot, cast) and not _blocking_error(shot, cast, panel):
                 casts[key] = cast
