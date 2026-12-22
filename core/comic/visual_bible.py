@@ -138,6 +138,60 @@ _AGE_EN_RE = re.compile(
     r"|\b(?:aged?\s+)?(\d{1,3})\s*(?:y/o|yo)\b|\bage\s+(\d{1,3})\b",
     re.I,
 )
+_SPELLED_AGE_ONES = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+}
+_SPELLED_AGE_TEENS = {
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+_SPELLED_AGE_TENS = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+_SPELLED_AGE_RE = re.compile(
+    r"(?i)\b((?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+    r"(?:[-\s](?:one|two|three|four|five|six|seven|eight|nine))?"
+    r"|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|"
+    r"eighteen|nineteen)\s*[-\s]\s*years?[-\s]old\b"
+)
+
+
+def _spelled_age_to_int(text: str) -> int | None:
+    parts = re.split(r"[-\s]+", (text or "").strip().casefold())
+    if not parts or not parts[0]:
+        return None
+    if len(parts) == 1:
+        if parts[0] in _SPELLED_AGE_TEENS:
+            return _SPELLED_AGE_TEENS[parts[0]]
+        return _SPELLED_AGE_TENS.get(parts[0])
+    tens = _SPELLED_AGE_TENS.get(parts[0])
+    ones = _SPELLED_AGE_ONES.get(parts[1])
+    if tens is None or ones is None:
+        return None
+    return tens + ones
 
 
 def _age_from_text(blob: str) -> int | None:
@@ -153,6 +207,9 @@ def _age_from_text(blob: str) -> int | None:
         raw = match.group(1) or match.group(2) or match.group(3)
         if raw:
             return int(raw)
+    spelled = _SPELLED_AGE_RE.search(blob or "")
+    if spelled:
+        return _spelled_age_to_int(spelled.group(1))
     return None
 
 
@@ -202,6 +259,7 @@ _AGE_EXPRESSION_PATTERNS = (
     ),
     re.compile(r"\d{1,3}\s*岁"),
     re.compile(r"[一二三四五六七八九十]{1,3}\s*岁"),
+    _SPELLED_AGE_RE,
 )
 
 # Age-look words, not numeric age expressions. They belong to a stage; a
@@ -339,10 +397,19 @@ _GENERIC_AGE_ROLE_TERMS = frozenset(
         "woman",
         "boy",
         "girl",
+        "男孩",
+        "女孩",
+        "女孩子",
+        "男孩子",
         "person",
         "老人",
         "elder",
     }
+)
+_OTHER_PERSON_AGE_RE = re.compile(
+    r"(十三岁的女孩|十五岁的女孩|女孩|女孩子|男孩|男孩子|"
+    r"\b(?:schoolgirl|schoolboy|girl|boy)\b|我那时才|我这个.{0,6}孩子)",
+    re.I,
 )
 
 
@@ -379,6 +446,19 @@ def _age_identity_terms(name: str, role: str) -> set[str]:
     return {term for term in terms if term and len(term) >= 2}
 
 
+def _age_sentence(window: str) -> str:
+    parts = [part for part in _AGE_SENTENCE_SPLIT_RE.split(window or "") if part.strip()]
+    return parts[-1] if parts else (window or "")
+
+
+def _age_belongs_to_other_person(sentence: str) -> bool:
+    """True when the age sentence is about a child/narrator, not the novelist."""
+    text = sentence or ""
+    if re.search(r"小说家|作家|novelist", text, re.I):
+        return False
+    return bool(_OTHER_PERSON_AGE_RE.search(text))
+
+
 def present_age_from_text(text: str) -> int | None:
     """The best present-scene age in the text, without a character match.
 
@@ -387,8 +467,14 @@ def present_age_from_text(text: str) -> int | None:
     """
     candidates: list[tuple[bool, int, int]] = []
     for age, window in _age_sentence_windows(text):
-        present = any(_has_age_cue(window, cue) for cue in _PRESENT_AGE_CUES)
-        past = any(_has_age_cue(window, cue) for cue in _PAST_AGE_CUES)
+        sentence = _age_sentence(window)
+        if _age_belongs_to_other_person(sentence):
+            continue
+        # Judge tense on the age-bearing sentence. A preceding flashback cue
+        # must not hide a later present-scene age, and a narrator's remembered
+        # childhood age must not become the novelist's lock.
+        present = any(_has_age_cue(sentence, cue) for cue in _PRESENT_AGE_CUES)
+        past = any(_has_age_cue(sentence, cue) for cue in _PAST_AGE_CUES)
         if past:
             continue
         # A bare "四十一岁了" with no tense cue is still the current statement
@@ -418,8 +504,19 @@ def stated_present_age(
     for age, window in _age_sentence_windows(text):
         if not any(term in window for term in terms):
             continue
-        present = any(_has_age_cue(window, cue) for cue in _PRESENT_AGE_CUES)
-        past = any(_has_age_cue(window, cue) for cue in _PAST_AGE_CUES)
+        sentence = _age_sentence(window)
+        named_in_sentence = any(term in sentence for term in terms)
+        pronoun_age = not named_in_sentence and bool(
+            re.search(r"岁|years?[-\s]old", sentence, re.I)
+        )
+        # A bystander named only in a neighbouring sentence must not inherit
+        # the age stated for someone else.
+        if not named_in_sentence and not pronoun_age:
+            continue
+        if _age_belongs_to_other_person(sentence) and not named_in_sentence:
+            continue
+        present = any(_has_age_cue(sentence, cue) for cue in _PRESENT_AGE_CUES)
+        past = any(_has_age_cue(sentence, cue) for cue in _PAST_AGE_CUES)
         if past and not present:
             # A remembered/flashback age must not become the present lock.
             continue
@@ -785,11 +882,21 @@ def repair_outfit_lock(
     # to keep stable and borrowed the shared palette instead.
     if not text or _VACUOUS_OUTFIT_RE.search(text) or _outfit_is_held_prop(text):
         if canonical_name:
-            return deterministic_outfit_lock(canonical_name, gender=gender)
+            return deterministic_outfit_lock(
+                canonical_name, gender=gender, era=era, style_guide=style_guide
+            )
         return default_outfit_for_era(era, style_guide)
     if era_class == "historical" and outfit_has_modern_tokens(text):
         if canonical_name:
-            return deterministic_outfit_lock(canonical_name, gender=gender)
+            return deterministic_outfit_lock(
+                canonical_name, gender=gender, era=era, style_guide=style_guide
+            )
+        return default_outfit_for_era(era, style_guide)
+    if outfit_violates_era(text, era=era, style_guide=style_guide):
+        if canonical_name:
+            return deterministic_outfit_lock(
+                canonical_name, gender=gender, era=era, style_guide=style_guide
+            )
         return default_outfit_for_era(era, style_guide)
     return text
 
@@ -1494,11 +1601,64 @@ def _outfit_is_held_prop(outfit: str) -> bool:
     )
 
 
-def deterministic_outfit_lock(name: str, gender: str = "") -> str:
+_WRONG_CULTURE_OUTFIT = re.compile(
+    r"(?i)\b(?:frog[- ]buttons?|pankou|qipao|cheongsam|hanfu|mandarin[- ]collar|"
+    r"changshan|tangzhuang)\b|盘扣|旗袍|汉服|中山装"
+)
+_EUROPEAN_ERA_RE = re.compile(
+    r"(?i)\b(?:europe(?:an)?|vienna|london|paris|western|austro-hungarian|"
+    r"central european)\b"
+)
+_EAST_ASIAN_BAN_RE = re.compile(r"(?i)chinese|east[-\s]?asian|mandarin|qipao|hanfu|cheongsam")
+
+
+def outfit_violates_era(
+    outfit: str,
+    *,
+    era: str = "",
+    style_guide: str = "",
+    forbidden: list[str] | None = None,
+) -> bool:
+    """True when an outfit lock breaks the book's era or forbidden wardrobe."""
+    text = (outfit or "").strip()
+    if not text:
+        return False
+    bans = [item for item in (forbidden or []) if isinstance(item, str) and item.strip()]
+    blob = f"{era} {style_guide} {' '.join(bans)}"
+    european = bool(_EUROPEAN_ERA_RE.search(blob))
+    bans_east_asian = european or any(_EAST_ASIAN_BAN_RE.search(item) for item in bans)
+    if bans_east_asian and _WRONG_CULTURE_OUTFIT.search(text):
+        return True
+    if classify_era(era, style_guide) == "historical" and outfit_has_modern_tokens(text):
+        return True
+    lowered = text.casefold()
+    for item in bans:
+        token = item.casefold()
+        if "sportswear" in token or "athleisure" in token:
+            if outfit_has_modern_tokens(text) or re.search(
+                r"(?i)\b(?:sneaker|hoodie|tracksuit|sports suit)\b", text
+            ):
+                return True
+        if "post-1920" in token and outfit_has_modern_tokens(text):
+            return True
+        if "tank top" in token and "tank top" in lowered:
+            return True
+    return False
+
+
+def deterministic_outfit_lock(
+    name: str,
+    gender: str = "",
+    *,
+    era: str = "",
+    style_guide: str = "",
+    forbidden: list[str] | None = None,
+) -> str:
     """A concrete, stable outfit anchor derived from the character name.
 
     A known gender picks from that gender's wardrobe, so a missing source
     description cannot dress a man in a skirt or a woman in his jacket.
+    When the era forbids a garment, the hash skips that entry.
     """
     digest = hashlib.sha256((name or "").encode("utf-8")).digest()
     if gender == "female":
@@ -1506,7 +1666,13 @@ def deterministic_outfit_lock(name: str, gender: str = "") -> str:
     else:
         # Unknown gender must not fall through to a skirt, dress, or blouse.
         wardrobe = _MALE_OUTFITS
-    return wardrobe[digest[0] % len(wardrobe)]
+    legal = tuple(
+        item
+        for item in wardrobe
+        if not outfit_violates_era(item, era=era, style_guide=style_guide, forbidden=forbidden)
+    )
+    choices = legal or wardrobe
+    return choices[digest[0] % len(choices)]
 
 
 def _default_outfit_lock(*, era: str = "", style_guide: str = "") -> str:

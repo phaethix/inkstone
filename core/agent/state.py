@@ -362,6 +362,9 @@ class AgentState(BaseModel):
     characters: list[CharacterAsset] = Field(default_factory=list)
     settings: list[Setting] = Field(default_factory=list)
     bible: dict[str, BibleCharacter] = Field(default_factory=dict)
+    # Canonical names seeded from the shared book-level Visual Bible. Later
+    # chapters keep those locks instead of inventing a translated duplicate.
+    established_bible_names: list[str] = Field(default_factory=list)
     alias_candidates: list[AliasCandidate] = Field(default_factory=list)
     alias_decisions: list[AliasDecision] = Field(default_factory=list)
     pages: ComicPagePlanSet | None = None

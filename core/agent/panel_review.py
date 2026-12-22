@@ -963,11 +963,41 @@ _REAL_DEFECT = re.compile(
     r"(?i)\b(?:readable|extra person|missing|child|teen|teenager|wrong hair|"
     r"hair color|framing|action)\b"
 )
+_REVIEW_NITPICK = re.compile(
+    r"(?i)("
+    r"\b(?:camera|composition|low-angle|high-angle|wide shot|extreme wide|"
+    r"medium distance|viewpoint|perspective|looking up)\b"
+    r"|\bgaze\b"
+    r"|\bnewspaper\b"
+    r"|\bsports suit\b"
+    r"|\bhalf-open\b"
+    r")"
+)
+_REVIEW_SEVERE = re.compile(
+    r"(?i)\b(?:blank|missing|unreadable|extra person|replaced|readable text|"
+    r"child|teen|teenager|era wardrobe|wrong hair|hair color|gender|"
+    r"stage contradicts|age contradicts|outfit contradicts)\b"
+)
+
+
+def review_issue_is_nitpick(defect: str, checks: dict | None = None) -> bool:
+    """True when a review complaint is a camera or prop-placement nitpick."""
+    text = defect or ""
+    checks = checks or {}
+    if _REVIEW_SEVERE.search(text) or _HAIR_COLOR_MISS.search(text):
+        return False
+    if checks.get("missing_named") and re.search(r"(?i)inventory|missing|cast", text):
+        return False
+    if checks.get("extra_person") and re.search(r"(?i)extra person|inventory|cast", text):
+        return False
+    return bool(_REVIEW_NITPICK.search(text))
 
 
 def keep_review_defect(defect: str, checks: dict) -> bool:
     """Drop subjective hair nitpicks and small adult age deltas when checks pass."""
     text = defect or ""
+    if review_issue_is_nitpick(text, checks):
+        return False
     passed = (
         checks.get("gender_consistent") is True
         and checks.get("age_consistent") is True
