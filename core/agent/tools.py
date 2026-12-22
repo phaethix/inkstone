@@ -68,6 +68,7 @@ from core.agent.panel_review import (
     observed_people,
     prompt_conflicts,
     review_call,
+    review_issue_is_nitpick,
     stage_claim_defect,
     staged_figure_count,
     subject_issues,
@@ -154,6 +155,7 @@ from core.comic.visual_bible import (
     infer_stage_from_text,
     normalize_face_lock,
     outfit_has_modern_tokens,
+    outfit_violates_era,
     stage_for_grounded_age,
     stated_present_age,
     strip_age_expressions,
@@ -175,7 +177,12 @@ from core.schemas import (
     StoryElements,
     to_tool_schema,
 )
-from core.screenwriter import extract_story_elements, plan_comic_pages, reconcile_visual_bible
+from core.screenwriter import (
+    build_extract_request,
+    extract_story_elements,
+    plan_comic_pages,
+    reconcile_visual_bible,
+)
 
 ActionName = Literal[
     "read_chapter",
@@ -892,14 +899,14 @@ def _blocked_redraws(state: AgentState) -> tuple[list[str], str]:
             if not (spec.action or spec.shot_decision or art.prompt or art.reviewed_shot):
                 # Standalone lettering of imported art with no director shot.
                 continue
-            if not grounding.current(state, spec) or not spec.shot_decision.complete:
-                return [spec.panel_id], "needs a source-grounded shot and review"
             if art.user_accepted:
                 try:
                     _png_data_url(Path(art.path))
                 except OSError:
                     return [spec.panel_id], "reviewed image missing or unreadable"
                 continue
+            if not grounding.current(state, spec) or not spec.shot_decision.complete:
+                return [spec.panel_id], "needs a source-grounded shot and review"
             if art.consistent is not True or not art.reviewed_shot:
                 return [spec.panel_id], "has no accepted image review (review coverage incomplete)"
             try:
@@ -3658,7 +3665,13 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     if gender == "male" and _FEMININE_GARMENT.search(outfit):
         if own and not _FEMININE_GARMENT.search(own):
             return own
-        return deterministic_outfit_lock(name, "male")
+        return deterministic_outfit_lock(
+            name,
+            "male",
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+        )
     if outfit:
         return outfit
     if (
@@ -3668,7 +3681,13 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     ):
         return own
     if not outfit:
-        return deterministic_outfit_lock(name, gender if gender in {"male", "female"} else "")
+        return deterministic_outfit_lock(
+            name,
+            gender if gender in {"male", "female"} else "",
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+        )
     return outfit
 
 
@@ -3687,7 +3706,13 @@ def _generic_outfit(state: AgentState, name: str, outfit: str, row: BibleCharact
     gender = row.gender if row is not None else ""
     defaults = {
         (row.outfit_lock if row is not None else "") or "",
-        deterministic_outfit_lock(name, gender if gender in {"male", "female"} else ""),
+        deterministic_outfit_lock(
+            name,
+            gender if gender in {"male", "female"} else "",
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+        ),
         default_outfit_for_era(state.era, state.style_guide),
     }
     if text in defaults:
@@ -6750,12 +6775,43 @@ def _merge_cast(state: AgentState, elements: StoryElements) -> None:
     refresh_gates(state)
 
 
+def _established_cast_prompt(state: AgentState) -> str:
+    if not state.bible:
+        return ""
+    lines = [
+        "",
+        "Established Visual Bible cast from earlier chapters. Reuse these exact "
+        "canonical names for returning people. Do not invent a translated or "
+        "descriptive duplicate of someone already listed. Keep the established "
+        "era, era_forbidden_wardrobe, and style_guide.",
+    ]
+    for row in state.bible.values():
+        aliases = ", ".join(alias for alias in row.aliases if alias and alias != row.name)
+        detail = f"- {row.name}"
+        if aliases:
+            detail += f" (aliases: {aliases})"
+        if row.role:
+            detail += f"; role: {row.role}"
+        lines.append(detail)
+    if state.era:
+        lines.append(f"Established era: {state.era}")
+    if state.style_guide:
+        lines.append(f"Established style_guide: {state.style_guide}")
+    return "\n".join(lines)
+
+
 async def _extract_cast(state: AgentState, chat) -> str:
     text = state.read_text()
     if not text.strip():
         return "read a chapter before extracting the cast"
-    elements = await extract_story_elements(text, chat=chat)
+    request = build_extract_request(text, model=getattr(chat, "model", "") or "")
+    suffix = _established_cast_prompt(state)
+    if suffix:
+        request = request.with_user_suffix(suffix)
+    elements = await extract_story_elements(text, chat=chat, request=request)
     _merge_cast(state, elements)
+    _reuse_established_cast(state)
+    _keep_established_book_locks(state)
     names = ", ".join(character.name for character in state.characters) or "none"
     pending = len(state.pending_alias_candidates())
     extra = f"; {pending} alias pair(s) need resolve_alias" if pending else ""
@@ -6774,10 +6830,12 @@ def _derive_bible_rows(
     face is a human decision, not a side effect of re-running the bible stage.
     """
     aliases = aliases or {}
+    _reuse_established_cast(state)
     rows: dict[str, BibleCharacter] = {}
     # Bible construction normally runs after read_chapter; the source fallback
     # keeps age locking useful for a checkpoint built from a preloaded state.
     ages = _named_ages(state)
+    established = set(state.established_bible_names)
     for character in state.characters:
         l1 = character.l1_prompt.strip()
         gender = infer_gender(name=character.name, role=character.role, face_lock=l1)
@@ -6805,7 +6863,13 @@ def _derive_bible_rows(
             name=character.name,
             identity_line=format_identity_line(character.name, canon),
             face_lock=face,
-            outfit_lock=deterministic_outfit_lock(character.name, gender),
+            outfit_lock=deterministic_outfit_lock(
+                character.name,
+                gender,
+                era=state.era,
+                style_guide=state.style_guide,
+                forbidden=state.era_forbidden_wardrobe,
+            ),
             role=character.role,
             gender=gender,
             narrative_function=function,
@@ -6813,11 +6877,16 @@ def _derive_bible_rows(
             source=source,
         )
         previous = state.bible.get(character.name) or _matching_bible_character(
-            state.bible, character.name
+            state.bible, character.name, role=character.role
         )
         if previous is not None:
             previous_age = _age_from_text(previous.face_lock)
-            if present_age is None:
+            established_row = previous.name in established or character.name in established
+            if established_row and not _is_placeholder_lock(previous.face_lock):
+                # A later chapter must keep the book's locked face, including
+                # the established present age, rather than a flashback card.
+                row.face_lock = previous.face_lock
+            elif present_age is None:
                 # Do not keep an unsourced numeric age (the old inherited 41
                 # on a neighbour/servant); keep non-numeric richer face text.
                 if previous_age is None:
@@ -6966,8 +7035,35 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
         }
         if stage_outfits:
             row.stage_outfits.update(stage_outfits)
-            chosen = stage_outfits.get("adult") or stage_outfits.get("default")
-            if chosen:
+            chosen = (
+                stage_outfits.get("adult")
+                or stage_outfits.get("default")
+                or next(
+                    (
+                        value
+                        for value in stage_outfits.values()
+                        if value
+                        and not outfit_violates_era(
+                            value,
+                            era=state.era,
+                            style_guide=state.style_guide,
+                            forbidden=state.era_forbidden_wardrobe,
+                        )
+                    ),
+                    "",
+                )
+            )
+            established_outfit = (
+                row.name in state.established_bible_names
+                and not _is_placeholder_lock(row.outfit_lock)
+                and not outfit_violates_era(
+                    row.outfit_lock,
+                    era=state.era,
+                    style_guide=state.style_guide,
+                    forbidden=state.era_forbidden_wardrobe,
+                )
+            )
+            if chosen and not established_outfit:
                 row.outfit_lock = chosen
         if stage_hair and _age_from_text(row.face_lock) is not None:
             stage_hair = {
@@ -7109,6 +7205,43 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                 )
             )
         }
+        row.stage_outfits = {
+            key: value
+            for key, value in row.stage_outfits.items()
+            if not outfit_violates_era(
+                value,
+                era=state.era,
+                style_guide=state.style_guide,
+                forbidden=state.era_forbidden_wardrobe,
+            )
+        }
+        if outfit_violates_era(
+            row.outfit_lock,
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+        ):
+            replacement = next(
+                (
+                    value
+                    for value in row.stage_outfits.values()
+                    if value
+                    and not outfit_violates_era(
+                        value,
+                        era=state.era,
+                        style_guide=state.style_guide,
+                        forbidden=state.era_forbidden_wardrobe,
+                    )
+                ),
+                "",
+            )
+            row.outfit_lock = replacement or deterministic_outfit_lock(
+                row.name,
+                row.gender if row.gender in {"male", "female"} else "",
+                era=state.era,
+                style_guide=state.style_guide,
+                forbidden=state.era_forbidden_wardrobe,
+            )
 
 
 _PERIOD = re.compile(
@@ -7172,6 +7305,7 @@ async def _build_bible(state: AgentState, chat) -> str:
     state.era_forbidden_wardrobe = list(
         dict.fromkeys([*state.era_forbidden_wardrobe, *recon.era_forbidden_wardrobe])
     )
+    _keep_established_book_locks(state)
     recon.era = state.era
     recon.era_forbidden_wardrobe = list(state.era_forbidden_wardrobe)
 
@@ -7199,6 +7333,7 @@ async def _build_bible(state: AgentState, chat) -> str:
     if pending:
         detail += f"; resolve_alias needed for {', '.join(pending)}"
     persist_shared_bible(state)
+    _keep_established_book_locks(state)
     return detail
 
 
@@ -7250,30 +7385,154 @@ def _bible_match_keys(name: str, aliases: list[str] | None = None) -> set[str]:
 
 
 def _matching_bible_character(
-    bible: dict[str, BibleCharacter], name: str, aliases: list[str] | None = None
+    bible: dict[str, BibleCharacter],
+    name: str,
+    aliases: list[str] | None = None,
+    *,
+    role: str = "",
+    narrative_function: str = "",
 ) -> BibleCharacter | None:
-    key = _matching_bible_key(bible, name, aliases)
+    key = _matching_bible_key(
+        bible, name, aliases, role=role, narrative_function=narrative_function
+    )
     return bible.get(key) if key is not None else None
+
+
+def _bible_row_fields(row: BibleCharacter | dict) -> tuple[str, list[str], str, str]:
+    if isinstance(row, BibleCharacter):
+        return (
+            row.name,
+            list(row.aliases),
+            row.role,
+            row.narrative_function,
+        )
+    return (
+        str(row.get("name") or ""),
+        [str(item) for item in row.get("aliases") or [] if str(item).strip()],
+        str(row.get("role") or ""),
+        str(row.get("narrative_function") or ""),
+    )
+
+
+def _cast_identity_slot(
+    name: str, role: str = "", aliases: list[str] | None = None, narrative_function: str = ""
+) -> str:
+    """A unique returning-cast slot, or empty when the person is a new extra."""
+    blob = strip_possessive_mentions(
+        " ".join(part for part in (name, role, narrative_function, *(aliases or ())) if part)
+    )
+    folded = blob.casefold()
+    own_name = strip_possessive_mentions(name).strip()
+    if _is_literary_identity(name, role) or own_name in {"作家", "小说家"}:
+        return "literary"
+    if re.search(r"(?i)\bjohn\b|约翰|butler|servant|男仆|忠仆|管家", blob):
+        return "servant"
+    if own_name in {"母亲", "妈妈", "mother"} or (
+        re.search(r"(?i)\b(?:mother|widow)\b|母亲|寡妇", folded)
+        and own_name not in {"她", "我"}
+        and "同学" not in folded
+        and "classmate" not in folded
+    ):
+        return "parent"
+    if (
+        own_name in {"她", "我", "narrator"}
+        or narrative_function in {"letter_writer", "narrator"}
+        or re.search(r"(?i)narrator|叙述者|letter.?writer|写信", folded)
+    ):
+        if "同学" in folded or "classmate" in folded:
+            return ""
+        return "narrator"
+    return ""
+
+
+def _matching_identity_key(
+    bible: dict[str, BibleCharacter] | dict[str, dict],
+    name: str,
+    aliases: list[str] | None = None,
+    *,
+    role: str = "",
+    narrative_function: str = "",
+) -> str | None:
+    slot = _cast_identity_slot(name, role, aliases, narrative_function)
+    if not slot:
+        return None
+    matches: list[str] = []
+    for key, row in bible.items():
+        row_name, row_aliases, row_role, row_function = _bible_row_fields(row)
+        if _cast_identity_slot(row_name or key, row_role, row_aliases, row_function) == slot:
+            matches.append(key)
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def _matching_bible_key(
     bible: dict[str, BibleCharacter] | dict[str, dict],
     name: str,
     aliases: list[str] | None = None,
+    *,
+    role: str = "",
+    narrative_function: str = "",
 ) -> str | None:
     wanted = _bible_match_keys(name, aliases)
     for key, row in bible.items():
-        if isinstance(row, BibleCharacter):
-            row_name = row.name or key
-            row_aliases = list(row.aliases)
-        else:
-            row_name = str(row.get("name") or key)
-            row_aliases = [str(item) for item in row.get("aliases") or [] if str(item).strip()]
+        row_name, row_aliases, _row_role, _row_function = _bible_row_fields(row)
+        row_name = row_name or key
         if wanted & _bible_match_keys(key, row_aliases) or wanted & _bible_match_keys(
             row_name, row_aliases
         ):
             return key
-    return None
+    return _matching_identity_key(
+        bible, name, aliases, role=role, narrative_function=narrative_function
+    )
+
+
+def _reuse_established_cast(state: AgentState) -> None:
+    """Rename later-chapter extracts onto the shared canonical cast."""
+    if not state.bible or not state.characters:
+        return
+    kept: list[CharacterAsset] = []
+    seen: set[str] = set()
+    for character in state.characters:
+        match = _matching_bible_character(state.bible, character.name, role=character.role)
+        if match is not None:
+            old = character.name
+            if old != match.name:
+                character.name = match.name
+                if old not in match.aliases:
+                    match.aliases.append(old)
+            if match.name in seen:
+                continue
+            seen.add(match.name)
+        kept.append(character)
+    state.characters = kept
+
+
+def _keep_established_book_locks(state: AgentState) -> None:
+    """Keep the shared book's era, forbidden wardrobe, and style guide."""
+    payload = _load_shared_bible(_book_out_dir(state))
+    if not payload:
+        return
+    era = str(payload.get("era") or "")
+    style = str(payload.get("style_guide") or "")
+    if era and not _is_placeholder_lock(era):
+        state.era = era
+    if style.strip():
+        state.style_guide = style.strip()
+    forbidden = [
+        item.strip()
+        for item in payload.get("era_forbidden_wardrobe") or []
+        if isinstance(item, str) and item.strip()
+    ]
+    if forbidden:
+        state.era_forbidden_wardrobe = list(
+            dict.fromkeys([*forbidden, *state.era_forbidden_wardrobe])
+        )
+    names = [str(name) for name in (payload.get("bible") or {})]
+    if names:
+        state.established_bible_names = list(
+            dict.fromkeys([*state.established_bible_names, *names])
+        )
 
 
 def _locked_gender(value: str | None) -> bool:
@@ -7349,6 +7608,41 @@ def _read_shared_bible_file(root: Path) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _drop_merged_alias_rows(merged_bible: dict[str, BibleCharacter], state: AgentState) -> None:
+    """Drop shared keys that now exist only as an alias of a kept canonical row."""
+    owners: dict[str, str] = {}
+    for name, row in state.bible.items():
+        owners[name] = name
+        owners[_bible_base_name(name)] = name
+        for alias in row.aliases:
+            if alias:
+                owners[alias] = name
+                owners[_bible_base_name(alias)] = name
+    for key in list(merged_bible):
+        if key in state.bible:
+            continue
+        row = merged_bible[key]
+        owner = owners.get(key) or owners.get(_bible_base_name(key)) or owners.get(row.name)
+        if not owner or owner == key:
+            continue
+        owner_key = (
+            owner
+            if owner in merged_bible
+            else _matching_bible_key(
+                merged_bible, owner, state.bible[owner].aliases if owner in state.bible else None
+            )
+        )
+        if not owner_key or owner_key == key or owner_key not in merged_bible:
+            if owner not in merged_bible:
+                kept = row.model_copy(deep=True)
+                kept.name = owner
+                merged_bible[owner] = kept
+            owner_key = owner if owner in merged_bible else owner_key
+        if owner_key and owner_key in merged_bible and owner_key != key:
+            merged_bible[owner_key] = _merge_bible_character(merged_bible[owner_key], row)
+            del merged_bible[key]
+
+
 def persist_shared_bible(state: AgentState, parent: str | Path | None = None) -> Path | None:
     """Merge this chapter's Visual Bible into the book-level shared file."""
     if not state.bible:
@@ -7364,11 +7658,18 @@ def persist_shared_bible(state: AgentState, parent: str | Path | None = None) ->
             continue
     for name, row in state.bible.items():
         incoming = _with_bible_aliases(row)
-        match = _matching_bible_key(merged_bible, name, incoming.aliases)
+        match = _matching_bible_key(
+            merged_bible,
+            name,
+            incoming.aliases,
+            role=incoming.role,
+            narrative_function=incoming.narrative_function,
+        )
         if match is None:
             merged_bible[name] = incoming
         else:
             merged_bible[match] = _merge_bible_character(merged_bible[match], incoming)
+    _drop_merged_alias_rows(merged_bible, state)
     existing_era = str(existing.get("era") or "")
     existing_style = str(existing.get("style_guide") or "")
     forbidden = [
@@ -7414,7 +7715,13 @@ def _load_shared_bible(parent: Path) -> dict:
         )
         for name, row in earlier.bible.items():
             incoming = _with_bible_aliases(row)
-            match = _matching_bible_key(merged["bible"], name, incoming.aliases)
+            match = _matching_bible_key(
+                merged["bible"],
+                name,
+                incoming.aliases,
+                role=incoming.role,
+                narrative_function=incoming.narrative_function,
+            )
             if match is None:
                 merged["bible"][name] = incoming.model_dump(mode="json")
                 continue
@@ -7442,12 +7749,21 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
     state.era_forbidden_wardrobe = list(dict.fromkeys([*state.era_forbidden_wardrobe, *forbidden]))
     for name, raw in (payload.get("bible") or {}).items():
         incoming = _with_bible_aliases(BibleCharacter.model_validate(raw))
-        match = _matching_bible_key(state.bible, name, incoming.aliases)
+        match = _matching_bible_key(
+            state.bible,
+            name,
+            incoming.aliases,
+            role=incoming.role,
+            narrative_function=incoming.narrative_function,
+        )
         if match is None:
             state.bible[name] = incoming
             continue
         # Shared locks win over a later chapter's unseeded local row.
         state.bible[match] = _merge_bible_character(incoming, state.bible[match])
+    state.established_bible_names = list(
+        dict.fromkeys([*state.established_bible_names, *state.bible.keys()])
+    )
 
 
 def _startup_next_step(state: AgentState) -> str:
@@ -7496,6 +7812,7 @@ def production_next_step(state: AgentState) -> str:
     if state.pages is None:
         return _startup_next_step(state)
     apply_user_panel_acceptance(state)
+    accept_best_so_far_panels(state)
     blocked, _reason = _blocked_redraws(state)
     if blocked:
         return "ask_user how to resolve the blocked panels"
@@ -8065,8 +8382,30 @@ async def _compare_art(
     if "action_or_framing_mismatch" in defects:
         report.action_consistent = False
     report.issues = list(dict.fromkeys(issues))
-    report.redraw = bool(issues)
-    report.consistent = not issues
+    review_checks = {
+        "gender_consistent": report.gender_consistent,
+        "age_consistent": report.age_consistent,
+        "stage_consistent": report.stage_consistent,
+        "missing_named": report.missing_named,
+        "extra_person": report.extra_person,
+        "latin_handwriting": report.latin_handwriting,
+        "action_consistent": report.action_consistent,
+        "age": next(
+            (person.age for person in camera.people.values() if person.age is not None),
+            None,
+        ),
+        "stage": next(
+            (person.stage for person in camera.people.values() if person.stage),
+            "",
+        ),
+    }
+    report.issues = [
+        issue for issue in report.issues if not review_issue_is_nitpick(issue, review_checks)
+    ]
+    if not report.issues:
+        report.action_consistent = True
+    report.redraw = bool(report.issues)
+    report.consistent = not report.issues
     report.appearance_consistent = inspection.people_match and not defects.intersection(
         {
             "age_conflict",
@@ -8287,10 +8626,71 @@ def _lettering_texts(spec: PagePanelSpec) -> list[str]:
     ]
 
 
+_SEVERE_PANEL_ISSUE = re.compile(
+    r"(?i)\b(?:blank|missing|unreadable|extra person|replaced|readable text|"
+    r"child|teen|teenager|era wardrobe|wrong hair|hair color|gender|"
+    r"stage contradicts|age contradicts|outfit contradicts|stage not confirmed|"
+    r"identity or age conflict|stage conflict)\b"
+)
+_GENERIC_REJECTED_ART = re.compile(r"(?i)\brejected art\b")
+
+
+def _panel_image_unusable(art: PanelArt) -> bool:
+    path = Path(art.path) if art.path else None
+    if path is None or not path.is_file():
+        return True
+    try:
+        with Image.open(path) as image:
+            low, high = image.convert("L").getextrema()
+    except OSError:
+        return True
+    return low >= 250 and high >= 250
+
+
+def _panel_issues_are_severe(art: PanelArt) -> bool:
+    blob = " ".join([*(art.issues or []), art.review_note or ""])
+    if _SEVERE_PANEL_ISSUE.search(blob):
+        return True
+    if not art.issues and _GENERIC_REJECTED_ART.search(art.review_note or ""):
+        return True
+    if not art.issues:
+        # An exhausted redraw with no recorded nitpick stays a human gate.
+        return True
+    return False
+
+
+def accept_best_so_far_panels(state: AgentState) -> list[str]:
+    """Keep usable best-so-far art once redraws or the image budget are spent.
+
+    Nitpick leftovers may proceed to lettering. Blank, missing, or severe
+    panels stay blocked so a human still decides those.
+    """
+    if _pending_redraws(state):
+        return []
+    accepted: list[str] = []
+    planned = set(state.planned_panel_ids())
+    for art in state.panels:
+        if art.panel_id not in planned or not art.redraw_requested:
+            continue
+        if _panel_image_unusable(art) or _panel_issues_are_severe(art):
+            continue
+        if any(not review_issue_is_nitpick(issue) for issue in art.issues):
+            continue
+        art.redraw_requested = False
+        art.consistent = True
+        art.user_accepted = True
+        accepted.append(art.panel_id)
+    if accepted:
+        state.user_accepted_panels = list(dict.fromkeys([*state.user_accepted_panels, *accepted]))
+        state.observations.append("best_so_far: " + ", ".join(accepted))
+    return accepted
+
+
 def _letter_pages(state: AgentState) -> str:
     if state.pages is None:
         return "plan pages before lettering"
     apply_user_panel_acceptance(state)
+    accept_best_so_far_panels(state)
     blocked, reason = _blocked_redraws(state)
     if blocked:
         return (
@@ -8385,6 +8785,7 @@ def _planned_ids(state: AgentState) -> tuple[int, int, int]:
 
 def _check_structure(state: AgentState) -> str:
     apply_user_panel_acceptance(state)
+    accept_best_so_far_panels(state)
     planned, rendered, reviewed = _planned_ids(state)
     checks: list[StructureCheck] = []
     checks.append(
@@ -8732,6 +9133,7 @@ def _export(state: AgentState, decision: Decision) -> str:
     if state.pages is None:
         return "plan pages before exporting"
     apply_user_panel_acceptance(state)
+    accept_best_so_far_panels(state)
     blocked, reason = _blocked_redraws(state)
     if blocked:
         return "export refused: " + ", ".join(blocked) + " " + reason
