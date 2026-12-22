@@ -220,6 +220,24 @@ def alias_is_blocked(state: AgentState, alias: str, row: BibleCharacter) -> bool
         return True
     if alias_key == row_key:
         return False
+    role_a, gender_a, function_a, face_a = _person_merge_fields(state, alias)
+    if not identities_compatible(
+        gender_a=gender_a,
+        gender_b=row.gender
+        if row.gender in {"male", "female"}
+        else infer_gender(name=row.name, role=row.role, face_lock=row.face_lock),
+        function_a=function_a,
+        function_b=row.narrative_function or infer_narrative_function(name=row.name, role=row.role),
+        role_a=role_a,
+        role_b=row.role,
+        name_a=alias,
+        name_b=row.name,
+        face_a=face_a,
+        face_b=row.face_lock,
+    ):
+        return True
+    if _keep_blocks_merge(state, alias, row.name):
+        return True
     for key in state.bible:
         if normalize_name(key) == alias_key and normalize_name(key) != row_key:
             return True
@@ -248,7 +266,7 @@ def prune_blocked_aliases(state: AgentState) -> None:
         row.aliases = [alias for alias in row.aliases if not alias_is_blocked(state, alias, row)]
 
 
-def _person_merge_fields(state: AgentState, name: str) -> tuple[str, str, str]:
+def _person_merge_fields(state: AgentState, name: str) -> tuple[str, str, str, str]:
     row_key = _row_key(state, name)
     row = state.bible.get(row_key) if row_key is not None else None
     index = _character_index(state, name)
@@ -267,19 +285,51 @@ def _person_merge_fields(state: AgentState, name: str) -> tuple[str, str, str]:
     function = (row.narrative_function if row is not None else "") or infer_narrative_function(
         name=name, role=role
     )
-    return role, gender, function
+    return role, gender, function, face
+
+
+def _keep_blocks_merge(state: AgentState, alias: str, canonical: str) -> bool:
+    """A keep decision forbids folding the kept name into a different person."""
+    alias_key = normalize_name(alias)
+    canonical_key = normalize_name(canonical)
+    if not alias_key or not canonical_key or alias_key == canonical_key:
+        return False
+    kept_names: set[str] = set()
+    for candidate in state.alias_candidates:
+        if candidate.decision != "keep":
+            continue
+        pair = {normalize_name(candidate.alias), normalize_name(candidate.canonical)}
+        pair.discard("")
+        if pair == {alias_key, canonical_key}:
+            return True
+        kept_names.update(pair)
+    if alias_key not in kept_names and canonical_key not in kept_names:
+        return False
+    role_a, gender_a, function_a, face_a = _person_merge_fields(state, alias)
+    role_b, gender_b, function_b, face_b = _person_merge_fields(state, canonical)
+    if not identities_compatible(
+        gender_a=gender_a,
+        gender_b=gender_b,
+        function_a=function_a,
+        function_b=function_b,
+        role_a=role_a,
+        role_b=role_b,
+        name_a=alias,
+        name_b=canonical,
+        face_a=face_a,
+        face_b=face_b,
+    ):
+        return True
+    blocked_functions = {"child", "letter_writer", "parent"}
+    return function_a in blocked_functions or function_b in blocked_functions
 
 
 def _alias_merge_allowed(state: AgentState, alias: str, canonical: str) -> bool:
     """Refuse a merge that would fold two incompatible people into one row."""
-    alias_known = _character_index(state, alias) is not None or _row_key(state, alias) is not None
-    canonical_known = (
-        _character_index(state, canonical) is not None or _row_key(state, canonical) is not None
-    )
-    if not alias_known or not canonical_known:
-        return True
-    role_a, gender_a, function_a = _person_merge_fields(state, alias)
-    role_b, gender_b, function_b = _person_merge_fields(state, canonical)
+    if _keep_blocks_merge(state, alias, canonical):
+        return False
+    role_a, gender_a, function_a, face_a = _person_merge_fields(state, alias)
+    role_b, gender_b, function_b, face_b = _person_merge_fields(state, canonical)
     return identities_compatible(
         gender_a=gender_a,
         gender_b=gender_b,
@@ -287,6 +337,10 @@ def _alias_merge_allowed(state: AgentState, alias: str, canonical: str) -> bool:
         function_b=function_b,
         role_a=role_a,
         role_b=role_b,
+        name_a=alias,
+        name_b=canonical,
+        face_a=face_a,
+        face_b=face_b,
     )
 
 
@@ -458,7 +512,24 @@ def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
         if normalize_name(key) == lookup_key:
             return row
         if any(normalize_name(alias) == lookup_key for alias in row.aliases):
-            return row
+            role, gender, function, face = _person_merge_fields(state, lookup)
+            if identities_compatible(
+                gender_a=gender,
+                gender_b=row.gender
+                if row.gender in {"male", "female"}
+                else infer_gender(name=row.name, role=row.role, face_lock=row.face_lock),
+                function_a=function,
+                function_b=row.narrative_function
+                or infer_narrative_function(name=row.name, role=row.role),
+                role_a=role,
+                role_b=row.role,
+                name_a=lookup,
+                name_b=row.name,
+                face_a=face,
+                face_b=row.face_lock,
+            ):
+                return row
+            continue
     role_markers = _ROLE_LOOKUP_MARKERS.get(lookup_key)
     if role_markers:
         role_rows = [
@@ -481,9 +552,29 @@ def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
             for row in state.bible.values()
             if any(
                 marker
-                in f"{row.role} {row.identity_line} {row.narrative_function} "
+                in f"{row.name} {row.role} {row.identity_line} {row.narrative_function} "
                 f"{' '.join(row.aliases)}".casefold()
                 for marker in literary_markers
+            )
+        ]
+        role, gender, function, face = _person_merge_fields(state, lookup)
+        literary_rows = [
+            row
+            for row in literary_rows
+            if identities_compatible(
+                gender_a=gender,
+                gender_b=row.gender
+                if row.gender in {"male", "female"}
+                else infer_gender(name=row.name, role=row.role, face_lock=row.face_lock),
+                function_a=function,
+                function_b=row.narrative_function
+                or infer_narrative_function(name=row.name, role=row.role),
+                role_a=role,
+                role_b=row.role,
+                name_a=lookup,
+                name_b=row.name,
+                face_a=face,
+                face_b=row.face_lock,
             )
         ]
         if len(literary_rows) == 1:

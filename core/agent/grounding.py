@@ -1434,7 +1434,7 @@ def _recover_binding(
     return None
 
 
-def _named_lookup(mapping: dict | None, name: str):
+def _named_lookup(mapping: dict | None, name: str, index: dict[str, str] | None = None):
     """Resolve a canonical or alias key without raising on a missing name."""
     if not mapping or not (name or "").strip():
         return None
@@ -1444,6 +1444,11 @@ def _named_lookup(mapping: dict | None, name: str):
     for key, value in mapping.items():
         if (key or "").casefold() == folded:
             return value
+    if index:
+        wanted = _canonical_name(name, index) or name
+        for key, value in mapping.items():
+            if (_canonical_name(key, index) or key) == wanted:
+                return value
     if len(mapping) == 1:
         return next(iter(mapping.values()))
     return None
@@ -1567,7 +1572,11 @@ _UNMATCHED_ACTOR = re.compile(
 
 
 def _fill_beat_life(
-    cast: Cast, shot: ShotDecision, panel: dict, state: AgentState | None = None
+    cast: Cast,
+    shot: ShotDecision,
+    panel: dict,
+    state: AgentState | None = None,
+    directory: dict | None = None,
 ) -> None:
     """Copy a valid beat life row onto other cited sentences in the same beat."""
     source = panel.get("source") or {}
@@ -1584,7 +1593,7 @@ def _fill_beat_life(
                 if row.at in moment
                 and row.timeline in (shot.timeline, "unknown")
                 and row.period in ("depicted", "unknown")
-                and _life_row_belongs(person.name.strip(), row, source, others, None)
+                and _life_row_belongs(person.name.strip(), row, source, others, directory)
             ),
             None,
         )
@@ -1606,7 +1615,7 @@ def _fill_beat_life(
                 LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None, stage=""),
                 source,
                 others,
-                None,
+                directory,
             ):
                 continue
             person.life.append(
@@ -1698,7 +1707,12 @@ def _restore_omitted_planned(
     return filled
 
 
-def _missing_citations(panel: dict, cast: Cast) -> str:
+def _missing_citations(
+    panel: dict,
+    cast: Cast,
+    directory: dict | None = None,
+    index: dict[str, str] | None = None,
+) -> str:
     missing = []
     available = panel["source"].keys() | panel["nearby"].keys()
     source = panel.get("source") or {}
@@ -1715,10 +1729,12 @@ def _missing_citations(panel: dict, cast: Cast) -> str:
                 LifeCitation(at=at, timeline="unknown", period="unknown", age=None, stage=""),
                 source,
                 others,
-                None,
+                directory,
             )
         }
-        required = moment_ids | set(_named_lookup(panel.get("life_candidates") or {}, name) or [])
+        required = moment_ids | set(
+            _named_lookup(panel.get("life_candidates") or {}, name, index) or []
+        )
         required.update({item.age_at, item.explicit_stage_at, *item.support} & available)
         unchecked = required - {row.at for row in item.life}
         if unchecked:
@@ -2251,21 +2267,77 @@ class _StageCallCap:
         return await self.chat.chat_function_call(messages, tools, tool_choice)
 
 
+def _merge_depiction(keep: Depiction, extra: Depiction) -> None:
+    """Keep life, blocking, age, and stage from an alias/stage duplicate."""
+    have_life = {(row.at, row.timeline, row.period, row.age, row.stage) for row in keep.life}
+    for row in extra.life:
+        key = (row.at, row.timeline, row.period, row.age, row.stage)
+        if key not in have_life:
+            keep.life.append(row)
+            have_life.add(key)
+    have_blocking = {(fact.at, fact.span) for fact in keep.blocking}
+    for fact in extra.blocking:
+        key = (fact.at, fact.span)
+        if key not in have_blocking:
+            keep.blocking.append(fact)
+            have_blocking.add(key)
+    if keep.age is None and extra.age is not None:
+        keep.age = extra.age
+        keep.age_at = extra.age_at
+    if not keep.stage and extra.stage:
+        keep.stage = extra.stage
+        keep.explicit_stage_at = extra.explicit_stage_at
+    if keep.gender == "unknown" and extra.gender in {"male", "female"}:
+        keep.gender = extra.gender
+    if extra.seen and (not keep.seen or extra.seen == keep.seen):
+        keep.seen = extra.seen or keep.seen
+    keep.support = list(dict.fromkeys([*keep.support, *extra.support]))
+
+
 def _canonicalize_cast(cast: Cast, index: dict[str, str]) -> Cast:
     filtered = cast.model_copy(deep=True)
-    seen = set()
+    by_name: dict[str, Depiction] = {}
     people = []
     for item in filtered.people:
         item.name = _canonical_name(item.name, index)
-        if not item.name or item.name in seen:
+        if not item.name:
             continue
-        seen.add(item.name)
+        existing = by_name.get(item.name)
+        if existing is not None:
+            _merge_depiction(existing, item)
+            continue
+        by_name[item.name] = item
         people.append(item)
     filtered.people = people
     return filtered
 
 
-async def _stage_shots(state, chat, panels, decisions, directory, source_ids, index=None):
+def _align_repair_life_timeline(cast: Cast, shot: ShotDecision) -> bool:
+    """On gap repair, retag depicted in-moment life rows to the shot timeline.
+
+    A first-pass present/past conflict still vetoes blocking. Repair may correct
+    a tag mismatch when the cited sentence is the depicted instant and no life
+    row marks another period.
+    """
+    if any(row.period == "other" for person in cast.people for row in person.life):
+        return False
+    changed = False
+    moment = set(shot.source_ids)
+    for person in cast.people:
+        for row in person.life:
+            if row.at not in moment:
+                continue
+            if row.period not in {"depicted", "unknown"}:
+                continue
+            if row.timeline not in ("unknown", shot.timeline):
+                row.timeline = shot.timeline
+                changed = True
+    return changed
+
+
+async def _stage_shots(
+    state, chat, panels, decisions, directory, source_ids, index=None, prior=None
+):
     """Restage only disputed panels. A visibility check cannot change the moment."""
     index = index or {}
     instructions = _STAGE
@@ -2329,7 +2401,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             cast = _reconcile_staging_subjects(shot, cast, panel, directory)
             cast = _drop_absent_people(shot, cast, directory, panel)
             _prune_blocking(shot, cast, panel)
-            _fill_beat_life(cast, shot, panel, state)
+            _fill_beat_life(cast, shot, panel, state, directory)
             casts[key] = cast
             _apply_voice(shot, cast)
             panel["binding"] = shot.binding.model_dump()
@@ -2338,7 +2410,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
                 # Report both problems on the one shared retry. Omitted life
                 # citations on the final attempt still supply no age or look.
                 blocking = _blocking_error(shot, cast, panel)
-                missing = "" if attempt else _missing_citations(panel, cast)
+                missing = "" if attempt else _missing_citations(panel, cast, directory, index)
                 reason = "; ".join(filter(None, (blocking, missing)))
             if reason:
                 disputed.append({**panel, "disagreement": reason})
@@ -2366,7 +2438,7 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
         cast = _drop_absent_people(shot, cast, directory, panel)
-        _fill_beat_life(cast, shot, panel, state)
+        _fill_beat_life(cast, shot, panel, state, directory)
         if cast is casts[key]:
             continue
         _prune_blocking(shot, cast, panel)
@@ -2411,6 +2483,21 @@ async def _stage_shots(state, chat, panels, decisions, directory, source_ids, in
         decisions[key].disagreement = panel.get(
             "disagreement", "shots.panel_id: missing_required_panel"
         )
+        prior_reason = (prior or {}).get(key, "")
+        if (
+            prior_reason
+            and key in casts
+            and _DIFFERENT_TIMELINE in (decisions[key].disagreement or "")
+            and _align_repair_life_timeline(casts[key], decisions[key])
+        ):
+            cast = casts[key]
+            if not _disagreement(decisions[key], cast) and not _blocking_error(
+                decisions[key], cast, panel
+            ):
+                _apply_blocking(decisions[key], cast, panel)
+                confirmed[key] = cast
+                decisions[key].disagreement = ""
+                continue
         logger.warning(
             "Incomplete panel %r after staging: %.240r", key, decisions[key].disagreement
         )
@@ -2773,6 +2860,7 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
 
 
 _RECOVERABLE_BLOCKING = (_OUTSIDE_MOMENT, _DIFFERENT_TIMELINE)
+_MISSING_LIFE = "missing life entries"
 
 
 def _recoverable_blocking_only(disagreement: str) -> bool:
@@ -2812,9 +2900,11 @@ def _recover_repeated_out_of_moment(shot: ShotDecision, prior: str) -> bool:
     """A second blocking citation should not leave a bound panel undrawable."""
     if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
         return False
-    if not _recoverable_blocking_only(shot.disagreement) or not _recoverable_blocking_only(prior):
+    if not _recoverable_blocking_only(shot.disagreement):
         return False
-    return True
+    if _recoverable_blocking_only(prior) or _MISSING_LIFE in (prior or ""):
+        return True
+    return False
 
 
 def _prune_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
@@ -3541,7 +3631,16 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             )
         )
     if panels:
-        casts = await _stage_shots(state, chat, panels, decisions, names, sentences.keys(), index)
+        casts = await _stage_shots(
+            state,
+            chat,
+            panels,
+            decisions,
+            names,
+            sentences.keys(),
+            index,
+            prior_disagreement,
+        )
         portraits = []
         for panel in panels:
             key = panel["panel_id"]

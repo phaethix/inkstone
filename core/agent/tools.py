@@ -155,9 +155,12 @@ from core.comic.visual_bible import (
     infer_narrative_function,
     infer_stage_from_text,
     is_generic_fallback_outfit,
+    life_stages_conflict,
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_violates_era,
+    repair_outfit_lock,
+    sanitize_face_lock_age,
     stage_for_grounded_age,
     stated_present_age,
     strip_age_expressions,
@@ -6955,6 +6958,12 @@ def _derive_bible_rows(
                     row.hair_lock = previous.hair_lock
                 if not _is_placeholder_lock(previous.outfit_lock):
                     row.outfit_lock = previous.outfit_lock
+        row.face_lock = sanitize_face_lock_age(
+            row.face_lock,
+            name=row.name,
+            role=row.role,
+            narrative_function=row.narrative_function,
+        )
         # If the source states no hair for this stage, leave it unstated.
         rows[character.name] = row
     state.bible = rows
@@ -6978,6 +6987,47 @@ def _stage_face_from_canon(stage) -> str:
 
 def _stage_key(stage) -> str:
     return f"{stage.stage}@{stage.timeline}" if stage.timeline else stage.stage
+
+
+def _canon_matches_row(canon, row: BibleCharacter) -> bool:
+    """False when a reconciled canon is a different person from this bible row."""
+    return identities_compatible(
+        gender_a=row.gender
+        if row.gender in {"male", "female"}
+        else infer_gender(name=row.name, role=row.role, face_lock=row.face_lock),
+        gender_b=canon.gender
+        if canon.gender in {"male", "female"}
+        else infer_gender(name=canon.canonical_name, role=canon.role, face_lock=canon.face_lock),
+        function_a=row.narrative_function or infer_narrative_function(name=row.name, role=row.role),
+        function_b=canon.narrative_function
+        or infer_narrative_function(name=canon.canonical_name, role=canon.role),
+        role_a=row.role,
+        role_b=canon.role,
+        name_a=row.name,
+        name_b=canon.canonical_name,
+        face_a=row.face_lock,
+        face_b=canon.face_lock,
+    )
+
+
+def _compatible_recon_row(state: AgentState, canon) -> BibleCharacter | None:
+    """Find a bible row that can legally receive this reconciled canon."""
+    names = [canon.canonical_name, *list(canon.aliases or ())]
+    for candidate in names:
+        row = bible_row(state, candidate) if candidate else None
+        if row is not None and _canon_matches_row(canon, row):
+            return row
+    match = _matching_bible_character(
+        state.bible,
+        canon.canonical_name,
+        list(canon.aliases or ()),
+        role=canon.role,
+        narrative_function=canon.narrative_function,
+        gender=canon.gender,
+    )
+    if match is not None and _canon_matches_row(canon, match):
+        return match
+    return None
 
 
 def _apply_recon_stages(state: AgentState, canons) -> None:
@@ -7010,6 +7060,27 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                 )
         if row is None:
             continue
+        if not _canon_matches_row(canon, row):
+            row = _compatible_recon_row(state, canon)
+            if row is None and name:
+                row = BibleCharacter(
+                    name=name,
+                    face_lock=canon.face_lock,
+                    role=canon.role,
+                    gender=canon.gender,
+                    narrative_function=canon.narrative_function,
+                    aliases=list(canon.aliases),
+                    source="reconcile",
+                )
+                state.bible[name] = row
+                if not any(
+                    character.name.casefold() == name.casefold() for character in state.characters
+                ):
+                    state.characters.append(
+                        CharacterAsset(name=name, role=canon.role, l1_prompt=canon.face_lock)
+                    )
+            if row is None:
+                continue
         for alias in (canon.canonical_name, *canon.aliases):
             cleaned_alias = (alias or "").strip()
             if (
@@ -7025,8 +7096,26 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             row.gender = canon.gender
         if not row.role.strip() and canon.role.strip():
             row.role = canon.role
-        if canon.narrative_function.strip() and canon.narrative_function in _NARRATIVE_FUNCTIONS:
-            row.narrative_function = canon.narrative_function.strip().lower()
+        incoming_function = canon.narrative_function.strip().lower()
+        if incoming_function and incoming_function in _NARRATIVE_FUNCTIONS:
+            if not row.narrative_function or identities_compatible(
+                gender_a=row.gender,
+                gender_b=canon.gender,
+                function_a=row.narrative_function,
+                function_b=incoming_function,
+                role_a=row.role,
+                role_b=canon.role,
+                name_a=row.name,
+                name_b=canon.canonical_name,
+                face_a=row.face_lock,
+                face_b=canon.face_lock,
+            ):
+                if not row.narrative_function or row.narrative_function in {
+                    "extra",
+                    "protagonist",
+                    incoming_function,
+                }:
+                    row.narrative_function = incoming_function
         stage_outfits = {
             _stage_key(stage): stage.outfit_lock.strip()
             for stage in canon.stages
@@ -7164,6 +7253,12 @@ def _sanitize_bible_looks(state: AgentState) -> None:
     for row in state.bible.values():
         row.face_lock = _clean_bible_lock("face", row.face_lock, state.style_guide)
         row.face_lock = strip_transient_look("face", row.face_lock)
+        row.face_lock = sanitize_face_lock_age(
+            row.face_lock,
+            name=row.name,
+            role=row.role,
+            narrative_function=row.narrative_function,
+        )
         if row.face_lock:
             row.face_lock = sanitize_stage_look(
                 "adult" if (_age_from_text(row.face_lock) or 0) >= 20 else "",
@@ -7191,8 +7286,13 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             key: cleaned
             for key, value in (row.stage_faces or {}).items()
             if (
-                cleaned := sanitize_stage_look(
-                    key, "face", _clean_bible_lock("face", value, state.style_guide)
+                cleaned := sanitize_face_lock_age(
+                    sanitize_stage_look(
+                        key, "face", _clean_bible_lock("face", value, state.style_guide)
+                    ),
+                    name=row.name,
+                    role=row.role,
+                    narrative_function=row.narrative_function,
                 )
             )
         }
@@ -7206,6 +7306,14 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             )
         }
         row.outfit_lock = _clean_bible_lock("outfit", row.outfit_lock, state.style_guide)
+        if row.outfit_lock:
+            row.outfit_lock = repair_outfit_lock(
+                row.outfit_lock,
+                era=state.era,
+                style_guide=state.style_guide,
+                canonical_name=row.name,
+                gender=row.gender if row.gender in {"male", "female"} else "",
+            )
         row.stage_outfits = {
             key: cleaned
             for key, value in (row.stage_outfits or {}).items()
@@ -7214,6 +7322,17 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                     key, "outfit", _clean_bible_lock("outfit", value, state.style_guide)
                 )
             )
+        }
+        row.stage_outfits = {
+            key: repair_outfit_lock(
+                value,
+                era=state.era,
+                style_guide=state.style_guide,
+                canonical_name=row.name,
+                gender=row.gender if row.gender in {"male", "female"} else "",
+            )
+            for key, value in row.stage_outfits.items()
+            if value
         }
         row.stage_outfits = {
             key: value
@@ -7323,6 +7442,22 @@ async def _build_bible(state: AgentState, chat) -> str:
         for merge in recon.merges
         if not is_pronoun_alias(merge.alias) and not is_pronoun_alias(merge.canonical)
     ]
+    for keep in recon.keeps:
+        kept = (keep.name or "").strip()
+        if not kept:
+            continue
+        state.alias_candidates = merge_alias_candidates(
+            state.alias_candidates,
+            [
+                AliasCandidate(
+                    alias=kept,
+                    canonical=kept,
+                    reason=keep.reason or "cast planning kept this name distinct",
+                    confidence="high",
+                    decision="keep",
+                )
+            ],
+        )
     auto_merged: list[str] = []
     for merge in merges:
         if merge.confidence != "high":
@@ -7403,10 +7538,24 @@ def _book_out_dir(state: AgentState, parent: str | Path | None = None) -> Path:
 _BIBLE_GLOSS = re.compile(r"\s*[\(（][^)）]*[\)）]")
 
 
+_AGE_GLOSS = re.compile(
+    r"(?i)(?:\bage\s*\d{1,3}\b|\b\d{1,3}\s*(?:years?\s*old|y/?o)\b|"
+    r"\b(?:child|teen|adult|elder|flashback)\b|\d{1,3}\s*岁)"
+)
+
+
 def _bible_base_name(name: str) -> str:
-    """Drop parenthetical role glosses so ``我（叙述者）`` matches ``我``."""
+    """Drop parenthetical role glosses so ``我（叙述者）`` matches ``我``.
+
+    Age and life-stage parentheses stay on the name: ``(age 13)`` is a
+    different depicted stage from the adult narrator, not a gloss.
+    """
     text = unicodedata.normalize("NFKC", name or "").strip()
-    stripped = _BIBLE_GLOSS.sub("", text).strip()
+
+    def _keep_stage_gloss(match: re.Match[str]) -> str:
+        return match.group(0) if _AGE_GLOSS.search(match.group(0)) else ""
+
+    stripped = _BIBLE_GLOSS.sub(_keep_stage_gloss, text).strip()
     return stripped or text
 
 
@@ -7484,7 +7633,7 @@ def _rows_compatible(
         row_name, row_role, row_aliases, row_function, row_gender
     )
     slot_b, gender_b, function_b = _row_identity(name, role, aliases, narrative_function, gender)
-    return identities_compatible(
+    if not identities_compatible(
         gender_a=gender_a,
         gender_b=gender_b,
         function_a=function_a,
@@ -7493,7 +7642,24 @@ def _rows_compatible(
         role_b=role,
         slot_a=slot_a,
         slot_b=slot_b,
-    )
+        name_a=row_name,
+        name_b=name,
+    ):
+        return False
+    linked = _bible_match_keys(name, aliases) & _bible_match_keys(row_name, row_aliases)
+    if (
+        life_stages_conflict(
+            name_a=row_name,
+            name_b=name,
+            role_a=row_role,
+            role_b=role,
+            function_a=row_function,
+            function_b=narrative_function,
+        )
+        and not linked
+    ):
+        return False
+    return True
 
 
 def _cast_identity_slot(
@@ -7641,6 +7807,7 @@ def _keep_established_book_locks(state: AgentState) -> None:
         if isinstance(item, str) and item.strip()
     ]
     if forbidden:
+        # Established book bans stay intact; a later chapter may add, never drop.
         state.era_forbidden_wardrobe = list(
             dict.fromkeys([*forbidden, *state.era_forbidden_wardrobe])
         )
@@ -7875,6 +8042,21 @@ def persist_shared_bible(state: AgentState, parent: str | Path | None = None) ->
         else:
             merged_bible[match] = _merge_bible_character(merged_bible[match], incoming)
     _drop_merged_alias_rows(merged_bible, state)
+    for row in merged_bible.values():
+        row.face_lock = sanitize_face_lock_age(
+            row.face_lock,
+            name=row.name,
+            role=row.role,
+            narrative_function=row.narrative_function,
+        )
+        if row.outfit_lock:
+            row.outfit_lock = repair_outfit_lock(
+                row.outfit_lock,
+                era=state.era,
+                style_guide=state.style_guide,
+                canonical_name=row.name,
+                gender=row.gender if row.gender in {"male", "female"} else "",
+            )
     existing_era = str(existing.get("era") or "")
     existing_style = str(existing.get("style_guide") or "")
     forbidden = [
@@ -7968,6 +8150,7 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
             continue
         # Shared locks win over a later chapter's unseeded local row.
         state.bible[match] = _merge_bible_character(incoming, state.bible[match])
+    _sanitize_bible_looks(state)
     state.established_bible_names = list(
         dict.fromkeys([*state.established_bible_names, *state.bible.keys()])
     )
