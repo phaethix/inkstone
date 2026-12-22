@@ -27,6 +27,7 @@ uv run inkstone agent --out comic_out/book --chapter-list
 
 ```text
 comic_out/book/
+├── visual_bible.json              shared cast, era, style, era wardrobe bans
 └── chapters/
     ├── index.json                 small status index, not a checkpoint
     ├── chapter_0000/
@@ -60,14 +61,20 @@ the chapter's `agent_state.json` remains the authority.
   silently plan over an earlier chapter.
 - Human gates and budgets stay per chapter. There is no shared cross-chapter
   image/chat budget yet; each chapter has its own caps.
+- After a chapter run that has bible rows, the director merges cast, era,
+  style, and `era_forbidden_wardrobe` into the parent `visual_bible.json`.
+  The next chapter seeds from that file. `--fresh` on a chapter clears only
+  that chapter directory; the shared bible and sibling chapters stay.
+  Details: [visual-bible.md](visual-bible.md).
 
 ## What is intentionally not shipped
 
 - **Combined-book binding**: no single PDF/CBZ across chapters yet. Each chapter
   exports its own book. The next milestone is a deterministic bind step over
   chapter exports with an order manifest.
-- **Cross-chapter continuity enforcement**: the Visual Bible is per chapter.
-  A shared cast/bible across chapters is the next design item.
+- **Cross-chapter continuity enforcement**: chapter runs share
+  `visual_bible.json`, but there is still no combined-book planner and no
+  automatic redraw of earlier chapters when a later chapter changes a lock.
 - **A one-command "run all chapters" loop**: the CLI exposes `--chapter N`; a
   host or shell loop can run N, N+1, but there is no scheduler/worker daemon.
 - **Web chapter orchestration**: the Web Agent tab plan covers status/gates,

@@ -33,6 +33,7 @@ uv run pytest
 | `core/api/` | Image Provider abstraction, Agnes wrapper, rate limiter, error collector |
 | `utils/` | Cross-cutting helpers (e.g. image download) |
 | `tests/` | Unit tests (network-free where possible) |
+| `docs/INDEX.md` | Documentation map for operators and contributors |
 | `docs/ROADMAP.md` | Current shipped / prototype / planned work and milestone history |
 | `docs/ONBOARDING.md` | Developer map of the shipped codebase (layers, tour, hotspots) |
 | `docs/superpowers/` | Historical completed plans / specs |

@@ -447,29 +447,20 @@ uv run inkstone eval --run comic_out/agent --format json --write
 uv run inkstone eval --run comic_out/agent --strict        # exit 1 on any fail
 ```
 
-Agent metrics and failure modes:
+The 19 agent metrics, project metrics, and CI commands are catalogued in
+[../eval.md](../eval.md). Failure modes that usually show up on a live run:
 
-| Metric | Passes when | Typical failure |
-|---|---|---|
-| `panel_completion` | every planned panel has an image | the run stopped mid-plan; the plan grew after drawing |
-| `review_coverage` | every drawn panel has a verdict | vision review failed or was skipped |
-| `redraw_rate` | ≤0.25 model-requested redraws per panel | the prompt or cast anchor is not landing |
-| `lettering_span_fidelity` | every box is a contiguous source span | the planner invented dialogue; the source changed |
-| `completion_under_budget` | completed inside image + turn caps | budget or deadline stopped the run |
-| `structure_ok` | `check_structure` reported ok | undrawn panels, missing lettering, pending alias |
-| `budget_headroom` | ≥0 images left | the budget is exactly exhausted (warn) |
-| `turns_used` | ≤ `max_turns` | a resumed run inherited a stale cap |
-| `chat_headroom` | ≥0 calls left | chat budget exhausted |
-| `trace_completeness` | ≥1 trace line per turn | a crash before the trace append |
-| `export_gate_clear` | export happened with no unresolved gate | **release regression**: exported under an alias/review gate |
-| `artifact_cas_coverage` | every drawn panel has an `index/` manifest | packet or CAS disabled; a panel written by an older build |
-| `review_packet` | `review/manifest.json` exists | `INKSTONE_REVIEW_PACKET=0` or a run before the packet |
-| `knowledge_provenance` | retrieved docs have digests and the manifest matches | corpus changed after planning; packet missing |
-| `handoff_completeness` | every handoff records role, task, status and actions | malformed checkpoint; team mode on with no handoff is `absent` |
-| `gate_refusal_rate` | ≤0.5 gate refusals per gate+export event | gates repeatedly refuse; no event is `absent` |
-| `human_intervention_count` | zero answers/rebuilds/human redraws/alias resolutions/review confirmations | any recorded human intervention warns |
-| `export_clearance` | ≥0.5 exports per export+gate event | gates repeatedly refuse; no event is `absent` |
-| `intervention_density` | ≤0.5 human events per planned page | no page denominator is `absent` |
+| Metric | Typical failure |
+|---|---|
+| `panel_completion` | the run stopped mid-plan; the plan grew after drawing |
+| `review_coverage` | vision review failed or was skipped |
+| `redraw_rate` | the prompt or cast anchor is not landing |
+| `lettering_span_fidelity` | the planner invented dialogue; the source changed |
+| `completion_under_budget` | budget or deadline stopped the run |
+| `structure_ok` | undrawn panels, missing lettering, pending alias |
+| `export_gate_clear` | **release regression**: exported under an alias/review gate |
+| `artifact_cas_coverage` | packet or CAS disabled; a panel written by an older build |
+| `knowledge_provenance` | corpus changed after planning; packet missing |
 
 Rules:
 
@@ -482,28 +473,10 @@ Rules:
 ## MCP host operations
 
 `uv run inkstone mcp` exposes the same checkpoint and tools over local stdio.
-`inkstone_agent_status`, `_gates`, `_roles`, `_structure` (local evidence),
-`inkstone_structure`, `inkstone_eval` and `inkstone_knowledge_search` make no
-model call. `inkstone_agent_answer` resumes a waiting director and can spend
-budget. `inkstone_agent_plan` and `_draw` make one confirmed director chat/image
-call under the same budgets. `inkstone_agent_letter` and `_export` are local
-production operations: they require `confirm: true`, write files, reuse
-`core/agent/operator.py`, and export still refuses on an unresolved alias,
-undrawn-panel or review gate. The server never clears a gate; its plan/draw
-tools are one confirmed call each through the director tools, not a free-form
-planner or a second pipeline.
-
-A host can inspect first:
-
-```text
-inkstone_agent_status   -> status, turns, caps, pending question
-inkstone_agent_gates    -> gate/budget/team snapshot
-inkstone_agent_roles    -> fixed role catalog
-inkstone_eval           -> comic metrics; absent is not pass
-```
-
-and only then ask for a confirmed local export. The Agent Skill
-(`skills/inkstone-comic/SKILL.md`) teaches this order.
+The tool listing, confirm flags, and suggested inspect-then-export order live
+in [../mcp.md](../mcp.md). The server never clears a gate; plan/draw are one
+confirmed director call each, not a second pipeline. The Agent Skill
+(`skills/inkstone-comic/SKILL.md`) teaches the host order.
 
 ## Known limits
 
@@ -522,9 +495,11 @@ and only then ask for a confirmed local export. The Agent Skill
 - **Embedding retrieval is optional and operator-configured.** No default
   endpoint, model or key ships; local `local-hash` embeddings are a lexical
   baseline, not a trained semantic model. Keyword remains the default.
-- **Chapter-scoped checkpoints only.** `--chapter N` isolates one chapter's
-  state/export; combined PDF/CBZ binding and shared cross-chapter budgets are
-  not implemented. See [multi-chapter.md](multi-chapter.md).
+- **Chapter-scoped checkpoints.** `--chapter N` isolates one chapter's
+  state/export. Later chapters seed cast and era from the parent
+  `visual_bible.json`. Combined PDF/CBZ binding and shared cross-chapter
+  budgets are not implemented. See [multi-chapter.md](multi-chapter.md) and
+  [visual-bible.md](visual-bible.md).
 - **Panel budget is 4 per plan**, an experience value like the batch path.
 - **Long books**: `plan_pages` plans everything read in one chapter in one chat
   call and replaces the previous plan; use `--chapter` for isolation.
