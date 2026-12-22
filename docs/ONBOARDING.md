@@ -182,12 +182,13 @@ repo.
 
 Read in this order the first time you touch the repo.
 
-1. **Purpose and honesty** — [`README.md`](../README.md), then this file and
-   [`ROADMAP.md`](ROADMAP.md).
+1. **Purpose and honesty** — [`README.md`](../README.md), then
+   [`INDEX.md`](INDEX.md), this file, and [`ROADMAP.md`](ROADMAP.md).
 2. **Run it** — `uv sync --extra dev`, copy `.env.example` → `.env`, then use the
-   unified CLI: `uv run inkstone` (generate the demo), `uv run inkstone web`
-   (local UI). Tests: `uv run pytest` (offline). First-panel probe:
-   `uv run python examples/first_panel.py`.
+   unified CLI: `uv run inkstone agent --book examples/scene1.txt --out comic_out/agent --image-budget 4`,
+   or `uv run inkstone generate examples/scene1.txt` for the batch shortcut,
+   or `uv run inkstone web` (local UI). Tests: `uv run pytest` (offline).
+   First-panel probe: `uv run python examples/first_panel.py`.
 3. **Contracts** — `ProjectState`, `ComicPagePlan` / `ComicPagePlanSet`,
    `VisualBible` / `CharacterCanon`, `CharacterAsset` / `Appearance` /
    `EvidenceQuote` in `core/schemas.py`. LLM tools are `to_tool_schema(...)`.
