@@ -631,6 +631,20 @@ class AgentState(BaseModel):
                 "turn_limit": self.max_turns,
                 "deadline_at": self.deadline_at(),
             },
+            "chapter_index": self.chapter_index,
+            "chapter_heading": self.chapter_heading,
+            "source_scope": {
+                "authoritative": True,
+                "loaded": bool(self.source_text.strip() or self.chapters),
+                "book_chapter_index": self.chapter_index,
+                "book_chapter_heading": self.chapter_heading,
+                "local_chapters": len(self.chapters),
+                "note": (
+                    "The loaded chapter is the exact authoritative source text "
+                    "for this run. Adapt this text; do not ask which novel or "
+                    "source to use."
+                ),
+            },
             "chapters": [
                 {
                     "index": chapter.index,

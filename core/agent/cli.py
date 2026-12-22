@@ -9,6 +9,7 @@ inspect a paused run before paying for another turn.
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sys
 from pathlib import Path
 
@@ -30,6 +31,25 @@ def _state_path(out_dir: Path, chapter: int | None = None) -> Path:
     if chapter is not None:
         return chapter_state_path(out_dir, chapter)
     return out_dir / "agent_state.json"
+
+
+def _fresh_reset(out_dir: Path, chapter: int | None, path: Path) -> None:
+    """Drop stale run artifacts for a --fresh start.
+
+    A chapter run clears only that chapter directory. The parent book-level
+    Visual Bible and sibling chapter directories stay in place.
+    """
+    if chapter is not None:
+        chapter_dir = path.parent
+        if chapter_dir.is_dir():
+            for child in chapter_dir.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        return
+    if path.is_file():
+        path.unlink()
 
 
 def _apply_output_target(state: AgentState, args) -> None:
@@ -186,8 +206,8 @@ def run_agent_command(args) -> int:
         print(status_text(AgentState.load(path)))
         return 0
 
-    if args.fresh and path.is_file():
-        path.unlink()
+    if args.fresh:
+        _fresh_reset(out_dir, chapter, path)
 
     if path.is_file() and not args.fresh:
         state = AgentState.load(path)

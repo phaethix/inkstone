@@ -439,9 +439,16 @@ Actions:
   The worker uses the same production state and tools; the supervisor keeps the
   budgets, human gates, checkpoint and export. Do not delegate export, finish,
   ask_user, alias decisions, or another delegation.
-- ask_user: pause and ask one question when a name, an alias, or a style choice is
-  ambiguous, or when a gate needs a human decision. Exhausted source gaps are a
+- ask_user: pause and ask one question only when a human gate is actually open:
+  an undecided alias, an exhausted redraw, exhausted gap-repair blocked panels,
+  a spent budget, or another checkpoint blocker. Exhausted source gaps are a
   human decision once ready art is finished, even if budget remains.
+  After the chapter is read, do not ask_user when the next production step is
+  already determined (extract_cast, build_bible, plan_pages, draw, review).
+  The loaded chapter is the exact authoritative source text for this run, even
+  when its heading is a book chapter title and this run indexes it locally as
+  chapter 0, and even when a shared Visual Bible is already loaded. Never ask
+  which novel or source text to adapt.
   When target_pages is already set and no pages are planned yet, do not ask
   whether to read remaining chapters or adapt the whole book versus a partial
   book. The page budget is decided: plan and draw those target_pages pages.
@@ -6722,7 +6729,7 @@ def _read_chapter(state: AgentState, index: int) -> str:
     limit = _excerpt_limit(state)
     excerpt = text if limit is None else text[:limit]
     heading = f"{chapter.heading}: " if chapter.heading else ""
-    return f"read chapter {index}. {heading}{excerpt}"
+    return f"read chapter {index}. {heading}{excerpt}\n{_source_scope_note(state)}"
 
 
 def _merge_cast(state: AgentState, elements: StoryElements) -> None:
@@ -8758,6 +8765,14 @@ _SCOPE_ASK_RE = re.compile(
     r"read (?:all|the rest|further)|continue reading)\b"
     r"|其余章节|剩下的章|全书|整本书"
 )
+_SOURCE_ASK_RE = re.compile(
+    r"(?i)(?:which|what)\s+(?:source|novel|text|book)\b"
+    r"|source do you want"
+    r"|adapt(?:ed)? from"
+    r"|named novel"
+    r"|which source"
+    r"|source text"
+)
 
 
 def _premature_scope_question(state: AgentState, question: str) -> str | None:
@@ -8808,11 +8823,102 @@ def _startup_question(state: AgentState, question: str) -> str | None:
     return f"ask_user refused: startup steps are mandatory and nothing is blocked. next: {step}."
 
 
+def _source_scope_note(state: AgentState) -> str:
+    """Tell the director the loaded chapter is the exact source for this run."""
+    parts = ["This loaded chapter is the exact authoritative source text for this run."]
+    if state.chapter_index is not None:
+        heading = f" ({state.chapter_heading})" if state.chapter_heading else ""
+        parts.append(f"Book chapter {state.chapter_index}{heading}.")
+    local = state.chapters[0].heading if state.chapters else ""
+    if local and local != state.chapter_heading:
+        parts.append(f"Local chapter heading: {local}.")
+    elif local and state.chapter_index is None:
+        parts.append(f"Chapter heading: {local}.")
+    parts.append("Adapt this text; do not ask which novel or source to use.")
+    return " ".join(parts)
+
+
+def _source_is_loaded(state: AgentState) -> bool:
+    return bool(state.source_text.strip() or state.chapters)
+
+
+def _chapter_is_read(state: AgentState) -> bool:
+    return any(chapter.read for chapter in state.chapters) or bool(state.read_text().strip())
+
+
+def _gap_decision_open(state: AgentState) -> bool:
+    """True when exhausted gap repair is waiting on a human decision."""
+    if state.pages is None or not state.partial_repair_used:
+        return False
+    blocked, _reason = _blocked_redraws(state)
+    if not blocked:
+        return False
+    if _unreviewed_redraws(state) or _pending_redraws(state):
+        return False
+    if state.remaining_images() and _pending_panel_id(state):
+        return False
+    if _unreviewed_panel_id(state):
+        return False
+    return True
+
+
+def _budget_gate_open(state: AgentState) -> bool:
+    chats = state.remaining_chats()
+    if chats == 0 or state.remaining_turns() == 0:
+        return True
+    if state.pages is None or state.remaining_images() > 0:
+        return False
+    planned = state.planned_panel_ids()
+    drawn = set(state.rendered_panel_ids())
+    if any(panel_id not in drawn for panel_id in planned):
+        return True
+    blocked, _reason = _blocked_redraws(state)
+    return bool(blocked or _pending_redraws(state))
+
+
+def _open_human_gate(state: AgentState) -> bool:
+    """Checkpoint blockers that may pause the run for a human decision."""
+    if state.pending_alias_candidates():
+        return True
+    if _exhausted_redraw_blocker(state):
+        return True
+    if _gap_decision_open(state):
+        return True
+    return _budget_gate_open(state)
+
+
+def _source_selection_question(state: AgentState, question: str) -> str | None:
+    """Refuse a pause that asks which already-loaded source to adapt."""
+    if not _source_is_loaded(state):
+        return None
+    if not _SOURCE_ASK_RE.search(question or ""):
+        return None
+    step = production_next_step(state)
+    return (
+        "ask_user refused: the loaded chapter is already the exact authoritative "
+        f"source for this run. next: {step}."
+    )
+
+
+def _post_read_question_without_gate(state: AgentState, question: str) -> str | None:
+    """After the chapter is read, pause only for a real human gate."""
+    del question
+    if not _chapter_is_read(state):
+        return None
+    if _open_human_gate(state):
+        return None
+    step = production_next_step(state)
+    return f"ask_user refused: the chapter is already read and no human gate is open. next: {step}."
+
+
 def _ask_user_audit(state: AgentState, question: str) -> str | None:
     """Reject a budget/panel stop whose premise the checkpoint contradicts."""
     q = (question or "").strip()
     if not q:
         return None
+    source = _source_selection_question(state, q)
+    if source is not None:
+        return source
     startup = _startup_question(state, q)
     if startup is not None:
         return startup
@@ -8886,7 +8992,7 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
     production_only = (about_gap or _ASK_PRODUCTION_RE.search(q)) and not _ASK_HUMAN_RE.search(q)
     exhausted = remaining_images == 0 or remaining_chats == 0 or remaining_turns == 0
     if not false_premise and (not production_only or exhausted or (needs_decision and about_gap)):
-        return None
+        return _post_read_question_without_gate(state, q)
 
     chats = "unlimited" if remaining_chats is None else f"{remaining_chats}/{state.chat_budget}"
     facts = [
