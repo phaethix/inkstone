@@ -306,6 +306,26 @@ def apply_stated_age_to_face_lock(face_lock: str, age: int) -> str:
     return f"{age_phrase}, {cleaned}" if cleaned else age_phrase
 
 
+def sanitize_face_lock_age(
+    face_lock: str,
+    *,
+    name: str = "",
+    role: str = "",
+    narrative_function: str = "",
+) -> str:
+    """Drop an age phrase that cannot belong to this row's life stage."""
+    text = (face_lock or "").strip()
+    age = _age_from_text(text)
+    if age is None:
+        return text
+    band = life_stage_band(name=name, role=role, narrative_function=narrative_function)
+    if band == "youth" and age >= 18:
+        return strip_age_expressions(text)
+    if band == "adult" and age < 18:
+        return strip_age_expressions(text)
+    return text
+
+
 _PRESENT_AGE_CUES = (
     "今天",
     "今日",
@@ -866,6 +886,29 @@ def outfit_has_modern_tokens(outfit: str) -> bool:
     return bool(_MODERN_WARDROBE_RE.search(outfit or ""))
 
 
+_VAGUE_HISTORICAL_WARDROBE_RE = re.compile(
+    r"(?i)\b(?:"
+    r"sport(?:s)?\s+outfit|sportswear|athletic(?:\s+wear)?|"
+    r"casual\s+(?:clothing|outfit|clothes|wear)|"
+    r"casual\s+(?:early[-\s]?)?(?:\d{4}s?|\d{1,2}(?:st|nd|rd|th)[-\s]?century|"
+    r"early[-\s]?1910s|period)\s+\w+\s+clothing|"
+    r"casual\s+early[-\s]?1910s\s+\w+\s+clothing"
+    r")\b"
+)
+_CONCRETE_PERIOD_GARMENT_RE = re.compile(
+    r"(?i)\b(?:jacket|waistcoat|vest|shirt|blouse|trousers|skirt|dress|"
+    r"coat|overcoat|suit|tweed|wool|necktie|tie|cravat|gown|frock)\b"
+)
+
+
+def outfit_has_vague_historical_tokens(outfit: str) -> bool:
+    """True when a historical outfit uses modern-triggering vague wardrobe words."""
+    text = outfit or ""
+    if not _VAGUE_HISTORICAL_WARDROBE_RE.search(text):
+        return False
+    return not _CONCRETE_PERIOD_GARMENT_RE.search(text)
+
+
 def repair_outfit_lock(
     outfit: str,
     *,
@@ -886,7 +929,9 @@ def repair_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
             )
         return default_outfit_for_era(era, style_guide)
-    if era_class == "historical" and outfit_has_modern_tokens(text):
+    if era_class == "historical" and (
+        outfit_has_modern_tokens(text) or outfit_has_vague_historical_tokens(text)
+    ):
         if canonical_name:
             return deterministic_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
@@ -1164,6 +1209,8 @@ def infer_narrative_function(
 
 _INCOMPATIBLE_NARRATIVE_FUNCTIONS = {
     frozenset({"letter_reader", "letter_writer"}),
+    frozenset({"love_interest", "letter_writer"}),
+    frozenset({"letter_reader", "parent"}),
     frozenset({"child", "parent"}),
     frozenset({"child", "protagonist"}),
     frozenset({"child", "servant"}),
@@ -1191,6 +1238,63 @@ def narrative_functions_incompatible(a: str, b: str) -> bool:
     return frozenset({left, right}) in _INCOMPATIBLE_NARRATIVE_FUNCTIONS
 
 
+_YOUTH_STAGE_RE = re.compile(
+    r"(?i)\b(?:child|teen|girl|boy|schoolgirl|schoolboy)\b|"
+    r"少女|少年|孩子|女孩|男孩|十三岁"
+)
+_ADULT_STAGE_FUNCTIONS = frozenset(
+    {"letter_writer", "letter_reader", "parent", "love_interest", "protagonist"}
+)
+
+
+def life_stage_band(
+    *,
+    name: str = "",
+    role: str = "",
+    narrative_function: str = "",
+    face_lock: str = "",
+) -> str:
+    """Youth vs adult band for a bible row; empty when the stage is unknown."""
+    function = (narrative_function or "").strip()
+    if function == "child":
+        return "youth"
+    age = _age_from_text(name) or _age_from_text(role)
+    if age is None:
+        age = _age_from_text(face_lock)
+    if age is not None:
+        return "youth" if age < 18 else "adult"
+    blob = f"{name} {role}"
+    adult_noun = re.search(r"(?i)\b(?:woman|mother|widow)\b|女人|母亲", blob)
+    if _YOUTH_STAGE_RE.search(blob) and not adult_noun:
+        return "youth"
+    if function in _ADULT_STAGE_FUNCTIONS:
+        return "adult"
+    if re.search(r"(?i)\b(?:woman|man|adult|mother|widow)\b|女人|母亲", blob):
+        return "adult"
+    return ""
+
+
+def life_stages_conflict(
+    *,
+    name_a: str = "",
+    name_b: str = "",
+    role_a: str = "",
+    role_b: str = "",
+    function_a: str = "",
+    function_b: str = "",
+    face_a: str = "",
+    face_b: str = "",
+) -> bool:
+    """True when one identity is a child/teen row and the other is an adult row."""
+    band_a = life_stage_band(
+        name=name_a, role=role_a, narrative_function=function_a, face_lock=face_a
+    )
+    band_b = life_stage_band(
+        name=name_b, role=role_b, narrative_function=function_b, face_lock=face_b
+    )
+    return bool(band_a and band_b and band_a != band_b)
+
+
 def identities_compatible(
     *,
     gender_a: str = "",
@@ -1201,6 +1305,10 @@ def identities_compatible(
     role_b: str = "",
     slot_a: str = "",
     slot_b: str = "",
+    name_a: str = "",
+    name_b: str = "",
+    face_a: str = "",
+    face_b: str = "",
 ) -> bool:
     """False when two rows are different people and must not merge or share aliases."""
     if genders_conflict(gender_a, gender_b):
@@ -1761,7 +1869,9 @@ def outfit_violates_era(
     bans_east_asian = european or any(_EAST_ASIAN_BAN_RE.search(item) for item in bans)
     if bans_east_asian and _WRONG_CULTURE_OUTFIT.search(text):
         return True
-    if classify_era(era, style_guide) == "historical" and outfit_has_modern_tokens(text):
+    if classify_era(era, style_guide) == "historical" and (
+        outfit_has_modern_tokens(text) or outfit_has_vague_historical_tokens(text)
+    ):
         return True
     lowered = text.casefold()
     for item in bans:
@@ -2288,14 +2398,37 @@ def _upsert_canon(existing: CharacterCanon, incoming: CharacterCanon) -> Charact
     if incoming.role:
         updates["role"] = incoming.role
     if incoming.gender and incoming.gender != "unknown":
-        updates["gender"] = incoming.gender
+        if not genders_conflict(existing.gender, incoming.gender):
+            updates["gender"] = incoming.gender
     if incoming.narrative_function:
-        updates["narrative_function"] = incoming.narrative_function
+        if not narrative_functions_incompatible(
+            existing.narrative_function, incoming.narrative_function
+        ) and not life_stages_conflict(
+            name_a=existing.canonical_name,
+            name_b=incoming.canonical_name,
+            role_a=existing.role,
+            role_b=incoming.role,
+            function_a=existing.narrative_function,
+            function_b=incoming.narrative_function,
+            face_a=existing.face_lock,
+            face_b=incoming.face_lock,
+        ):
+            updates["narrative_function"] = incoming.narrative_function
     merged = existing.model_copy(update=updates) if updates else existing.model_copy(deep=True)
 
     for alias in incoming.aliases:
         if alias not in merged.aliases and alias != merged.canonical_name:
-            merged.aliases.append(alias)
+            if identities_compatible(
+                gender_a=merged.gender,
+                gender_b=infer_gender(name=alias),
+                function_a=merged.narrative_function,
+                function_b=infer_narrative_function(name=alias),
+                role_a=merged.role,
+                name_a=merged.canonical_name,
+                name_b=alias,
+                face_a=merged.face_lock,
+            ):
+                merged.aliases.append(alias)
 
     # Merge source-fidelity evidence: keep existing groundings, append new ones.
     existing_quotes = {(e.field, e.quote) for e in (merged.appearance_evidence or [])}
