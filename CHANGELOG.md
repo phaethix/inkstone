@@ -8,7 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Visual Bible merges ignore possessive role mentions and incompatible people.**
+  A role such as "the dead son of the narrator" is the son, not the narrator, so
+  the heroine is no longer folded into the dead child. Shared-bible matching,
+  alias absorption, and high-confidence merges also refuse a known male/female
+  clash or an incompatible narrative function, which keeps a distinct named
+  person such as Ferdinand off the widow's alias list.
+- **Outfit fallbacks stay role-true and distinct.** Historical locks no longer
+  stamp unrelated characters with the same brown-cardigan wardrobe. A missing
+  source outfit uses a period garment for that person's role, a grounded
+  `stage_outfits` value replaces a generic fallback, and two people in one bible
+  do not share the same fallback lock.
 - **Panel identity follows the panel, not a stale label.** A nearby first-person
+
   age in the source beat sets that panel's stage, a display label strips an age
   baked into a character's name, and a redraw note cannot re-inject an age or
   stage from another scene. Source-quote time still vetoes a Visual Bible lock,

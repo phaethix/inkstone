@@ -27,6 +27,7 @@ import unicodedata
 
 from core.agent.budget import review_coverage
 from core.agent.state import AgentState, AliasCandidate, AliasDecision, BibleCharacter, now_iso
+from core.comic.visual_bible import identities_compatible, infer_gender, infer_narrative_function
 from core.schemas import CharacterAsset
 
 _STRIP = re.compile(r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（）\[\]【】<>《》/\\|]+")
@@ -247,6 +248,48 @@ def prune_blocked_aliases(state: AgentState) -> None:
         row.aliases = [alias for alias in row.aliases if not alias_is_blocked(state, alias, row)]
 
 
+def _person_merge_fields(state: AgentState, name: str) -> tuple[str, str, str]:
+    row_key = _row_key(state, name)
+    row = state.bible.get(row_key) if row_key is not None else None
+    index = _character_index(state, name)
+    character = state.characters[index] if index is not None else None
+    role = (row.role if row is not None else "") or (
+        character.role if character is not None else ""
+    )
+    face = (row.face_lock if row is not None else "") or (
+        character.l1_prompt if character is not None else ""
+    )
+    gender = (
+        row.gender
+        if row is not None and row.gender in {"male", "female"}
+        else infer_gender(name=name, role=role, face_lock=face)
+    )
+    function = (row.narrative_function if row is not None else "") or infer_narrative_function(
+        name=name, role=role
+    )
+    return role, gender, function
+
+
+def _alias_merge_allowed(state: AgentState, alias: str, canonical: str) -> bool:
+    """Refuse a merge that would fold two incompatible people into one row."""
+    alias_known = _character_index(state, alias) is not None or _row_key(state, alias) is not None
+    canonical_known = (
+        _character_index(state, canonical) is not None or _row_key(state, canonical) is not None
+    )
+    if not alias_known or not canonical_known:
+        return True
+    role_a, gender_a, function_a = _person_merge_fields(state, alias)
+    role_b, gender_b, function_b = _person_merge_fields(state, canonical)
+    return identities_compatible(
+        gender_a=gender_a,
+        gender_b=gender_b,
+        function_a=function_a,
+        function_b=function_b,
+        role_a=role_a,
+        role_b=role_b,
+    )
+
+
 def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
     """Merge one alias into its canonical character, keeping the person alive.
 
@@ -266,6 +309,8 @@ def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
     canonical_index = _character_index(state, canonical)
     alias_row_key = _row_key(state, alias)
     canonical_row_key = _row_key(state, canonical)
+    if not _alias_merge_allowed(state, alias, canonical):
+        return False
     if alias_index is None and alias_row_key is None:
         # The alias was only a reconcile spelling. If its canonical row is
         # already present, record the alias so plan names can resolve to it.

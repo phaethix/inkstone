@@ -150,9 +150,11 @@ from core.comic.visual_bible import (
     default_outfit_for_era,
     deterministic_outfit_lock,
     format_identity_line,
+    identities_compatible,
     infer_gender,
     infer_narrative_function,
     infer_stage_from_text,
+    is_generic_fallback_outfit,
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_violates_era,
@@ -6869,6 +6871,8 @@ def _derive_bible_rows(
                 era=state.era,
                 style_guide=state.style_guide,
                 forbidden=state.era_forbidden_wardrobe,
+                role=character.role,
+                narrative_function=function,
             ),
             role=character.role,
             gender=gender,
@@ -6877,7 +6881,11 @@ def _derive_bible_rows(
             source=source,
         )
         previous = state.bible.get(character.name) or _matching_bible_character(
-            state.bible, character.name, role=character.role
+            state.bible,
+            character.name,
+            role=character.role,
+            gender=gender,
+            narrative_function=function,
         )
         if previous is not None:
             previous_age = _age_from_text(previous.face_lock)
@@ -6951,6 +6959,7 @@ def _derive_bible_rows(
         rows[character.name] = row
     state.bible = rows
     _sanitize_bible_looks(state)
+    _assign_distinct_outfit_fallbacks(state)
     prune_blocked_aliases(state)
 
 
@@ -7056,6 +7065,7 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             established_outfit = (
                 row.name in state.established_bible_names
                 and not _is_placeholder_lock(row.outfit_lock)
+                and not is_generic_fallback_outfit(row.outfit_lock)
                 and not outfit_violates_era(
                     row.outfit_lock,
                     era=state.era,
@@ -7241,7 +7251,31 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                 era=state.era,
                 style_guide=state.style_guide,
                 forbidden=state.era_forbidden_wardrobe,
+                role=row.role,
+                narrative_function=row.narrative_function,
             )
+        elif (
+            is_generic_fallback_outfit(row.outfit_lock)
+            and row.name not in state.established_bible_names
+        ):
+            grounded = next(
+                (
+                    value
+                    for value in row.stage_outfits.values()
+                    if value
+                    and not is_generic_fallback_outfit(value)
+                    and not _is_placeholder_lock(value)
+                    and not outfit_violates_era(
+                        value,
+                        era=state.era,
+                        style_guide=state.style_guide,
+                        forbidden=state.era_forbidden_wardrobe,
+                    )
+                ),
+                "",
+            )
+            if grounded:
+                row.outfit_lock = grounded
 
 
 _PERIOD = re.compile(
@@ -7314,6 +7348,7 @@ async def _build_bible(state: AgentState, chat) -> str:
     _derive_bible_rows(state, source="reconcile")
     _apply_recon_stages(state, recon.canons)
     _sanitize_bible_looks(state)
+    _assign_distinct_outfit_fallbacks(state)
 
     pending = [f"{merge.alias}/{merge.canonical}" for merge in merges if merge.confidence != "high"]
     if pending:
@@ -7391,26 +7426,73 @@ def _matching_bible_character(
     *,
     role: str = "",
     narrative_function: str = "",
+    gender: str = "",
 ) -> BibleCharacter | None:
     key = _matching_bible_key(
-        bible, name, aliases, role=role, narrative_function=narrative_function
+        bible,
+        name,
+        aliases,
+        role=role,
+        narrative_function=narrative_function,
+        gender=gender,
     )
     return bible.get(key) if key is not None else None
 
 
-def _bible_row_fields(row: BibleCharacter | dict) -> tuple[str, list[str], str, str]:
+def _bible_row_fields(row: BibleCharacter | dict) -> tuple[str, list[str], str, str, str]:
     if isinstance(row, BibleCharacter):
         return (
             row.name,
             list(row.aliases),
             row.role,
             row.narrative_function,
+            row.gender,
         )
     return (
         str(row.get("name") or ""),
         [str(item) for item in row.get("aliases") or [] if str(item).strip()],
         str(row.get("role") or ""),
         str(row.get("narrative_function") or ""),
+        str(row.get("gender") or ""),
+    )
+
+
+def _row_identity(
+    name: str,
+    role: str = "",
+    aliases: list[str] | None = None,
+    narrative_function: str = "",
+    gender: str = "",
+) -> tuple[str, str, str]:
+    function = (narrative_function or "").strip() or infer_narrative_function(name=name, role=role)
+    locked_gender = gender if gender in {"male", "female"} else infer_gender(name=name, role=role)
+    slot = _cast_identity_slot(name, role, aliases, function)
+    return slot, locked_gender, function
+
+
+def _rows_compatible(
+    left: BibleCharacter | dict,
+    *,
+    name: str,
+    role: str = "",
+    aliases: list[str] | None = None,
+    narrative_function: str = "",
+    gender: str = "",
+) -> bool:
+    row_name, row_aliases, row_role, row_function, row_gender = _bible_row_fields(left)
+    slot_a, gender_a, function_a = _row_identity(
+        row_name, row_role, row_aliases, row_function, row_gender
+    )
+    slot_b, gender_b, function_b = _row_identity(name, role, aliases, narrative_function, gender)
+    return identities_compatible(
+        gender_a=gender_a,
+        gender_b=gender_b,
+        function_a=function_a,
+        function_b=function_b,
+        role_a=row_role,
+        role_b=role,
+        slot_a=slot_a,
+        slot_b=slot_b,
     )
 
 
@@ -7418,17 +7500,19 @@ def _cast_identity_slot(
     name: str, role: str = "", aliases: list[str] | None = None, narrative_function: str = ""
 ) -> str:
     """A unique returning-cast slot, or empty when the person is a new extra."""
+    own_name = strip_possessive_mentions(name).strip()
+    own_role = strip_possessive_mentions(role)
     blob = strip_possessive_mentions(
         " ".join(part for part in (name, role, narrative_function, *(aliases or ())) if part)
     )
     folded = blob.casefold()
-    own_name = strip_possessive_mentions(name).strip()
+    head = f"{own_name} {own_role}".casefold()
     if _is_literary_identity(name, role) or own_name in {"作家", "小说家"}:
         return "literary"
-    if re.search(r"(?i)\bjohn\b|约翰|butler|servant|男仆|忠仆|管家", blob):
+    if re.search(r"(?i)\bjohn\b|约翰|butler|servant|男仆|忠仆|管家", f"{head} {folded}"):
         return "servant"
-    if own_name in {"母亲", "妈妈", "mother"} or (
-        re.search(r"(?i)\b(?:mother|widow)\b|母亲|寡妇", folded)
+    if own_name in {"母亲", "妈妈", "mother", "寡妇", "widow"} or (
+        re.search(r"(?i)\b(?:mother|widow)\b|母亲|寡妇", head)
         and own_name not in {"她", "我"}
         and "同学" not in folded
         and "classmate" not in folded
@@ -7437,7 +7521,7 @@ def _cast_identity_slot(
     if (
         own_name in {"她", "我", "narrator"}
         or narrative_function in {"letter_writer", "narrator"}
-        or re.search(r"(?i)narrator|叙述者|letter.?writer|写信", folded)
+        or re.search(r"(?i)narrator|叙述者|letter.?writer|写信", head)
     ):
         if "同学" in folded or "classmate" in folded:
             return ""
@@ -7452,15 +7536,26 @@ def _matching_identity_key(
     *,
     role: str = "",
     narrative_function: str = "",
+    gender: str = "",
 ) -> str | None:
     slot = _cast_identity_slot(name, role, aliases, narrative_function)
     if not slot:
         return None
     matches: list[str] = []
     for key, row in bible.items():
-        row_name, row_aliases, row_role, row_function = _bible_row_fields(row)
-        if _cast_identity_slot(row_name or key, row_role, row_aliases, row_function) == slot:
-            matches.append(key)
+        row_name, row_aliases, row_role, row_function, _row_gender = _bible_row_fields(row)
+        if _cast_identity_slot(row_name or key, row_role, row_aliases, row_function) != slot:
+            continue
+        if not _rows_compatible(
+            row,
+            name=name,
+            role=role,
+            aliases=aliases,
+            narrative_function=narrative_function,
+            gender=gender,
+        ):
+            continue
+        matches.append(key)
     if len(matches) == 1:
         return matches[0]
     return None
@@ -7473,17 +7568,32 @@ def _matching_bible_key(
     *,
     role: str = "",
     narrative_function: str = "",
+    gender: str = "",
 ) -> str | None:
     wanted = _bible_match_keys(name, aliases)
     for key, row in bible.items():
-        row_name, row_aliases, _row_role, _row_function = _bible_row_fields(row)
+        row_name, row_aliases, row_role, row_function, row_gender = _bible_row_fields(row)
         row_name = row_name or key
         if wanted & _bible_match_keys(key, row_aliases) or wanted & _bible_match_keys(
             row_name, row_aliases
         ):
-            return key
+            if _rows_compatible(
+                row,
+                name=name,
+                role=role or row_role,
+                aliases=aliases,
+                narrative_function=narrative_function or row_function,
+                gender=gender or row_gender,
+            ):
+                return key
+            continue
     return _matching_identity_key(
-        bible, name, aliases, role=role, narrative_function=narrative_function
+        bible,
+        name,
+        aliases,
+        role=role,
+        narrative_function=narrative_function,
+        gender=gender,
     )
 
 
@@ -7494,7 +7604,13 @@ def _reuse_established_cast(state: AgentState) -> None:
     kept: list[CharacterAsset] = []
     seen: set[str] = set()
     for character in state.characters:
-        match = _matching_bible_character(state.bible, character.name, role=character.role)
+        match = _matching_bible_character(
+            state.bible,
+            character.name,
+            role=character.role,
+            gender=infer_gender(name=character.name, role=character.role),
+            narrative_function=infer_narrative_function(name=character.name, role=character.role),
+        )
         if match is not None:
             old = character.name
             if old != match.name:
@@ -7545,6 +7661,76 @@ def _keep_established_lock(existing: str, incoming: str) -> str:
     return incoming
 
 
+def _keep_outfit_lock(existing: str, incoming: str) -> str:
+    """Prefer a grounded outfit over a generic fallback; otherwise keep the lock."""
+    if (
+        is_generic_fallback_outfit(existing)
+        and incoming
+        and not is_generic_fallback_outfit(incoming)
+        and not _is_placeholder_lock(incoming)
+    ):
+        return incoming
+    return _keep_established_lock(existing, incoming)
+
+
+def _assign_distinct_outfit_fallbacks(state: AgentState) -> None:
+    """Give each fallback outfit a role-true lock that no other row already wears."""
+    used: set[str] = set()
+    pending: list[BibleCharacter] = []
+    for row in state.bible.values():
+        grounded = next(
+            (
+                value
+                for value in (row.stage_outfits or {}).values()
+                if value
+                and not is_generic_fallback_outfit(value)
+                and not _is_placeholder_lock(value)
+                and not outfit_violates_era(
+                    value,
+                    era=state.era,
+                    style_guide=state.style_guide,
+                    forbidden=state.era_forbidden_wardrobe,
+                )
+            ),
+            "",
+        )
+        established = row.name in state.established_bible_names
+        if (
+            grounded
+            and not established
+            and (
+                not row.outfit_lock
+                or _is_placeholder_lock(row.outfit_lock)
+                or is_generic_fallback_outfit(row.outfit_lock)
+            )
+        ):
+            row.outfit_lock = grounded
+        if established and row.outfit_lock and not _is_placeholder_lock(row.outfit_lock):
+            used.add(row.outfit_lock)
+            continue
+        if (
+            row.outfit_lock
+            and not _is_placeholder_lock(row.outfit_lock)
+            and not is_generic_fallback_outfit(row.outfit_lock)
+        ):
+            used.add(row.outfit_lock)
+            continue
+        pending.append(row)
+    for row in pending:
+        outfit = deterministic_outfit_lock(
+            row.name,
+            row.gender if row.gender in {"male", "female"} else "",
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+            role=row.role,
+            narrative_function=row.narrative_function,
+            used=used,
+        )
+        row.outfit_lock = outfit
+        used.add(outfit)
+
+
 def _merge_stage_locks(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
     merged = dict(existing or {})
     for key, value in (incoming or {}).items():
@@ -7567,12 +7753,21 @@ def _with_bible_aliases(row: BibleCharacter) -> BibleCharacter:
 
 def _merge_bible_character(existing: BibleCharacter, incoming: BibleCharacter) -> BibleCharacter:
     """Keep established identity locks; fill only missing fields from the new row."""
+    if not _rows_compatible(
+        existing,
+        name=incoming.name,
+        role=incoming.role,
+        aliases=incoming.aliases,
+        narrative_function=incoming.narrative_function,
+        gender=incoming.gender,
+    ):
+        return existing.model_copy(deep=True)
     merged = existing.model_copy(deep=True)
     if not _locked_gender(merged.gender) and _locked_gender(incoming.gender):
         merged.gender = incoming.gender
     merged.face_lock = _keep_established_lock(merged.face_lock, incoming.face_lock)
     merged.hair_lock = _keep_established_lock(merged.hair_lock, incoming.hair_lock)
-    merged.outfit_lock = _keep_established_lock(merged.outfit_lock, incoming.outfit_lock)
+    merged.outfit_lock = _keep_outfit_lock(merged.outfit_lock, incoming.outfit_lock)
     merged.stage_outfits = _merge_stage_locks(merged.stage_outfits, incoming.stage_outfits)
     merged.stage_hair = _merge_stage_locks(merged.stage_hair, incoming.stage_hair)
     merged.stage_faces = _merge_stage_locks(merged.stage_faces, incoming.stage_faces)
@@ -7639,6 +7834,15 @@ def _drop_merged_alias_rows(merged_bible: dict[str, BibleCharacter], state: Agen
                 merged_bible[owner] = kept
             owner_key = owner if owner in merged_bible else owner_key
         if owner_key and owner_key in merged_bible and owner_key != key:
+            if not _rows_compatible(
+                merged_bible[owner_key],
+                name=row.name or key,
+                role=row.role,
+                aliases=row.aliases,
+                narrative_function=row.narrative_function,
+                gender=row.gender,
+            ):
+                continue
             merged_bible[owner_key] = _merge_bible_character(merged_bible[owner_key], row)
             del merged_bible[key]
 
@@ -7664,6 +7868,7 @@ def persist_shared_bible(state: AgentState, parent: str | Path | None = None) ->
             incoming.aliases,
             role=incoming.role,
             narrative_function=incoming.narrative_function,
+            gender=incoming.gender,
         )
         if match is None:
             merged_bible[name] = incoming
@@ -7721,6 +7926,7 @@ def _load_shared_bible(parent: Path) -> dict:
                 incoming.aliases,
                 role=incoming.role,
                 narrative_function=incoming.narrative_function,
+                gender=incoming.gender,
             )
             if match is None:
                 merged["bible"][name] = incoming.model_dump(mode="json")
@@ -7755,6 +7961,7 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
             incoming.aliases,
             role=incoming.role,
             narrative_function=incoming.narrative_function,
+            gender=incoming.gender,
         )
         if match is None:
             state.bible[name] = incoming
