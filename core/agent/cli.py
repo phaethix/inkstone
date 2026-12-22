@@ -21,6 +21,7 @@ from core.agent.chapters import (
 )
 from core.agent.loop import fresh_state, run_comic_agent, status_text
 from core.agent.state import SCHEMA_VERSION, AgentState
+from core.agent.tools import persist_shared_bible, seed_shared_bible
 from core.api import get_chat_provider, get_image_provider
 from core.cli_generate import _default_scene, _missing_credentials_message, _providers_configured
 
@@ -244,6 +245,8 @@ def run_agent_command(args) -> int:
             ),
         )
         _apply_output_target(state, args)
+        if chapter is not None:
+            seed_shared_bible(state, out_dir)
         state.save(path)
 
     if args.answer and state.status != "awaiting_user":
@@ -295,6 +298,8 @@ def run_agent_command(args) -> int:
         print(state.pending_question)
         _write_chapter_index(out_dir, chapter, path, state)
         return 0
+    if chapter is not None and state.bible:
+        persist_shared_bible(state, out_dir)
     if state.export_path:
         print(f"wrote {state.export_path} ({state.export_format})")
     if state.review_path:

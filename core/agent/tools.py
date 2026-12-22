@@ -131,6 +131,7 @@ from core.agent.unlettered import (
     without_blank_claims,
 )
 from core.api.provider_error import ProviderHTTPError
+from core.comic.atomic import atomic_write_text
 from core.comic.export import ExportEngine
 from core.comic.interventions import append_intervention
 from core.comic.lettering_lang import (
@@ -144,6 +145,7 @@ from core.comic.visual_bible import (
     _age_from_text,
     _is_literary_identity,
     apply_stated_age_to_face_lock,
+    classify_era,
     default_outfit_for_era,
     deterministic_outfit_lock,
     format_identity_line,
@@ -151,6 +153,7 @@ from core.comic.visual_bible import (
     infer_narrative_function,
     infer_stage_from_text,
     normalize_face_lock,
+    outfit_has_modern_tokens,
     stage_for_grounded_age,
     stated_present_age,
     strip_age_expressions,
@@ -417,8 +420,9 @@ Actions:
   panel is still unreviewed. Do not re-render a panel that is already drawn.
   Do not call letter_pages, check_structure or export while a redraw is pending
   or while any panel is still unaccepted. Do not retry letter_pages after a
-  cannot letter refusal. After every panel is kept, call check_structure, then
-  letter_pages, then export.
+  cannot letter refusal. After every panel is kept, call letter_pages, then
+  export, then check_structure. Do not call check_structure before lettering
+  and export: the final structure report must include lettering and the export.
 - redraw_panel: draw a panel again when its review requested a redraw,
   or when note says why. Costs one image call. At most {max_redraws} redraws per panel.
 - resolve_alias: settle a cast-name pair. Pass alias, canonical, and
@@ -596,16 +600,22 @@ def _legible_text_demand(text: str) -> bool:
     return bool(_LEGIBLE_DEMAND_RE.search(text or ""))
 
 
-def _ungrounded_orphan(spec: PagePanelSpec) -> bool:
-    """A planned inset/filler with no action, source beat, or supported moment."""
+def _ungrounded_incomplete(spec: PagePanelSpec) -> bool:
+    """An incomplete panel with no supported source moment."""
     shot = spec.shot_decision
     if shot is None or shot.complete:
         return False
     if shot.source_ids:
         return False
     reason = (shot.disagreement or "").strip()
-    if reason and reason != "no supported source moment":
+    return not reason or reason == "no supported source moment"
+
+
+def _ungrounded_orphan(spec: PagePanelSpec) -> bool:
+    """A planned inset/filler with no action, source beat, or supported moment."""
+    if not _ungrounded_incomplete(spec):
         return False
+    shot = spec.shot_decision
     action = (spec.action or "").strip()
     beat = (spec.source_beat or (shot.source_beat if shot else "") or "").strip()
     if not action and not beat:
@@ -613,17 +623,17 @@ def _ungrounded_orphan(spec: PagePanelSpec) -> bool:
     return _is_inset_panel(spec) and (not action or not beat)
 
 
-def _drop_ungrounded_orphans(pages: ComicPagePlanSet) -> list[str]:
+def _drop_matching_panels(pages: ComicPagePlanSet, predicate) -> list[str]:
     planned = [spec for page in pages.pages for spec in page.panels]
-    orphans = [spec.panel_id for spec in planned if _ungrounded_orphan(spec)]
-    if not orphans or len(orphans) == len(planned):
+    matched = [spec.panel_id for spec in planned if predicate(spec)]
+    if not matched or len(matched) == len(planned):
         return []
     kept_pages = []
     dropped: list[str] = []
     for page in pages.pages:
         kept = []
         for spec in page.panels:
-            if _ungrounded_orphan(spec):
+            if predicate(spec):
                 dropped.append(spec.panel_id)
             else:
                 kept.append(spec)
@@ -632,6 +642,15 @@ def _drop_ungrounded_orphans(pages: ComicPagePlanSet) -> list[str]:
             kept_pages.append(page)
     pages.pages = kept_pages
     return dropped
+
+
+def _drop_ungrounded_orphans(pages: ComicPagePlanSet) -> list[str]:
+    return _drop_matching_panels(pages, _ungrounded_orphan)
+
+
+def _drop_ungrounded_incomplete(pages: ComicPagePlanSet) -> list[str]:
+    """After gap repair, prune panels that still have no drawable source span."""
+    return _drop_matching_panels(pages, _ungrounded_incomplete)
 
 
 def _neighbor_source_beat(page: ComicPagePlan, index: int) -> str:
@@ -646,7 +665,7 @@ def _neighbor_source_beat(page: ComicPagePlan, index: int) -> str:
 
 
 async def _resolve_ungrounded_orphans(
-    state: AgentState, pages: ComicPagePlanSet, chat
+    state: AgentState, pages: ComicPagePlanSet, chat, *, prune_ungrounded: bool = False
 ) -> list[str]:
     """Re-anchor filler insets to a sibling beat, then drop any still ungrounded."""
     reanchored: list[PagePanelSpec] = []
@@ -671,7 +690,9 @@ async def _resolve_ungrounded_orphans(
         for spec in reanchored:
             if spec.shot_decision and spec.shot_decision.grounded:
                 spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
-    dropped = _drop_ungrounded_orphans(pages)
+    dropped = (
+        _drop_ungrounded_incomplete(pages) if prune_ungrounded else _drop_ungrounded_orphans(pages)
+    )
     if dropped:
         known = {spec.panel_id for page in pages.pages for spec in page.panels}
         state.panels = [art for art in state.panels if art.panel_id in known]
@@ -4525,9 +4546,9 @@ def _young_stage_look(state: AgentState, name: str, value: str) -> bool:
             stage = (key or "").split("@", 1)[0].strip().lower()
             if stage in YOUNG and (stored or "").strip() == text:
                 return True
-    return (row.outfit_lock or "").strip() == text and _young_stage_keys(state, name) == set(
-        grounding.bible_stages(state, name)
-    )
+    young = _young_stage_keys(state, name)
+    stages = set(grounding.bible_stages(state, name))
+    return bool(young) and (row.outfit_lock or "").strip() == text and young == stages
 
 
 def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> PanelPerson:
@@ -5254,8 +5275,19 @@ def _era_wardrobe_line(state: AgentState, spec: PagePanelSpec) -> str:
     ]
     if not era and not forbidden:
         return ""
-    action = spec.shot_decision.action if spec.shot_decision is not None else spec.action
-    scene = f"{spec.setting_ref} {action}".casefold()
+    shot = spec.shot_decision
+    action = shot.action if shot is not None else spec.action
+    outfits = " ".join(
+        person.outfit for person in (shot.people.values() if shot else ()) if person.outfit
+    )
+    evidence = ""
+    if shot is not None:
+        evidence = " ".join(
+            str(fields.get("outfit") or "")
+            for fields in (shot.evidence or {}).values()
+            if isinstance(fields, dict)
+        )
+    scene = f"{spec.setting_ref} {action} {spec.source_beat} {outfits} {evidence}".casefold()
     # Clothing the scene itself states may stay even when the era list bans the
     # same garment category: the source for this panel is the authority.
     forbidden = [item for item in forbidden if item.casefold() not in scene]
@@ -5740,6 +5772,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if not object_crop and any(person.outfit for person in shot.people.values()):
         parts.append(_OUTFIT_LOCK)
         parts.append(_ERA_OUTFIT)
+    era_line = _era_wardrobe_line(state, spec)
+    if era_line:
+        parts.append(era_line)
+    if not object_crop and any(person.hair for person in shot.people.values()):
+        parts.append("keep each stated hair color exactly as written; do not drift hair color")
     scene = f"{setting} {action} {spec.setting_ref}"
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
@@ -5892,6 +5929,63 @@ def _png_data_url(path: Path) -> str:
 
 def _review_key(shot: ShotDecision, image: str) -> str:
     return hashlib.sha256((shot.inputs + image).encode()).hexdigest()
+
+
+def _hair_color_keys(text: str) -> set[str]:
+    found = set()
+    for word in re.findall(
+        r"\b(?:" + "|".join(_HAIR_COLOR_WORDS) + r")\b",
+        text or "",
+        flags=re.I,
+    ):
+        found.add(_HAIR_COLOR_ALIAS.get(word.casefold(), word.casefold()))
+    return found
+
+
+def _look_lock_issues(
+    state: AgentState, shot: ShotDecision, visible: list[VisiblePerson]
+) -> list[str]:
+    """Reject hair-color drift and anachronistic or wrong-culture wardrobe."""
+    issues: list[str] = []
+    seen: dict[str, VisiblePerson] = {}
+    for person in visible:
+        key = _inventory_name(person.name, shot, state)
+        if key is None and len(shot.people) == 1:
+            key = next(iter(shot.people))
+        if key:
+            seen[key] = person
+    era_blob = f"{state.era} {state.style_guide}"
+    historical = classify_era(state.era, state.style_guide) == "historical"
+    european = bool(_EUROPEAN_ERA.search(era_blob))
+    for name, person in shot.people.items():
+        observation = seen.get(name)
+        if observation is None:
+            continue
+        stated_hair = person.hair
+        row = bible_row(state, name)
+        if row and row.hair_lock and not stated_hair:
+            stated_hair = row.hair_lock
+        stated_colors = _hair_color_keys(stated_hair)
+        observed_colors = _hair_color_keys(observation.hair)
+        if stated_colors and observed_colors and stated_colors.isdisjoint(observed_colors):
+            issues.append(f"{name}: visible hair color contradicts the shot")
+        observed_outfit = observation.outfit or ""
+        if historical and outfit_has_modern_tokens(observed_outfit):
+            issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+        elif historical and re.search(r"(?i)\bmodern\b", observed_outfit):
+            issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+        if european and _WRONG_CULTURE_GARMENT.search(observed_outfit):
+            issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+        stated_outfit = person.outfit or (row.outfit_lock if row else "")
+        if (
+            stated_outfit
+            and observed_outfit
+            and _observation_shows_other_garment(
+                observed_outfit, person.model_copy(update={"outfit": stated_outfit})
+            )
+        ):
+            issues.append(f"{name}: visible outfit contradicts the stated outfit")
+    return list(dict.fromkeys(issues))
 
 
 def _stated_hair_color(state: AgentState, spec: PagePanelSpec | None) -> bool:
@@ -7086,6 +7180,7 @@ async def _build_bible(state: AgentState, chat) -> str:
         detail += f"; merged {', '.join(auto_merged)}"
     if pending:
         detail += f"; resolve_alias needed for {', '.join(pending)}"
+    persist_shared_bible(state)
     return detail
 
 
@@ -7108,6 +7203,116 @@ def _low_confidence_candidate(merge) -> AliasCandidate:
     )
 
 
+def _book_out_dir(state: AgentState, parent: str | Path | None = None) -> Path:
+    if parent is not None:
+        return Path(parent)
+    out = Path(state.out_dir)
+    if out.name.startswith("chapter_") and out.parent.name == "chapters":
+        return out.parent.parent
+    return out
+
+
+def persist_shared_bible(state: AgentState, parent: str | Path | None = None) -> Path | None:
+    """Write the book-level Visual Bible so later chapters can reuse it."""
+    if not state.bible:
+        return None
+    root = _book_out_dir(state, parent)
+    root.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "era": state.era,
+        "era_forbidden_wardrobe": list(state.era_forbidden_wardrobe),
+        "style_guide": state.style_guide,
+        "bible": {name: row.model_dump(mode="json") for name, row in state.bible.items()},
+    }
+    path = root / _SHARED_BIBLE_NAME
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return path
+
+
+def _load_shared_bible(parent: Path) -> dict:
+    path = parent / _SHARED_BIBLE_NAME
+    if path.is_file():
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = {}
+        if isinstance(payload, dict) and payload.get("bible"):
+            return payload
+    chapters = parent / "chapters"
+    if not chapters.is_dir():
+        return {}
+    merged: dict = {"bible": {}, "era": "", "era_forbidden_wardrobe": [], "style_guide": ""}
+    for state_path in sorted(chapters.glob("chapter_*/agent_state.json")):
+        try:
+            earlier = AgentState.load(state_path)
+        except Exception:  # noqa: BLE001 — a broken sibling checkpoint is skipped
+            continue
+        if earlier.era and not merged["era"]:
+            merged["era"] = earlier.era
+        if earlier.style_guide and not merged["style_guide"]:
+            merged["style_guide"] = earlier.style_guide
+        merged["era_forbidden_wardrobe"] = list(
+            dict.fromkeys([*merged["era_forbidden_wardrobe"], *earlier.era_forbidden_wardrobe])
+        )
+        for name, row in earlier.bible.items():
+            merged["bible"].setdefault(name, row.model_dump(mode="json"))
+    return merged if merged["bible"] else {}
+
+
+def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> None:
+    """Seed a later chapter from the shared book-level Visual Bible."""
+    payload = _load_shared_bible(_book_out_dir(state, parent))
+    if not payload:
+        return
+    if payload.get("era") and _is_placeholder_lock(state.era):
+        state.era = str(payload["era"])
+    if payload.get("style_guide") and not state.style_guide.strip():
+        state.style_guide = str(payload["style_guide"])
+    forbidden = [
+        item.strip()
+        for item in payload.get("era_forbidden_wardrobe") or []
+        if isinstance(item, str) and item.strip()
+    ]
+    state.era_forbidden_wardrobe = list(dict.fromkeys([*state.era_forbidden_wardrobe, *forbidden]))
+    for name, row in (payload.get("bible") or {}).items():
+        if name in state.bible:
+            continue
+        state.bible[name] = BibleCharacter.model_validate(row)
+
+
+def _startup_next_step(state: AgentState) -> str:
+    """A fresh run reads, extracts, locks the bible, then plans."""
+    if any(not chapter.read for chapter in state.chapters):
+        return "read_chapter"
+    if state.chapters and not state.read_text().strip():
+        return "read_chapter"
+    if state.read_text().strip() and not state.characters:
+        return "extract_cast"
+    missing_bible = bool(state.characters) and (
+        not state.bible or any(character.name not in state.bible for character in state.characters)
+    )
+    if missing_bible:
+        return "build_bible"
+    return "plan_pages"
+
+
+def _structure_covers_export(state: AgentState) -> bool:
+    if not state.export_path or state.structure is None:
+        return False
+    exported = next((check for check in state.structure.checks if check.name == "exported"), None)
+    lettering = next(
+        (check for check in state.structure.checks if check.name == "lettering_fidelity"),
+        None,
+    )
+    return bool(
+        exported
+        and exported.status == "pass"
+        and lettering
+        and lettering.status == "pass"
+        and state.structure.ok
+    )
+
+
 def production_next_step(state: AgentState) -> str:
     """The single next production tool the director should call."""
     if replacements := _unreviewed_redraws(state):
@@ -7119,17 +7324,17 @@ def production_next_step(state: AgentState) -> str:
     if redraws := _pending_redraws(state):
         return f"redraw_panel {redraws[0]}"
     if state.pages is None:
-        return "plan_pages"
+        return _startup_next_step(state)
     apply_user_panel_acceptance(state)
     blocked, _reason = _blocked_redraws(state)
     if blocked:
         return "ask_user how to resolve the blocked panels"
-    if state.structure is None:
-        return "check_structure"
     if not state.lettering:
         return "letter_pages"
     if not state.export_path:
         return "export"
+    if not _structure_covers_export(state):
+        return "check_structure"
     return "finish"
 
 
@@ -7180,7 +7385,7 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
     """A mixed plan protects ready art even when replan=true was requested."""
     gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     if state.partial_repair_used:
-        dropped = _drop_ungrounded_orphans(state.pages) if state.pages is not None else []
+        dropped = _drop_ungrounded_incomplete(state.pages) if state.pages is not None else []
         if dropped:
             known = {spec.panel_id for page in state.pages.pages for spec in page.panels}
             state.panels = [art for art in state.panels if art.panel_id in known]
@@ -7204,7 +7409,7 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
             )
         state.partial_repair_used = True
         if state.pages is not None:
-            await _resolve_ungrounded_orphans(state, state.pages, chat)
+            await _resolve_ungrounded_orphans(state, state.pages, chat, prune_ungrounded=True)
             specs = [spec for page in state.pages.pages for spec in page.panels]
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
     state.partial_repair_used = True
@@ -7212,7 +7417,7 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
         if spec.shot_decision and spec.shot_decision.grounded:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     if state.pages is not None:
-        await _resolve_ungrounded_orphans(state, state.pages, chat)
+        await _resolve_ungrounded_orphans(state, state.pages, chat, prune_ungrounded=True)
         specs = [spec for page in state.pages.pages for spec in page.panels]
         gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     for spec in gaps:
@@ -7664,6 +7869,7 @@ async def _compare_art(
     if report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
+    issues.extend(_look_lock_issues(state, camera, report.visible_people))
     if report.age_consistent is False and numeric_age_reject_is_spurious(
         camera, report.visible_people, state=state
     ):
@@ -8441,6 +8647,8 @@ def _false_budget_summary(state: AgentState, summary: str) -> bool:
 def _finish(state: AgentState, decision: Decision) -> str:
     if not state.export_path:
         return "export the comic before finish"
+    if not _structure_covers_export(state):
+        _check_structure(state)
     pending_redraw = _pending_redraws(state)
     if pending_redraw:
         return (
@@ -8515,6 +8723,35 @@ _ASK_HUMAN_RE = re.compile(
 )
 
 
+_STARTUP_ASK_RE = re.compile(
+    r"(?i)\b(?:read(?:ing)? (?:the |that |this |a )?(?:selected )?chapter|"
+    r"extract(?:ing)? (?:the )?cast|build(?:ing)? (?:the )?(?:visual )?bible|"
+    r"plan(?:ning)? (?:the )?pages|read_chapter|extract_cast|build_bible|"
+    r"plan_pages|unread)\b"
+)
+_HAIR_COLOR_ALIAS = {
+    "black": "black",
+    "dark": "black",
+    "brown": "brown",
+    "blond": "blonde",
+    "blonde": "blonde",
+    "golden": "blonde",
+    "red": "red",
+    "ginger": "red",
+    "auburn": "red",
+    "grey": "grey",
+    "gray": "grey",
+    "white": "white",
+    "silver": "white",
+}
+_WRONG_CULTURE_GARMENT = re.compile(
+    r"(?i)\b(?:frog[- ]buttons?|pankou|qipao|cheongsam|hanfu|mandarin[- ]collar)\b"
+    r"|盘扣|旗袍|汉服"
+)
+_EUROPEAN_ERA = re.compile(r"(?i)\b(?:europe(?:an)?|vienna|london|paris|western)\b")
+_SHARED_BIBLE_NAME = "visual_bible.json"
+
+
 _SCOPE_ASK_RE = re.compile(
     r"(?i)\b(?:remaining chapters?|more chapters?|other chapters?|all chapters?|"
     r"whole book|full[- ]book|entire book|partial book|rest of the (?:book|novel)|"
@@ -8554,11 +8791,31 @@ def _exhausted_redraw_blocker(state: AgentState) -> bool:
     return bool(blocked)
 
 
+def _startup_question(state: AgentState, question: str) -> str | None:
+    """Refuse a pause that only asks whether to run mandatory startup steps."""
+    if state.pages is not None:
+        return None
+    step = _startup_next_step(state)
+    if step not in {"read_chapter", "extract_cast", "build_bible", "plan_pages"}:
+        return None
+    if not _STARTUP_ASK_RE.search(question or ""):
+        return None
+    if _ASK_HUMAN_RE.search(question or "") and not re.search(
+        r"(?i)\b(?:read_chapter|extract_cast|build_bible|plan_pages|visual bible)\b",
+        question or "",
+    ):
+        return None
+    return f"ask_user refused: startup steps are mandatory and nothing is blocked. next: {step}."
+
+
 def _ask_user_audit(state: AgentState, question: str) -> str | None:
     """Reject a budget/panel stop whose premise the checkpoint contradicts."""
     q = (question or "").strip()
     if not q:
         return None
+    startup = _startup_question(state, q)
+    if startup is not None:
+        return startup
     scope = _premature_scope_question(state, q)
     if scope is not None:
         return scope
