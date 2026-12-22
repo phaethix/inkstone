@@ -6812,7 +6812,9 @@ def _derive_bible_rows(
             aliases=list(aliases.get(character.name, [])),
             source=source,
         )
-        previous = state.bible.get(character.name)
+        previous = state.bible.get(character.name) or _matching_bible_character(
+            state.bible, character.name
+        )
         if previous is not None:
             previous_age = _age_from_text(previous.face_lock)
             if present_age is None:
@@ -6866,7 +6868,16 @@ def _derive_bible_rows(
                         row.stage_hair[stage_key] = cleaned_hair
                     else:
                         row.stage_hair.pop(stage_key, None)
-            row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases]))
+            row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases, previous.name]))
+            if previous.name != character.name:
+                if previous.gender in {"male", "female"}:
+                    row.gender = previous.gender
+                if not _is_placeholder_lock(previous.face_lock):
+                    row.face_lock = previous.face_lock
+                if not _is_placeholder_lock(previous.hair_lock):
+                    row.hair_lock = previous.hair_lock
+                if not _is_placeholder_lock(previous.outfit_lock):
+                    row.outfit_lock = previous.outfit_lock
         # If the source states no hair for this stage, leave it unstated.
         rows[character.name] = row
     state.bible = rows
@@ -7219,17 +7230,157 @@ def _book_out_dir(state: AgentState, parent: str | Path | None = None) -> Path:
     return out
 
 
+_BIBLE_GLOSS = re.compile(r"\s*[\(（][^)）]*[\)）]")
+
+
+def _bible_base_name(name: str) -> str:
+    """Drop parenthetical role glosses so ``我（叙述者）`` matches ``我``."""
+    text = unicodedata.normalize("NFKC", name or "").strip()
+    stripped = _BIBLE_GLOSS.sub("", text).strip()
+    return stripped or text
+
+
+def _bible_match_keys(name: str, aliases: list[str] | None = None) -> set[str]:
+    keys = {normalize_name(name), normalize_name(_bible_base_name(name))}
+    for alias in aliases or ():
+        keys.add(normalize_name(alias))
+        keys.add(normalize_name(_bible_base_name(alias)))
+    keys.discard("")
+    return keys
+
+
+def _matching_bible_character(
+    bible: dict[str, BibleCharacter], name: str, aliases: list[str] | None = None
+) -> BibleCharacter | None:
+    key = _matching_bible_key(bible, name, aliases)
+    return bible.get(key) if key is not None else None
+
+
+def _matching_bible_key(
+    bible: dict[str, BibleCharacter] | dict[str, dict],
+    name: str,
+    aliases: list[str] | None = None,
+) -> str | None:
+    wanted = _bible_match_keys(name, aliases)
+    for key, row in bible.items():
+        if isinstance(row, BibleCharacter):
+            row_name = row.name or key
+            row_aliases = list(row.aliases)
+        else:
+            row_name = str(row.get("name") or key)
+            row_aliases = [str(item) for item in row.get("aliases") or [] if str(item).strip()]
+        if wanted & _bible_match_keys(key, row_aliases) or wanted & _bible_match_keys(
+            row_name, row_aliases
+        ):
+            return key
+    return None
+
+
+def _locked_gender(value: str | None) -> bool:
+    return (value or "").strip() in {"male", "female"}
+
+
+def _keep_established_lock(existing: str, incoming: str) -> str:
+    if not _is_placeholder_lock(existing):
+        return existing
+    return incoming
+
+
+def _merge_stage_locks(existing: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
+    merged = dict(existing or {})
+    for key, value in (incoming or {}).items():
+        if key not in merged or _is_placeholder_lock(merged.get(key)):
+            if not _is_placeholder_lock(value):
+                merged[key] = value
+    return merged
+
+
+def _with_bible_aliases(row: BibleCharacter) -> BibleCharacter:
+    aliases = [
+        item
+        for item in dict.fromkeys([*row.aliases, row.name, _bible_base_name(row.name)])
+        if item and item != row.name
+    ]
+    updated = row.model_copy(deep=True)
+    updated.aliases = aliases
+    return updated
+
+
+def _merge_bible_character(existing: BibleCharacter, incoming: BibleCharacter) -> BibleCharacter:
+    """Keep established identity locks; fill only missing fields from the new row."""
+    merged = existing.model_copy(deep=True)
+    if not _locked_gender(merged.gender) and _locked_gender(incoming.gender):
+        merged.gender = incoming.gender
+    merged.face_lock = _keep_established_lock(merged.face_lock, incoming.face_lock)
+    merged.hair_lock = _keep_established_lock(merged.hair_lock, incoming.hair_lock)
+    merged.outfit_lock = _keep_established_lock(merged.outfit_lock, incoming.outfit_lock)
+    merged.stage_outfits = _merge_stage_locks(merged.stage_outfits, incoming.stage_outfits)
+    merged.stage_hair = _merge_stage_locks(merged.stage_hair, incoming.stage_hair)
+    merged.stage_faces = _merge_stage_locks(merged.stage_faces, incoming.stage_faces)
+    if not merged.role.strip() and incoming.role.strip():
+        merged.role = incoming.role
+    if not merged.identity_line.strip() and incoming.identity_line.strip():
+        merged.identity_line = incoming.identity_line
+    aliases = [
+        item
+        for item in dict.fromkeys(
+            [
+                *merged.aliases,
+                incoming.name,
+                _bible_base_name(incoming.name),
+                *incoming.aliases,
+                _bible_base_name(merged.name),
+            ]
+        )
+        if item and item != merged.name
+    ]
+    merged.aliases = aliases
+    return merged
+
+
+def _read_shared_bible_file(root: Path) -> dict:
+    path = root / _SHARED_BIBLE_NAME
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def persist_shared_bible(state: AgentState, parent: str | Path | None = None) -> Path | None:
-    """Write the book-level Visual Bible so later chapters can reuse it."""
+    """Merge this chapter's Visual Bible into the book-level shared file."""
     if not state.bible:
         return None
     root = _book_out_dir(state, parent)
     root.mkdir(parents=True, exist_ok=True)
+    existing = _read_shared_bible_file(root)
+    merged_bible: dict[str, BibleCharacter] = {}
+    for name, raw in (existing.get("bible") or {}).items():
+        try:
+            merged_bible[name] = _with_bible_aliases(BibleCharacter.model_validate(raw))
+        except Exception:  # noqa: BLE001 — a broken shared row is skipped
+            continue
+    for name, row in state.bible.items():
+        incoming = _with_bible_aliases(row)
+        match = _matching_bible_key(merged_bible, name, incoming.aliases)
+        if match is None:
+            merged_bible[name] = incoming
+        else:
+            merged_bible[match] = _merge_bible_character(merged_bible[match], incoming)
+    existing_era = str(existing.get("era") or "")
+    existing_style = str(existing.get("style_guide") or "")
+    forbidden = [
+        item.strip()
+        for item in existing.get("era_forbidden_wardrobe") or []
+        if isinstance(item, str) and item.strip()
+    ]
     payload = {
-        "era": state.era,
-        "era_forbidden_wardrobe": list(state.era_forbidden_wardrobe),
-        "style_guide": state.style_guide,
-        "bible": {name: row.model_dump(mode="json") for name, row in state.bible.items()},
+        "era": existing_era if not _is_placeholder_lock(existing_era) else state.era,
+        "era_forbidden_wardrobe": list(dict.fromkeys([*forbidden, *state.era_forbidden_wardrobe])),
+        "style_guide": existing_style.strip() or state.style_guide,
+        "bible": {name: row.model_dump(mode="json") for name, row in merged_bible.items()},
     }
     path = root / _SHARED_BIBLE_NAME
     atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -7262,7 +7413,15 @@ def _load_shared_bible(parent: Path) -> dict:
             dict.fromkeys([*merged["era_forbidden_wardrobe"], *earlier.era_forbidden_wardrobe])
         )
         for name, row in earlier.bible.items():
-            merged["bible"].setdefault(name, row.model_dump(mode="json"))
+            incoming = _with_bible_aliases(row)
+            match = _matching_bible_key(merged["bible"], name, incoming.aliases)
+            if match is None:
+                merged["bible"][name] = incoming.model_dump(mode="json")
+                continue
+            existing_row = BibleCharacter.model_validate(merged["bible"][match])
+            merged["bible"][match] = _merge_bible_character(existing_row, incoming).model_dump(
+                mode="json"
+            )
     return merged if merged["bible"] else {}
 
 
@@ -7281,10 +7440,14 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
         if isinstance(item, str) and item.strip()
     ]
     state.era_forbidden_wardrobe = list(dict.fromkeys([*state.era_forbidden_wardrobe, *forbidden]))
-    for name, row in (payload.get("bible") or {}).items():
-        if name in state.bible:
+    for name, raw in (payload.get("bible") or {}).items():
+        incoming = _with_bible_aliases(BibleCharacter.model_validate(raw))
+        match = _matching_bible_key(state.bible, name, incoming.aliases)
+        if match is None:
+            state.bible[name] = incoming
             continue
-        state.bible[name] = BibleCharacter.model_validate(row)
+        # Shared locks win over a later chapter's unseeded local row.
+        state.bible[match] = _merge_bible_character(incoming, state.bible[match])
 
 
 def _startup_next_step(state: AgentState) -> str:
