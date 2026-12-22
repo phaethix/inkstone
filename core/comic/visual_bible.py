@@ -925,6 +925,20 @@ def _blob_has_marker(blob: str, markers: tuple[str, ...]) -> bool:
 
 
 _POSSESSIVE_MENTION_RE = re.compile(r"[^，,;；。！？\s]+的(?=[^，,;；。！？\s])")
+# Head-noun identity must ignore a related person named only as a modifier:
+# "son of the narrator" is the son, "the widow's suitor" is the suitor.
+_RELATIONAL_PERSON = (
+    r"narrators?|protagonists?|heroines?|heroes|hero|"
+    r"novelists?|writers?|authors?|letter[-\s]?writers?|"
+    r"mothers?|fathers?|parents?|widows?|"
+    r"sons?|daughters?|girls?|boys?|women|woman|men|man|child(?:ren)?|"
+    r"husbands?|wives|wife"
+)
+_EN_POSSESSIVE_RE = re.compile(rf"(?i)\b(?:the\s+)?(?:{_RELATIONAL_PERSON})(?:'s|’s)\b")
+_EN_RELATIONAL_TAIL_RE = re.compile(
+    rf"(?i)\b(?:for|of|to|about|when|from|by|with)\s+(?:the\s+)?"
+    rf"(?:[\w-]+\s+){{0,4}}(?:{_RELATIONAL_PERSON})\b"
+)
 
 
 def strip_possessive_mentions(text: str) -> str:
@@ -932,23 +946,13 @@ def strip_possessive_mentions(text: str) -> str:
 
     A role like ``作家的女邻居`` describes the neighbour, not the novelist.
     ``某人的母亲`` describes the mother, not the person named in the modifier.
+    ``The dead son of the narrator`` is the son, not the narrator.
     Marker matching must not read the possessive as this character's identity.
     """
     text = re.sub(r"(写信|读信|收信|看信)的", r"\1", text or "")
     text = re.sub(r"(?i)\bauthor of the letter\b", " ", text)
-    text = re.sub(r"(?i)\b(?:the\s+)?(?:novelist|writer|author)(?:'s|’s)\b", " ", text)
-    text = re.sub(
-        r"(?i)\b(?:for|of|to|about|when|from|by|with)\s+(?:the\s+)?"
-        r"(?:novelist|writer|author)\b",
-        " ",
-        text,
-    )
-    text = re.sub(
-        r"(?i)\b(?:of|to|for|with|about|from)\s+the\s+"
-        r"(?:mother|father|son|daughter|woman|man|girl|boy)\b",
-        " ",
-        text,
-    )
+    text = _EN_POSSESSIVE_RE.sub(" ", text)
+    text = _EN_RELATIONAL_TAIL_RE.sub(" ", text)
     text = re.sub(
         r"(?i)\b(?:to|for|with|of|at|from)\s+(?:him|her|them|his|their)\b",
         " ",
@@ -1158,10 +1162,66 @@ def infer_narrative_function(
     return "extra"
 
 
+_INCOMPATIBLE_NARRATIVE_FUNCTIONS = {
+    frozenset({"letter_reader", "letter_writer"}),
+    frozenset({"child", "parent"}),
+    frozenset({"child", "protagonist"}),
+    frozenset({"child", "servant"}),
+    frozenset({"child", "letter_reader"}),
+    frozenset({"child", "love_interest"}),
+    frozenset({"child", "letter_writer"}),
+    frozenset({"servant", "protagonist"}),
+    frozenset({"servant", "parent"}),
+    frozenset({"servant", "letter_writer"}),
+    frozenset({"servant", "love_interest"}),
+    frozenset({"parent", "protagonist"}),
+    frozenset({"parent", "letter_writer"}),
+    frozenset({"parent", "love_interest"}),
+}
+
+
 def narrative_functions_incompatible(a: str, b: str) -> bool:
-    """True when functions must not high-merge (reader vs writer)."""
-    pair = {(a or "").strip(), (b or "").strip()}
-    return pair == {"letter_reader", "letter_writer"}
+    """True when functions must not high-merge (reader vs writer, child vs parent)."""
+    left = (a or "").strip()
+    right = (b or "").strip()
+    if not left or not right or left == right:
+        return False
+    if left in {"extra"} or right in {"extra"}:
+        return False
+    return frozenset({left, right}) in _INCOMPATIBLE_NARRATIVE_FUNCTIONS
+
+
+def identities_compatible(
+    *,
+    gender_a: str = "",
+    gender_b: str = "",
+    function_a: str = "",
+    function_b: str = "",
+    role_a: str = "",
+    role_b: str = "",
+    slot_a: str = "",
+    slot_b: str = "",
+) -> bool:
+    """False when two rows are different people and must not merge or share aliases."""
+    if genders_conflict(gender_a, gender_b):
+        return False
+    if roles_incompatible(role_a, role_b):
+        return False
+    if narrative_functions_incompatible(function_a, function_b):
+        # The same narrator can be tagged child at 13 and letter_writer as the
+        # adult letter author. A different child is not that returning slot.
+        functions = {(function_a or "").strip(), (function_b or "").strip()}
+        narrator_a = slot_a == "narrator" or _role_is_narrator_identity(role_a)
+        narrator_b = slot_b == "narrator" or _role_is_narrator_identity(role_b)
+        if functions == {"child", "letter_writer"} and narrator_a and narrator_b:
+            return True
+        return False
+    return True
+
+
+def _role_is_narrator_identity(role: str) -> bool:
+    blob = strip_possessive_mentions(role or "")
+    return bool(re.search(r"(?i)narrator|叙述者|letter.?writer|写信", blob))
 
 
 def genders_conflict(a: str, b: str) -> bool:
@@ -1423,6 +1483,17 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
         for drop in keys:
             if drop == keep or drop not in bible.characters or keep not in bible.characters:
                 continue
+            keep_canon = bible.characters[keep]
+            drop_canon = bible.characters[drop]
+            if not identities_compatible(
+                gender_a=keep_canon.gender,
+                gender_b=drop_canon.gender,
+                function_a=keep_canon.narrative_function,
+                function_b=drop_canon.narrative_function,
+                role_a=keep_canon.role,
+                role_b=drop_canon.role,
+            ):
+                continue
             _merge_bible_canon(bible, keep, drop)
             _fold_character_row(state, drop, keep)
             mutated = True
@@ -1446,9 +1517,14 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
                 continue
             keep_canon = bible.characters[keep]
             drop_canon = bible.characters[drop]
-            if roles_incompatible(keep_canon.role, drop_canon.role):
-                continue
-            if genders_conflict(keep_canon.gender, drop_canon.gender):
+            if not identities_compatible(
+                gender_a=keep_canon.gender,
+                gender_b=drop_canon.gender,
+                function_a=keep_canon.narrative_function,
+                function_b=drop_canon.narrative_function,
+                role_a=keep_canon.role,
+                role_b=drop_canon.role,
+            ):
                 continue
             _merge_bible_canon(bible, keep, drop)
             _fold_character_row(state, drop, keep)
@@ -1467,8 +1543,8 @@ def _role_contains_any(role: str, markers: tuple[str, ...]) -> bool:
 
 def roles_incompatible(role_a: str, role_b: str) -> bool:
     """True when two role strings describe incompatible person identities."""
-    a = (role_a or "").strip()
-    b = (role_b or "").strip()
+    a = strip_possessive_mentions(role_a or "").strip()
+    b = strip_possessive_mentions(role_b or "").strip()
     if not a or not b:
         return False
     if a == b:
@@ -1489,6 +1565,10 @@ def roles_incompatible(role_a: str, role_b: str) -> bool:
         (_NOVELIST_ROLE_MARKERS, _COUNT_LOVER_ROLE_MARKERS),
         (_SERVANT_ROLE_MARKERS, _MASTER_ROLE_MARKERS),
         (_MASTER_ROLE_MARKERS, _SERVANT_ROLE_MARKERS),
+        (_CHILD_FUNCTION_MARKERS, _PARENT_FUNCTION_MARKERS),
+        (_PARENT_FUNCTION_MARKERS, _CHILD_FUNCTION_MARKERS),
+        (_CHILD_FUNCTION_MARKERS, _NOVELIST_ROLE_MARKERS),
+        (_NOVELIST_ROLE_MARKERS, _CHILD_FUNCTION_MARKERS),
     )
     return any(_pair(a, b, ma, mb) for ma, mb in incompatible_pairs)
 
@@ -1568,6 +1648,58 @@ _FEMALE_OUTFITS: tuple[str, ...] = (
     "a dark green tunic with a light sash",
     "a mustard vest over a white blouse and a brown skirt",
 )
+# Historical fallbacks stay period-shaped. A generic brown cardigan is not a
+# 1910s lock for a novelist, a neighbour, a widow, or a dead child.
+_HISTORICAL_MALE_OUTFITS: tuple[str, ...] = (
+    "a dark wool overcoat over a white shirt and dark trousers",
+    "a tailored wool suit with a waistcoat and dark trousers",
+    "a charcoal high-collar shirt with dark wool trousers",
+    "a navy wool jacket over a white shirt and dark trousers",
+    "a brown work jacket with dark trousers",
+    "a grey waistcoat over a white shirt and dark trousers",
+    "a dark green wool tunic with matching trousers",
+    "a black frock coat over a white shirt and dark trousers",
+)
+_HISTORICAL_FEMALE_OUTFITS: tuple[str, ...] = (
+    "a high-necked cream blouse with a long charcoal skirt",
+    "a navy wool jacket over a white blouse and a grey skirt",
+    "a dark wool walking dress with a high collar",
+    "a slate-blue blouse with a long dark skirt",
+    "a grey wool skirt with a white high-collar blouse",
+    "a faded blue blouse with a long dark skirt",
+    "a dark green wool dress with a light sash",
+    "a mustard waist over a white blouse and a brown skirt",
+)
+_CHILD_MALE_OUTFITS: tuple[str, ...] = (
+    "a dark wool child's jacket with short trousers",
+    "a navy child's sailor suit with a white collar",
+    "a grey child's shirt with dark knee trousers",
+    "a brown child's coat with dark shorts",
+)
+_CHILD_FEMALE_OUTFITS: tuple[str, ...] = (
+    "a plain dark child's dress with a white collar",
+    "a navy child's coat over a grey wool dress",
+    "a cream child's blouse with a dark skirt",
+    "a brown child's pinafore over a cream dress",
+)
+_WIDOW_OUTFITS: tuple[str, ...] = (
+    "a long dark high-necked mourning gown",
+    "a black wool dress with a high collar",
+    "a charcoal mourning dress with a dark shawl",
+    "a dark grey high-necked dress with a long skirt",
+)
+_SERVANT_MALE_OUTFITS: tuple[str, ...] = (
+    "formal dark livery with a wing collar",
+    "a black servant's jacket with dark trousers",
+    "a grey butler's waistcoat over a white shirt",
+    "a dark uniform coat with matching trousers",
+)
+_NOVELIST_MALE_OUTFITS: tuple[str, ...] = (
+    "a dark wool overcoat over a white shirt and a dark cravat",
+    "a tailored wool three-piece suit with a waistcoat",
+    "a charcoal morning coat over a white shirt and dark trousers",
+    "a navy wool jacket over a white shirt and a dark tie",
+)
 
 _VACUOUS_OUTFIT_RE = re.compile(
     r"(?i)\bno specific\b|\bnot specified\b|"
@@ -1646,6 +1778,74 @@ def outfit_violates_era(
     return False
 
 
+def _fallback_wardrobe(
+    gender: str = "",
+    *,
+    era: str = "",
+    style_guide: str = "",
+    role: str = "",
+    narrative_function: str = "",
+    name: str = "",
+) -> tuple[str, ...]:
+    """Pick a wardrobe that matches gender, era, and the character's own role."""
+    function = (narrative_function or "").strip() or infer_narrative_function(name=name, role=role)
+    blob = strip_possessive_mentions(f"{name} {role}")
+    historical = classify_era(era, style_guide) == "historical"
+    child = function == "child" or _blob_has_marker(blob, _CHILD_FUNCTION_MARKERS)
+    parent = function == "parent" or _blob_has_marker(blob, ("寡妇", "widow", "母亲", "mother"))
+    servant = function == "servant" or _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS)
+    novelist = function in {"protagonist", "letter_reader"} or _is_literary_identity(name, role)
+    if child:
+        return _CHILD_FEMALE_OUTFITS if gender == "female" else _CHILD_MALE_OUTFITS
+    if parent and gender != "male":
+        return _WIDOW_OUTFITS
+    if servant and gender != "female":
+        return _SERVANT_MALE_OUTFITS
+    if novelist and gender != "female":
+        return _NOVELIST_MALE_OUTFITS
+    if gender == "female":
+        return _HISTORICAL_FEMALE_OUTFITS if historical else _FEMALE_OUTFITS
+    # Unknown gender must not fall through to a skirt, dress, or blouse.
+    return _HISTORICAL_MALE_OUTFITS if historical else _MALE_OUTFITS
+
+
+def generic_fallback_outfits() -> frozenset[str]:
+    """Every deterministic fallback string, including era- and role-specific ones."""
+    groups = (
+        _DETERMINISTIC_OUTFITS,
+        _MALE_OUTFITS,
+        _FEMALE_OUTFITS,
+        _HISTORICAL_MALE_OUTFITS,
+        _HISTORICAL_FEMALE_OUTFITS,
+        _CHILD_MALE_OUTFITS,
+        _CHILD_FEMALE_OUTFITS,
+        _WIDOW_OUTFITS,
+        _SERVANT_MALE_OUTFITS,
+        _NOVELIST_MALE_OUTFITS,
+    )
+    return frozenset(item for group in groups for item in group)
+
+
+def is_generic_fallback_outfit(outfit: str) -> bool:
+    """True when ``outfit`` is one of the deterministic wardrobe anchors."""
+    return (outfit or "").strip() in generic_fallback_outfits()
+
+
+def _legal_wardrobe(
+    wardrobe: tuple[str, ...],
+    *,
+    era: str = "",
+    style_guide: str = "",
+    forbidden: list[str] | None = None,
+) -> tuple[str, ...]:
+    legal = tuple(
+        item
+        for item in wardrobe
+        if not outfit_violates_era(item, era=era, style_guide=style_guide, forbidden=forbidden)
+    )
+    return legal or wardrobe
+
+
 def deterministic_outfit_lock(
     name: str,
     gender: str = "",
@@ -1653,26 +1853,35 @@ def deterministic_outfit_lock(
     era: str = "",
     style_guide: str = "",
     forbidden: list[str] | None = None,
+    role: str = "",
+    narrative_function: str = "",
+    used: Iterable[str] | None = None,
 ) -> str:
     """A concrete, stable outfit anchor derived from the character name.
 
     A known gender picks from that gender's wardrobe, so a missing source
     description cannot dress a man in a skirt or a woman in his jacket.
-    When the era forbids a garment, the hash skips that entry.
+    Role and era pick a matching wardrobe, and ``used`` keeps two people in
+    the same bible from sharing one fallback. When the era forbids a garment,
+    the hash skips that entry.
     """
     digest = hashlib.sha256((name or "").encode("utf-8")).digest()
-    if gender == "female":
-        wardrobe = _FEMALE_OUTFITS
-    else:
-        # Unknown gender must not fall through to a skirt, dress, or blouse.
-        wardrobe = _MALE_OUTFITS
-    legal = tuple(
-        item
-        for item in wardrobe
-        if not outfit_violates_era(item, era=era, style_guide=style_guide, forbidden=forbidden)
+    wardrobe = _fallback_wardrobe(
+        gender,
+        era=era,
+        style_guide=style_guide,
+        role=role,
+        narrative_function=narrative_function,
+        name=name,
     )
-    choices = legal or wardrobe
-    return choices[digest[0] % len(choices)]
+    choices = _legal_wardrobe(wardrobe, era=era, style_guide=style_guide, forbidden=forbidden)
+    taken = {item.strip() for item in (used or ()) if isinstance(item, str) and item.strip()}
+    start = int.from_bytes(digest[:4], "big") % len(choices)
+    for offset in range(len(choices)):
+        candidate = choices[(start + offset) % len(choices)]
+        if candidate not in taken:
+            return candidate
+    return choices[start]
 
 
 def _default_outfit_lock(*, era: str = "", style_guide: str = "") -> str:
@@ -1821,11 +2030,20 @@ def _drop_incompatible_aliases(
         if is_illegal_character_name(alias):
             continue
         other_asset = state.characters.get(alias)
+        owner_gender = _gender_for_character(state, owner_key) if owner_key else "unknown"
+        owner_function = _narrative_function_for_character(state, owner_key) if owner_key else ""
         if (
             other_asset is not None
             and alias != owner_key
             and alias != owner_resolved
-            and roles_incompatible(other_asset.role or "", owner_role)
+            and not identities_compatible(
+                gender_a=owner_gender,
+                gender_b=_gender_for_character(state, alias),
+                function_a=owner_function,
+                function_b=_narrative_function_for_character(state, alias),
+                role_a=owner_role,
+                role_b=other_asset.role or "",
+            )
         ):
             continue
         if bible is not None:
@@ -1837,12 +2055,16 @@ def _drop_incompatible_aliases(
             incompatible_others = [
                 other
                 for other in other_claimants
-                if roles_incompatible(_role_for_character(state, other), owner_role)
+                if not identities_compatible(
+                    gender_a=owner_gender,
+                    gender_b=_gender_for_character(state, other),
+                    function_a=owner_function,
+                    function_b=_narrative_function_for_character(state, other),
+                    role_a=owner_role,
+                    role_b=_role_for_character(state, other),
+                )
             ]
-            if any(
-                _alias_loses_conflict(owner_role, _role_for_character(state, other))
-                for other in incompatible_others
-            ):
+            if incompatible_others:
                 continue
         kept.append(alias)
     return kept
@@ -2286,10 +2508,13 @@ def apply_reconcile(
             gender_canon = _gender_for_character(out, merge.canonical)
             fn_alias = _narrative_function_for_character(out, merge.alias)
             fn_canon = _narrative_function_for_character(out, merge.canonical)
-            if (
-                roles_incompatible(role_alias, role_canon)
-                or genders_conflict(gender_alias, gender_canon)
-                or narrative_functions_incompatible(fn_alias, fn_canon)
+            if not identities_compatible(
+                gender_a=gender_alias,
+                gender_b=gender_canon,
+                function_a=fn_alias,
+                function_b=fn_canon,
+                role_a=role_alias,
+                role_b=role_canon,
             ):
                 suggestion = suggestion_from_alias(merge.alias, merge.canonical, merge.reason)
                 _append_needs_review(out, suggestion)
