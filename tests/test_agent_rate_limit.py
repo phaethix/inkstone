@@ -138,13 +138,18 @@ def test_rate_limit_pauses_and_a_plain_cli_rerun_resumes(tmp_path, monkeypatch):
         row.get("kind") == "stop" and row.get("stop_reason") == "rate_limit" for row in trace
     )
 
-    # The provider is still rate limited for one decision; the next plain run
-    # continues from the same checkpoint without --fresh.
-    chat.decisions.append({"action": "ask_user", "question": "continue after the pause?"})
+    # The next plain run continues from the same checkpoint without --fresh.
+    chat.decisions.extend(
+        [
+            {"action": "letter_pages"},
+            {"action": "export", "export_format": "pdf"},
+            {"action": "check_structure"},
+            {"action": "finish", "summary": "resumed after rate limit"},
+        ]
+    )
     assert run_agent_command(args) == 0
     resumed = AgentState.load(path)
-    assert resumed.status == "awaiting_user"
-    assert resumed.pending_question == "continue after the pause?"
+    assert resumed.status == "completed"
     assert resumed.panels[0].path == paused.panels[0].path
     assert resumed.stop_reason == ""
 

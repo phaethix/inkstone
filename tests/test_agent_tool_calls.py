@@ -306,20 +306,19 @@ def test_legacy_forced_decide_path_still_runs(tmp_path):
         [
             {"action": "read_chapter", "chapter_index": 0},
             {"action": "extract_cast"},
-            {"action": "ask_user", "question": "stop"},
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=2)
 
-    assert state.status == "awaiting_user"
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
     assert state.chapters[0].read is True
     assert state.characters
-    assert chat.decide_calls == 3
+    assert chat.decide_calls == 2
     assert "extract_story_elements" in chat.offered
-    assert [row["action"] for row in _trace(tmp_path)] == [
+    assert [row["action"] for row in _trace(tmp_path) if row.get("kind") == "turn"] == [
         "read_chapter",
         "extract_cast",
-        "ask_user",
     ]
 
 
@@ -328,16 +327,16 @@ def test_legacy_worker_forced_decide_path_still_runs(tmp_path):
         supervisor=[
             {"action": "read_chapter", "chapter_index": 0},
             {"action": "delegate", "worker_role": "screenwriter", "task": "read one chapter"},
-            {"action": "ask_user", "question": "stop"},
         ],
         workers=[
             {"action": "read_chapter", "chapter_index": 0},
             {"action": "read_chapter", "done": True, "summary": "chapter already read"},
         ],
     )
-    state, _image = _run(tmp_path, chat, team=True)
+    state, _image = _run(tmp_path, chat, team=True, max_turns=2)
 
-    assert state.status == "awaiting_user"
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
     assert state.chapters[0].read is True
     handoff = state.handoffs[0]
     assert handoff.role == "screenwriter"
@@ -366,14 +365,13 @@ def test_worker_is_offered_only_its_role_tools(tmp_path):
                 "delegate",
                 {"worker_role": "screenwriter", "task": "try to ship the comic"},
             ),
-            ToolCall("ask_user", {"question": "stop"}),
         ],
         workers=[
             ToolCall("export", {"export_format": "pdf"}),
             ToolCall("report_done", {"summary": "refused"}),
         ],
     )
-    state, _image = _run(tmp_path, chat, team=True)
+    state, _image = _run(tmp_path, chat, team=True, max_turns=3)
 
     assert chat.worker_tools
     expected = {
@@ -402,7 +400,8 @@ def test_worker_is_offered_only_its_role_tools(tmp_path):
     assert refused and refused[0].tool == "export"
     # The supervisor still owns the full surface.
     assert len(chat.supervisor_tools[0]) == 15
-    assert state.status == "awaiting_user"
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
 
 
 def test_unknown_tool_and_invalid_arguments_are_observations_not_run_errors(tmp_path):
@@ -411,31 +410,29 @@ def test_unknown_tool_and_invalid_arguments_are_observations_not_run_errors(tmp_
             ToolCall("plot_twist", {"twist": "the antenna is a person"}),
             ToolCall("read_chapter", {"chapter_index": "zero"}),
             ToolCall("read_chapter", {"chapter_index": 0}),
-            ToolCall("ask_user", {"question": "stop"}),
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=3)
 
-    assert state.status == "awaiting_user"
-    assert state.stop_reason == ""
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
     assert state.error == ""
-    assert state.turns == 4
+    assert state.turns == 3
     assert any("unknown tool" in line for line in state.observations)
     assert any("invalid arguments for read_chapter" in line for line in state.observations)
     assert state.chapters[0].read is True
 
     history = state.recent_turns
-    assert [turn.refused for turn in history] == [True, True, False, False]
+    assert [turn.refused for turn in history] == [True, True, False]
     assert history[0].tool == "plot_twist" and history[0].arguments["twist"]
     assert history[1].tool == "read_chapter"
     assert history[1].arguments == {"chapter_index": "zero"}
 
-    rows = _trace(tmp_path)
+    rows = [row for row in _trace(tmp_path) if row.get("kind") == "turn"]
     assert [row["action"] for row in rows] == [
         "plot_twist",
         "read_chapter",
         "read_chapter",
-        "ask_user",
     ]
     assert rows[0].get("refused") is True
     assert rows[1].get("refused") is True
@@ -448,7 +445,6 @@ def test_unknown_tool_and_invalid_arguments_are_observations_not_run_errors(tmp_
         "plot_twist",
         "read_chapter",
         "read_chapter",
-        "ask_user",
     ]
 
 
@@ -457,17 +453,16 @@ def test_legacy_invalid_decide_payload_is_also_recoverable(tmp_path):
         [
             {"action": "plot_twist"},
             {"action": "read_chapter", "chapter_index": 0},
-            {"action": "ask_user", "question": "stop"},
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=2)
 
-    assert state.status == "awaiting_user"
-    assert state.stop_reason == ""
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
     assert state.error == ""
     assert any("invalid arguments for decide" in line for line in state.observations)
     assert state.chapters[0].read is True
-    assert [turn.refused for turn in state.recent_turns] == [True, False, False]
+    assert [turn.refused for turn in state.recent_turns] == [True, False]
 
 
 def test_transport_failure_still_stops_the_run_as_error(tmp_path):

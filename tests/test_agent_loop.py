@@ -204,13 +204,13 @@ def test_extract_before_read_is_refused_and_the_director_recovers(tmp_path):
         [
             {"action": "extract_cast"},
             {"action": "read_chapter", "chapter_index": 0},
-            {"action": "ask_user", "question": "stop"},
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=2)
     assert any("read a chapter" in line for line in state.observations)
     assert state.chapters[0].read is True
-    assert state.status == "awaiting_user"
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
 
 
 def test_ask_user_pauses_and_answer_resumes(tmp_path):
@@ -218,10 +218,9 @@ def test_ask_user_pauses_and_answer_resumes(tmp_path):
         [
             {"action": "ask_user", "question": "Merge 叶文洁 and 文洁?"},
             {"action": "read_chapter", "chapter_index": 0},
-            {"action": "ask_user", "question": "done"},
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=2)
     assert state.status == "awaiting_user"
     assert state.pending_question.startswith("Merge")
     resumed = asyncio.run(
@@ -235,7 +234,8 @@ def test_ask_user_pauses_and_answer_resumes(tmp_path):
     )
     assert resumed.chapters[0].read is True
     assert any(line.startswith("user:") for line in resumed.observations)
-    assert resumed.status == "awaiting_user"
+    assert resumed.status == "paused"
+    assert resumed.stop_reason == "turn_limit"
 
 
 def test_agent_command_reads_a_missing_book_as_agent(monkeypatch, capsys, tmp_path):

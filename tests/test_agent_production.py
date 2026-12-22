@@ -396,10 +396,9 @@ def test_ask_user_answer_resumes_and_is_traced(tmp_path):
         [
             {"action": "ask_user", "question": "Merge 祥子 and 骆驼祥子?"},
             {"action": "read_chapter", "chapter_index": 0},
-            {"action": "ask_user", "question": "done"},
         ]
     )
-    state, _image = _run(tmp_path, chat)
+    state, _image = _run(tmp_path, chat, max_turns=2)
     assert state.status == "awaiting_user"
     resumed = asyncio.run(
         run_comic_agent(
@@ -410,8 +409,9 @@ def test_ask_user_answer_resumes_and_is_traced(tmp_path):
             answer="keep them separate",
         )
     )
-    assert resumed.status == "awaiting_user"
-    assert resumed.stop_reason == ""
+    assert resumed.chapters[0].read is True
+    assert resumed.status == "paused"
+    assert resumed.stop_reason == "turn_limit"
     trace = (tmp_path / "agent_trace.jsonl").read_text(encoding="utf-8")
     assert '"kind":"answer"' in trace
 

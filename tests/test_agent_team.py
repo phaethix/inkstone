@@ -110,13 +110,13 @@ class TeamChat(ChatProvider):
         return shot_response(name, "叶文洁")
 
 
-def _run(tmp_path, chat, *, team=True, max_worker_turns=4, max_delegations=6):
+def _run(tmp_path, chat, *, team=True, max_worker_turns=4, max_delegations=6, max_turns=12):
     state = fresh_state(
         "叶文洁望着天线。",
         source_path="story.txt",
         out_dir=str(tmp_path),
         image_budget=4,
-        max_turns=12,
+        max_turns=max_turns,
         team_enabled=team,
         max_worker_turns=max_worker_turns,
         max_delegations=max_delegations,
@@ -213,19 +213,19 @@ def test_a_worker_cannot_export_even_when_it_asks(tmp_path):
                 "worker_role": "screenwriter",
                 "task": "try to ship",
             },
-            {"action": "ask_user", "question": "stop"},
         ],
         workers=[
             {"action": "export", "export_format": "pdf"},
             {"action": "plan_pages", "done": True, "summary": "export was refused"},
         ],
     )
-    state = _run(tmp_path, chat)
+    state = _run(tmp_path, chat, max_turns=3)
 
     assert state.export_path == ""
     assert state.handoffs[0].status == "completed"
     assert "screenwriter cannot use export" in " ".join(state.handoffs[0].observations)
-    assert state.status == "awaiting_user"
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
 
 
 def test_a_worker_turn_limit_is_not_a_run_stop(tmp_path):
@@ -236,20 +236,20 @@ def test_a_worker_turn_limit_is_not_a_run_stop(tmp_path):
                 "worker_role": "screenwriter",
                 "task": "keep reading",
             },
-            {"action": "ask_user", "question": "worker stopped; continue?"},
+            {"action": "extract_cast"},
         ],
         workers=[
             {"action": "read_chapter", "chapter_index": 0},
             {"action": "read_chapter", "chapter_index": 0},
         ],
     )
-    state = _run(tmp_path, chat, max_worker_turns=2)
+    state = _run(tmp_path, chat, max_worker_turns=2, max_turns=2)
 
     handoff = state.handoffs[0]
     assert handoff.status == "stopped"
     assert "worker turn limit" in handoff.reason
-    assert state.status == "awaiting_user"
-    assert state.stop_reason == ""
+    assert state.status == "paused"
+    assert state.stop_reason == "turn_limit"
 
 
 def test_team_flags_are_opt_in_and_validated():

@@ -103,8 +103,6 @@ def test_a_blocked_export_is_an_audited_gate(tmp_path):
 def test_a_paused_run_can_be_resumed_from_the_same_checkpoint(tmp_path):
     """agent_state + trace + review are one resume story, not three files."""
     first = [
-        {"action": "read_chapter", "chapter_index": 0},
-        {"action": "extract_cast"},
         {"action": "ask_user", "question": "continue?"},
     ]
     paused, _image = _run(tmp_path, ScriptedChat(first), budget=0)
