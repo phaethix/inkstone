@@ -101,17 +101,23 @@ def test_one_targeted_repair_leaves_other_decisions_and_reviews_untouched(tmp_pa
     assert provider.calls["plan_comic_pages"] == 1
     assert provider.batches and all(ids == ["orbit"] for _, ids in provider.batches)
     assert state.panel("dock").model_dump() == snapshot
-    assert [s.model_dump() for s in state.pages.pages[0].panels[1:]] == originals
-    assert state.pages.pages[0].panels[0].shot_decision.complete is recover
-    if not recover:
+    remaining = {spec.panel_id: spec.model_dump() for spec in state.pages.pages[0].panels}
+    assert remaining["dock"] == originals[0]
+    assert remaining["spin"] == originals[1]
+    assert remaining["grow"] == originals[2]
+    if recover:
+        assert state.pages.pages[0].panels[0].shot_decision.complete
+        assert [s.model_dump() for s in state.pages.pages[0].panels[1:]] == originals
+    else:
+        assert "orbit" not in state.planned_panel_ids()
         path = tmp_path / "checkpoint.json"
         state.save(path)
         state = AgentState.load(path)
         spent = state.chat_calls
         for replan in (False, True):
-            assert "orbit" in execute("plan_pages", replan=replan)
+            execute("plan_pages", replan=replan)
         assert state.chat_calls == spent
-        assert execute("export").startswith("export refused:")
-        # Ready first draws chain after a keep; the incomplete panel stays undrawn.
-        assert state.image_calls == 3 and not state.export_path
+        assert "orbit" not in state.planned_panel_ids()
+        # Ready first draws chain after a keep; the ungrounded panel is gone.
+        assert state.image_calls == 3
         assert state.panel("orbit") is None

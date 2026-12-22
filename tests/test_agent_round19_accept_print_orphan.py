@@ -625,7 +625,7 @@ def test_gap_repair_drops_a_remaining_ungrounded_orphan(tmp_path):
     assert "incomplete" not in result
 
 
-def test_actionful_incomplete_panel_stays_blocked_after_failed_repair(tmp_path):
+def test_actionful_incomplete_panel_is_dropped_after_failed_repair(tmp_path):
     state = _plan_state(tmp_path)
     ready = _grounded_panel(
         state,
@@ -682,6 +682,6 @@ def test_actionful_incomplete_panel_stays_blocked_after_failed_repair(tmp_path):
             return await super().chat_function_call(messages, tools, tool_choice, **kwargs)
 
     result = asyncio.run(tools._plan_pages(state, CountingChat(FailLocate(), state)))
-    assert "launch" in state.planned_panel_ids()
-    assert not state.pages.pages[0].panels[1].shot_decision.complete
-    assert "incomplete" in result
+    assert "launch" not in state.planned_panel_ids()
+    assert state.planned_panel_ids() == ["signal"]
+    assert "incomplete" not in result

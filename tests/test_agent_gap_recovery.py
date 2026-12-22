@@ -91,18 +91,20 @@ def test_missing_shots_leaves_one_retry_across_resume(tmp_path, recover):
         chat.fail = None
     result = repair(state, chat)
     assert state.partial_repair_used
-    ready, gap = state.pages.pages[0].panels
-    assert ready.model_dump() == plan["pages"][0]["panels"][0]
+    panels = state.pages.pages[0].panels
+    assert panels[0].model_dump() == plan["pages"][0]["panels"][0]
     assert state.panels[0].model_dump() == art
-    assert gap.shot_decision.complete is recover
     assert all(ids == ["steam"] for _, ids, _ in chat.calls)
-    if not recover:
-        assert "repair exhausted" in result
+    if recover:
+        assert panels[1].shot_decision.complete
+    else:
+        assert [panel.panel_id for panel in panels] == ["ice"]
+        assert "incomplete" not in result
         spent = state.chat_calls
-        assert "repair exhausted" in repair(state, chat)
+        repair(state, chat)
         assert state.chat_calls == spent
         tools._keep_existing_plans(state, state.pages)
-        assert "no repair was applied" in repair(state, chat)
+        assert repair(state, chat) == "planned panels: ice"
 
 
 @pytest.mark.parametrize(
@@ -137,8 +139,10 @@ def test_normal_unresolved_or_transport_failure_still_exhausts_repair(tmp_path, 
     state, chat = mixed_plan(tmp_path)
     chat.unsupported = failure is None
     chat.fail = failure
-    assert "repair exhausted" in repair(state, chat)
+    result = repair(state, chat)
     assert state.partial_repair_used
+    assert [panel.panel_id for panel in state.pages.pages[0].panels] == ["ice"]
+    assert "incomplete" not in result
 
 
 def test_only_an_unambiguous_row_array_is_normalized(tmp_path):

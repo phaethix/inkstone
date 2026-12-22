@@ -342,11 +342,11 @@ def _accepted_state(tmp_path):
     return state
 
 
-def test_kept_panels_advance_to_structure_before_lettering(tmp_path):
+def test_kept_panels_advance_to_lettering_before_export_and_structure(tmp_path):
     state = _accepted_state(tmp_path)
-    assert tools.production_next_step(state) == "check_structure"
-    tools._check_structure(state)
     assert tools.production_next_step(state) == "letter_pages"
+    assert tools._letter_pages(state).startswith("lettered ")
+    assert tools.production_next_step(state) == "export"
 
 
 def test_letter_pages_refusal_names_the_next_step_when_a_panel_is_unaccepted(tmp_path):

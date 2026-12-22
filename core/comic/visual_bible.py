@@ -581,7 +581,8 @@ _MODERN_WARDROBE_RE = re.compile(
     r"\b("
     r"hoodie|hoodies|sneakers|athleisure|zip-?up|jeans|t-?shirts?|"
     r"sweatpants|trainers|sportswear|sporty|tracksuit|converse|"
-    r"sports?\s*shoes|light\s+sports|sporty\s+jacket|athletic\s+wear"
+    r"sports?\s*shoes|light\s+sports|sporty\s+jacket|athletic\s+wear|"
+    r"track\s*jackets?|athletic\s+(?:track\s+)?jackets?|striped\s+athletic"
     r")\b",
     re.IGNORECASE,
 )
