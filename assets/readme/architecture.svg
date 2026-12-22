@@ -1,0 +1,197 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">Inkstone Director Loop and Architecture</title>
+  <desc id="arch-desc">Three-band architecture: the director control plane selects one production tool per turn; the tool chain runs from novel through Visual Bible, storyboard, VLM redraw loop, lettering, and export; evidence lands in the content-addressed store, checkpoint trail, and 19-metric eval.</desc>
+
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FCFAF5"/>
+      <stop offset="1" stop-color="#F5F1E9"/>
+    </linearGradient>
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="14" cy="14" r="1.2" fill="#2A3340" fill-opacity="0.45"/>
+    </pattern>
+    <clipPath id="card-clip">
+      <rect width="1200" height="640" rx="24"/>
+    </clipPath>
+    <clipPath id="stage1-clip">
+      <rect x="164" y="164" width="196" height="112" rx="14"/>
+    </clipPath>
+    <clipPath id="stage4-clip">
+      <rect x="796" y="164" width="172" height="112" rx="14"/>
+    </clipPath>
+    <filter id="soft-shadow" x="-12%" y="-16%" width="124%" height="140%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3.2" flood-color="#1B212C" flood-opacity="0.10"/>
+    </filter>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="7.2" markerHeight="7.2" orient="auto">
+      <path d="M 0.7 1.2 L 9.1 5 L 0.7 8.8 Z" fill="#6B6875"/>
+    </marker>
+    <marker id="arrow-vermilion" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M 0.7 1.2 L 9.1 5 L 0.7 8.8 Z" fill="#C0412B"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0.7 1.2 L 9.1 5 L 0.7 8.8 Z" fill="#8A8594"/>
+    </marker>
+  </defs>
+
+  <g clip-path="url(#card-clip)">
+    <rect width="1200" height="640" fill="url(#paper)"/>
+
+    <!-- Top band: Director control plane -->
+    <rect width="1200" height="118" fill="#1B212C"/>
+    <rect width="1200" height="118" fill="url(#dot-grid)"/>
+
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="36" y="42" fill="#9BA3B0" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" font-weight="580" letter-spacing="2">DIRECTOR LOOP · inkstone agent</text>
+      <rect x="36" y="54" width="44" height="3.5" rx="2" fill="#C0412B"/>
+      <text x="36" y="92" fill="#F0ECE4" font-size="15" font-weight="440">Model selects one production tool per turn; the deterministic loop enforces budgets, gates, and recovery.</text>
+
+      <g font-size="11" font-weight="600">
+        <rect x="700" y="28" width="92" height="24" rx="12" fill="#2A3340"/>
+        <text x="746" y="44" text-anchor="middle" fill="#F0ECE4">Budget Caps</text>
+
+        <rect x="800" y="28" width="96" height="24" rx="12" fill="#2A3340"/>
+        <text x="848" y="44" text-anchor="middle" fill="#F0ECE4">Human Gates</text>
+
+        <rect x="904" y="28" width="148" height="24" rx="12" fill="#2A3340"/>
+        <text x="978" y="44" text-anchor="middle" fill="#63D3BE">Resumable Checkpoint</text>
+
+        <rect x="1056" y="28" width="108" height="24" rx="12" fill="none" stroke="#3A6B6B" stroke-width="1.4"/>
+        <text x="1110" y="44" text-anchor="middle" fill="#9BA3B0">Optional --team</text>
+      </g>
+    </g>
+
+    <text x="36" y="148" fill="#8A8594" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="620" letter-spacing="2">PRODUCTION TOOL CHAIN</text>
+
+    <!-- Forward connectors -->
+    <g fill="none" stroke="#6B6875" stroke-width="1.6" marker-end="url(#arrow-slate)">
+      <path d="M140 220 H154"/>
+      <path d="M360 220 H374"/>
+      <path d="M560 220 H574"/>
+      <path d="M764 220 H786"/>
+      <path d="M968 220 H982"/>
+    </g>
+
+    <!-- Input badge -->
+    <g filter="url(#soft-shadow)">
+      <rect x="32" y="172" width="108" height="96" rx="14" fill="#1B212C"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="86" y="204" text-anchor="middle" fill="#63D3BE" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.6">TXT</text>
+      <text x="86" y="226" text-anchor="middle" fill="#F0ECE4" font-size="15" font-weight="700">Novel</text>
+      <text x="86" y="248" text-anchor="middle" fill="#9BA3B0" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">read_chapter</text>
+    </g>
+
+    <!-- Stage 1: Cast &amp; Visual Bible -->
+    <g filter="url(#soft-shadow)">
+      <rect x="164" y="164" width="196" height="112" rx="14" fill="#FFFFFF" stroke="#E3DDD1" stroke-width="1.4"/>
+    </g>
+    <g clip-path="url(#stage1-clip)">
+      <rect x="164" y="164" width="7" height="112" fill="#3A6B6B"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="186" y="188" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.4">01</text>
+      <text x="186" y="212" fill="#1B212C" font-size="15" font-weight="700">Cast &amp; Visual Bible</text>
+      <text x="186" y="236" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">extract_cast</text>
+      <text x="186" y="256" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">build_bible</text>
+    </g>
+
+    <!-- Stage 2: Storyboard &amp; Paint -->
+    <g filter="url(#soft-shadow)">
+      <rect x="384" y="164" width="176" height="112" rx="14" fill="#1B212C"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="404" y="188" fill="#63D3BE" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.4">02</text>
+      <text x="404" y="212" fill="#F0ECE4" font-size="15" font-weight="700">Storyboard &amp; Paint</text>
+      <text x="404" y="236" fill="#9BA3B0" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">plan_pages</text>
+      <text x="404" y="256" fill="#63D3BE" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">render_panel</text>
+    </g>
+
+    <!-- Stage 3: VLM Critique Loop -->
+    <g filter="url(#soft-shadow)">
+      <rect x="584" y="164" width="180" height="112" rx="14" fill="#FCECE8" stroke="#E39A8B" stroke-width="1.5"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="604" y="188" fill="#C0412B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.4">03</text>
+      <text x="604" y="212" fill="#C0412B" font-size="15" font-weight="700">VLM Critique Loop</text>
+      <text x="604" y="238" fill="#1B212C" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">review_panel</text>
+      <text x="604" y="258" fill="#6B6875" font-size="11">VLM quality gate</text>
+    </g>
+
+    <!-- Stage 4: Letter &amp; Verify -->
+    <g filter="url(#soft-shadow)">
+      <rect x="796" y="164" width="172" height="112" rx="14" fill="#FFFFFF" stroke="#C0412B" stroke-width="1.8"/>
+    </g>
+    <g clip-path="url(#stage4-clip)">
+      <rect x="796" y="164" width="7" height="112" fill="#1B212C"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="818" y="188" fill="#C0412B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.4">04</text>
+      <text x="818" y="212" fill="#1B212C" font-size="15" font-weight="700">Letter &amp; Verify</text>
+      <text x="818" y="236" fill="#6B6875" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">letter_pages</text>
+      <text x="818" y="256" fill="#6B6875" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">check_structure</text>
+    </g>
+
+    <!-- Output badge -->
+    <g filter="url(#soft-shadow)">
+      <rect x="992" y="172" width="176" height="96" rx="14" fill="#FCFAF5" stroke="#C0412B" stroke-width="1.8"/>
+    </g>
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <text x="1080" y="204" text-anchor="middle" fill="#C0412B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="1.4">OUTPUT</text>
+      <text x="1080" y="226" text-anchor="middle" fill="#1B212C" font-size="15" font-weight="700">Comic Output</text>
+      <text x="1080" y="248" text-anchor="middle" fill="#6B6875" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">export → PDF / CBZ / PNG</text>
+    </g>
+
+    <!-- Visual Bible lock pill, tied to stage 1 -->
+    <path d="M262 276 V290" fill="none" stroke="#3A6B6B" stroke-width="1.4"/>
+    <rect x="148" y="290" width="228" height="46" rx="12" fill="#EAF4F2" stroke="#3A6B6B" stroke-width="1.2"/>
+    <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="middle">
+      <text x="262" y="309" fill="#3A6B6B" font-size="10.5" font-weight="650">Cross-chapter visual_bible.json</text>
+      <text x="262" y="325" fill="#3A6B6B" font-size="10.5">face · outfit · era locks</text>
+    </g>
+
+    <!-- VLM redraw feedback loop: visible U from review_panel back to render_panel -->
+    <path d="M674 276 V314 Q674 328 660 328 H486 Q472 328 472 314 V284" fill="none" stroke="#C0412B" stroke-width="1.9" marker-end="url(#arrow-vermilion)"/>
+    <rect x="498" y="338" width="148" height="36" rx="12" fill="#FCECE8" stroke="#E39A8B" stroke-width="1.2"/>
+    <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="middle" fill="#C0412B" font-size="10" font-weight="650">
+      <text x="572" y="353">redraw_panel</text>
+      <text x="572" y="366">(within image budget)</text>
+    </g>
+
+    <!-- Dashed evidence arrows -->
+    <g fill="none" stroke="#8A8594" stroke-width="1.4" stroke-dasharray="4 5" marker-end="url(#arrow-muted)">
+      <path d="M216 382 V408"/>
+      <path d="M600 382 V408"/>
+      <path d="M984 382 V408"/>
+    </g>
+
+    <text x="36" y="428" fill="#8A8594" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="620" letter-spacing="2">AUDITABLE EVIDENCE &amp; OFFLINE EVAL</text>
+
+    <g filter="url(#soft-shadow)">
+      <rect x="32" y="444" width="368" height="164" rx="16" fill="#FFFFFF" stroke="#E3DDD1" stroke-width="1.4"/>
+      <rect x="416" y="444" width="368" height="164" rx="16" fill="#FFFFFF" stroke="#E3DDD1" stroke-width="1.4"/>
+      <rect x="800" y="444" width="368" height="164" rx="16" fill="#EAF4F2" stroke="#3A6B6B" stroke-width="1.5"/>
+    </g>
+
+    <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
+      <rect x="52" y="464" width="36" height="4" rx="2" fill="#1B212C"/>
+      <text x="52" y="496" fill="#1B212C" font-size="16" font-weight="720">Content-Addressed Store</text>
+      <text x="52" y="524" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13">cas/ + index/</text>
+      <text x="52" y="556" fill="#6B6875" font-size="13">Immutable panel and export artifacts.</text>
+      <text x="52" y="578" fill="#8A8594" font-size="12">Every drawn panel is hashed and replayable.</text>
+
+      <rect x="436" y="464" width="36" height="4" rx="2" fill="#1B212C"/>
+      <text x="436" y="496" fill="#1B212C" font-size="16" font-weight="720">Checkpoint &amp; Audit Trail</text>
+      <text x="436" y="524" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">agent_state.json · agent_trace.jsonl</text>
+      <text x="436" y="544" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">review/</text>
+      <text x="436" y="572" fill="#6B6875" font-size="13">Exact prompts, decisions, resume state.</text>
+
+      <rect x="820" y="464" width="36" height="4" rx="2" fill="#3A6B6B"/>
+      <text x="820" y="496" fill="#1B212C" font-size="16" font-weight="720">19-Metric Release Contract</text>
+      <text x="820" y="524" fill="#3A6B6B" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13">inkstone eval --strict</text>
+      <text x="820" y="556" fill="#3A6B6B" font-size="13">Evidence-only scoring.</text>
+      <text x="820" y="578" fill="#3A6B6B" font-size="13">absent ≠ pass</text>
+    </g>
+  </g>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="638.5" rx="23.25" fill="none" stroke="#E6E0D4" stroke-width="1.5"/>
+</svg>

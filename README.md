@@ -94,21 +94,8 @@ honest answer when a panel fails halfway through a long book. Inkstone is an
 </p>
 
 <p align="center">
-  <img src="assets/readme/pipeline.svg" width="100%" alt="Pipeline: Split → Extract → Board → Paint → Export" />
+  <img src="assets/readme/architecture.svg" width="100%" alt="Inkstone Director Loop and Architecture" />
 </p>
-
-```
-                         inkstone agent
-                               │
-                 tool(name, args)  ← one production tool per turn
-                 decide(action, args) on a legacy provider
-                               │
-   read ─ extract ─ bible ─ plan ─ render ─ review ─ redraw
-                               │
-                 letter ─ check_structure ─ export ─ finish
-                               │
-        cas/ + index/   review/   agent_state.json   runs.jsonl
-```
 
 The model chooses the next production tool; the loop enforces image, chat,
 turn, and wall-clock caps, human gates, and the resume checkpoint. Optional
