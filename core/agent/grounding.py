@@ -826,6 +826,32 @@ _NARRATOR_CAST_ALIASES = (
     "letter writer",
     "letter_writer",
     "the woman",
+    "the unknown woman",
+)
+_SERVANT_CAST_ALIASES = (
+    "butler",
+    "the butler",
+    "old butler",
+    "the old butler",
+    "old servant",
+    "the old servant",
+    "servant",
+    "John",
+    "老约翰",
+    "仆人",
+    "男仆",
+    "管家",
+)
+_MOVER_CAST_ALIASES = (
+    "movers",
+    "the movers",
+    "movers / men",
+    "the movers / men",
+    "moving men",
+    "the moving men",
+    "搬运夫",
+    "搬运工人",
+    "搬运",
 )
 
 
@@ -849,6 +875,28 @@ def _literary_bible_name(state: AgentState) -> str:
             _is_literary_identity(alias, "") or alias.strip() in {"作家", "小说家", "R", "R."}
             for alias in row.aliases
         ):
+            found.append(row.name)
+    unique = list(dict.fromkeys(found))
+    return unique[0] if len(unique) == 1 else ""
+
+
+def _servant_bible_name(state: AgentState) -> str:
+    """The unique butler / servant bible row, if the cast has exactly one."""
+    found: list[str] = []
+    for row in state.bible.values():
+        blob = f"{row.name} {row.role} {row.narrative_function} {' '.join(row.aliases)}"
+        if re.search(r"(?i)\bjohn\b|约翰|butler|servant|男仆|老仆|管家", blob):
+            found.append(row.name)
+    unique = list(dict.fromkeys(found))
+    return unique[0] if len(unique) == 1 else ""
+
+
+def _movers_bible_name(state: AgentState) -> str:
+    """The unique movers bible row, if the cast has exactly one."""
+    found: list[str] = []
+    for row in state.bible.values():
+        blob = f"{row.name} {row.role} {' '.join(row.aliases)}"
+        if re.search(r"(?i)\bmovers?\b|搬运", blob):
             found.append(row.name)
     unique = list(dict.fromkeys(found))
     return unique[0] if len(unique) == 1 else ""
@@ -942,6 +990,24 @@ def _name_index(state: AgentState) -> dict[str, str]:
             add(alias, narrator)
         add(narrator, narrator)
         add("陌生女人@十三岁", narrator)
+    servant = _servant_bible_name(state)
+    if servant:
+        for alias in _SERVANT_CAST_ALIASES:
+            key = normalize_name(alias)
+            existing = index.get(key)
+            if existing and existing != servant:
+                continue
+            add(alias, servant)
+        add(servant, servant)
+    movers = _movers_bible_name(state)
+    if movers:
+        for alias in _MOVER_CAST_ALIASES:
+            key = normalize_name(alias)
+            existing = index.get(key)
+            if existing and existing != movers:
+                continue
+            add(alias, movers)
+        add(movers, movers)
     # A row's own name always wins over another row's alias.
     for card in state.characters:
         if card.name and not is_placeholder_character_name(card.name):
@@ -2258,7 +2324,8 @@ def repair_incomplete_bound_shot(
     shot = spec.shot_decision
     if shot is None or not shot.grounded:
         return False
-    if shot.disagreement and not _outside_moment_only(shot.disagreement):
+    mismatch = _cast_mismatch_disagreement(shot.disagreement or "")
+    if shot.disagreement and not _outside_moment_only(shot.disagreement) and not mismatch:
         return False
     changed = False
     index = _name_index(state)
@@ -2294,26 +2361,40 @@ def repair_incomplete_bound_shot(
         )
         if classmate and classmate not in names:
             names.append(classmate)
-    if not shot.people and names and shot.source_ids:
+    if names and shot.source_ids and (not shot.people or mismatch):
+        for old in list(shot.people):
+            canonical = _canonical_name(old, index) or old
+            if canonical and canonical != old and canonical not in shot.people:
+                person = shot.people.pop(old)
+                person.label = canonical
+                shot.people[canonical] = person
         for name in names:
             canonical = _canonical_name(name, index) or name
             if not canonical or canonical in shot.people:
                 continue
             age, stage = _known_person_marks(state, canonical, shot.timeline)
             person = _fallback_person(canonical, shot, age=age, stage=stage)
+            if not person.stage:
+                person.stage = "adult"
             shot.people[canonical] = PanelPerson(
                 timeline=shot.timeline or spec.timeline or "present",
                 label=canonical,
-                stage=person.stage,
+                stage=person.stage or "adult",
                 age=person.age,
             )
         if shot.binding is None or not shot.binding.subjects:
             shot.binding = ShotBinding(subjects=[ActionSubject(name=name) for name in shot.people])
+        elif shot.binding is not None:
+            shot.binding = _canonicalize_binding(shot.binding, index) or shot.binding
         changed = True
     if not shot.action:
         shot.action = spec.action or shot.source_beat
         changed = True
-    recoverable = not shot.disagreement or _outside_moment_only(shot.disagreement)
+    recoverable = (
+        not shot.disagreement
+        or _outside_moment_only(shot.disagreement)
+        or _cast_mismatch_disagreement(shot.disagreement)
+    )
     if shot.people and shot.action and recoverable and (shot.source_ids or shot.source_beat):
         if shot.disagreement:
             shot.disagreement = ""
@@ -2768,28 +2849,65 @@ _BODY_NOUN = re.compile(
 )
 _OFFSCREEN_NOUN = re.compile(
     r"(?i)\b(?:handwriting|letters?|notes?|voice-?overs?|voices?|narrations?|"
-    r"narrators?|manuscripts?|words|scripts?|memories|recollections)\b"
-    r"|笔迹|手稿|旁白|画外音|来信"
+    r"narrators?|manuscripts?|words|scripts?|memories|recollections|"
+    r"doors?|doorways?|apartments?|rooms?|envelopes?|hall(?:way)?s?|"
+    r"houses?|homes?|stud(?:y|ies)|offices?|windows?|keys?)\b"
+    r"|笔迹|手稿|旁白|画外音|来信|门|房间|公寓|信封|走廊"
 )
+_ABSENCE_CLAUSE = re.compile(
+    r"(?i)\b(?:is not visible|are not visible|not visible|remains off-panel|"
+    r"remain off-panel|off-panel|offscreen|off-screen|not in frame|out of frame|"
+    r"behind (?:his|her|their) closed door)\b"
+)
+_POSSESSIVE_SKIP = re.compile(
+    r"(?i)^(?:\s+(?:the|a|an|his|her|their|closed|dark|wooden|empty|open|front|"
+    r"apartment|own|small|narrow|yellow|blue))+"
+)
+
+
+def _local_clause(text: str, start: int, end: int) -> str:
+    """The clause that contains this mention, split on sentence and semicolon breaks."""
+    blob = text or ""
+    left = 0
+    for match in re.finditer(r"[;；。.!?]", blob[:start]):
+        left = match.end()
+    right_match = re.search(r"[;；。.!?]", blob[end:])
+    right = end + right_match.start() if right_match else len(blob)
+    return blob[left:right]
+
+
+def _explicitly_absent(name: str, text: str, directory: dict | None = None) -> bool:
+    """True when the action names this person only to keep them out of frame."""
+    blob = text or ""
+    if not blob or not name:
+        return False
+    for label in _identity_labels(name, directory):
+        if not label or len(label) < 2:
+            continue
+        if label.isascii():
+            pattern = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)", re.I)
+        else:
+            pattern = re.compile(re.escape(label))
+        for match in pattern.finditer(blob):
+            if _ABSENCE_CLAUSE.search(_local_clause(blob, match.start(), match.end())):
+                return True
+    return False
 
 
 def _mention_kind(text: str, start: int, end: int) -> str:
     """A name that owns a body or a verb is on screen; a document possessive is not."""
+    if _ABSENCE_CLAUSE.search(_local_clause(text, start, end)):
+        return "offscreen"
     after = text[end:]
     possessive = re.match(r"(?:['’]s|的)", after)
     if possessive:
         rest = after[possessive.end() :]
-        word = re.match(
-            r"\s*(?:(?:the|a|an|ghostly|faint|small|visible)\s+)*([A-Za-z\u3400-\u9fff'-]+)",
-            rest,
-            re.I,
-        )
-        token = word.group(1) if word else ""
-        if token and _BODY_NOUN.search(token):
+        nearby = _POSSESSIVE_SKIP.sub(" ", rest[:48])
+        if _BODY_NOUN.search(nearby.split(",")[0][:32]):
             return "subject"
-        if token and _OFFSCREEN_NOUN.search(token):
+        if _OFFSCREEN_NOUN.search(nearby[:48]) or nearby.strip():
             return "offscreen"
-        return "subject"
+        return "offscreen"
     before = text[max(0, start - 48) : start]
     if re.search(
         r"(?i)(?:handwriting|voice-?over|narration|letter|note)\s+(?:of|by)\s+$",
@@ -2811,6 +2929,8 @@ def _mention_roles(label: str, text: str) -> list[str]:
 
 def depicted_role(name: str, text: str, directory: dict | None = None) -> str:
     """How ``name`` appears in the drawable action: subject, offscreen, or absent."""
+    if _explicitly_absent(name, text, directory):
+        return "offscreen"
     roles: list[str] = []
     for label in _identity_labels(name, directory):
         roles.extend(_mention_roles(label, text))
@@ -3943,6 +4063,17 @@ def _outside_moment_only(disagreement: str) -> bool:
     return bool(reasons) and all(_OUTSIDE_MOMENT in part for part in reasons)
 
 
+def _cast_mismatch_disagreement(disagreement: str) -> bool:
+    """True when binding names failed to stage, not when a different person was staged."""
+    text = disagreement or ""
+    if "Action subjects:" not in text or "staged subjects:" not in text:
+        return False
+    staging_only = re.search(r"staging only: \[([^\]]*)\]", text)
+    if staging_only and staging_only.group(1).strip():
+        return False
+    return "binding only:" in text
+
+
 def _restore_failed_out_of_moment_search(
     shot: ShotDecision, previous: ShotDecision | None, spec: PagePanelSpec
 ) -> bool:
@@ -4433,6 +4564,39 @@ def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> 
     if person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}:
         person.age = None
     return True
+
+
+def keep_past_girl_stage(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
+) -> bool:
+    """A past panel that calls the narrator ``the girl`` stays teen or child."""
+    timeline = _panel_timeline(spec, shot)
+    if timeline != "past":
+        return False
+    action = " ".join(filter(None, (spec.action, shot.action)))
+    if not re.search(r"(?i)\b(?:the|a)\s+girl\b|女孩|姑娘", action):
+        return False
+    narrator = _narrator_bible_name(state)
+    canonical = _canonical_look_name(state, name)
+    gender = person.gender or _character_gender(state, canonical)
+    if narrator and canonical != narrator and name != narrator:
+        return False
+    if gender == "male":
+        return False
+    wanted = "teen" if person.stage != "child" else "child"
+    if person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}:
+        wanted = stage_for_grounded_age(person.age)
+    changed = False
+    if person.stage != wanted:
+        person.stage = wanted
+        changed = True
+    if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
+        person.age = None
+        changed = True
+    if person.timeline != "past":
+        person.timeline = "past"
+        changed = True
+    return changed
 
 
 _PARENT_ROLE = re.compile(r"(?i)\b(?:mother|father|parent)\b|母亲|父亲|妈妈|爸爸")
@@ -5033,6 +5197,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 keep_planned_young_stage(state, spec, shot, name, person)
                 keep_grounded_young_stage(state, spec, shot, name, person)
                 keep_adult_only_stage(state, name, person)
+                keep_past_girl_stage(state, spec, shot, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
@@ -5045,6 +5210,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             keep_planned_young_stage(state, spec, shot, name, person)
             keep_grounded_young_stage(state, spec, shot, name, person)
             keep_adult_only_stage(state, name, person)
+            keep_past_girl_stage(state, spec, shot, name, person)
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         shot.inputs = fingerprint(state, spec, shot)
         spec.staged_roles = []
