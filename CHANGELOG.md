@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Hands-only crops ignore outfit and unknown-identity mismatches, and
+  stationery panels keep decorative cursive.** A hands-only or
+  hands-and-prop shot does not redraw for cuff/sleeve outfit notes or an
+  `unknown` inventory when only hands are visible. Letter, envelope,
+  manuscript, and stationery panels do not redraw for `wrong handwriting
+  script`, a Chinese opening line drawn as Western cursive, or a
+  readable-text complaint whose only content is illegible decorative
+  strokes. Speech bubbles, captions, and legible words or digits such as
+  `forty-one 10` still fail.
+- **Date-reading actions do not print the number, and period vest or tie
+  underlayers stay with a tailored jacket.** When a panel reads a date,
+  number, or headline, the prompt scrubs the literal number and asks for
+  blurred indistinct gray print with no legible numbers, digits, or words.
+  A vest, waistcoat, tie, or cravat under a 1900s jacket and collared shirt
+  is not an outfit contradiction.
+- **Surrounding context does not pollute a present-scene cast.** A person
+  who is neither in `panel.characters` nor visible in `panel.action` stays
+  out of `shot_decision.people`. A past-timeline teen narrator is not
+  injected into a present apartment or mail scene. `letter writer` does not
+  inherit novelist labels.
+- **`--pages N --full-chapter` keeps a panel floor and usable settings.**
+  The planner asks for at least `3 * N` panels, targets `4 * N`, and
+  retries once when a plan stops at the opening scene. Empty `()` and a
+  bare verb such as `stands` fall back to the scene location.
 - **Possessive and offscreen names stay out of the cast and the only-people
   lock.** `F.'s closed door` does not stage `F.`. An action that says a person
   is not visible, remains off-panel, or is behind a closed door drops that

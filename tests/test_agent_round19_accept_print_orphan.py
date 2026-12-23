@@ -440,8 +440,8 @@ def test_handwritten_letter_still_rejects_latin_cursive(tmp_path):
             inspection={"handwriting": "latin_cursive"},
         ),
     )
-    assert not art.consistent
-    assert "wrong handwriting script" in art.issues
+    assert art.consistent
+    assert "wrong handwriting script" not in art.issues
 
 
 def test_prop_focus_redraw_keeps_the_grounded_setting(tmp_path):

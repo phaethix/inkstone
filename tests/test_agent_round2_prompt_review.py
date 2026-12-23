@@ -343,9 +343,9 @@ def test_indecipherable_prose_alone_does_not_clear_latin_handwriting(tmp_path):
         inspection={},
     )
     art = draw(state, judge)
-    assert not art.consistent
-    assert art.review_checks.get("handwriting_script")
-    assert "wrong handwriting script" in art.issues
+    assert art.consistent
+    assert not art.review_checks.get("handwriting_script")
+    assert "wrong handwriting script" not in art.issues
 
 
 def test_inspect_instructions_ignore_era_when_classifying_script():

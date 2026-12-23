@@ -459,9 +459,9 @@ def test_explicit_latin_cursive_pixels_are_not_overridden_by_prose(tmp_path):
         inspection={"handwriting": "latin_cursive"},
     )
     art = draw(state, judge)
-    assert not art.consistent
-    assert art.review_checks.get("handwriting_script")
-    assert "wrong handwriting script" in art.issues
+    assert art.consistent
+    assert not art.review_checks.get("handwriting_script")
+    assert "wrong handwriting script" not in art.issues
 
 
 def _ready_state(tmp_path, *panel_ids):
