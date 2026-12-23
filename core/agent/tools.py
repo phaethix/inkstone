@@ -53,6 +53,7 @@ from core.agent.panel_review import (
     VisiblePerson,
     _inventory_name,
     _stage_visible,
+    action_background_extras,
     allowed_unnamed_people,
     appearance_conflict,
     atmosphere_defect,
@@ -61,6 +62,7 @@ from core.agent.panel_review import (
     has_unplanned_text,
     inspect_panel,
     inventory_issues,
+    is_action_background_extra,
     is_distant_atmosphere,
     is_reflection,
     keep_review_defect,
@@ -336,6 +338,10 @@ Report what is visible, not the intended age from the prompt.
 Transcribe every readable string in readable_text. Return [] for decorative
 unreadable marks, dense brush strokes and indecipherable handwriting that cannot
 be read as words. Overlay lettering is added later, not part of the art.
+When a panel depicts handwritten stationery, letters or envelopes, decorative or
+illegible cursive ink strokes on the paper are EXPECTED and MUST NOT be flagged
+as readable_text. Only flag actual legible words, letters, numbers, labels or
+speech bubbles.
 
 The panel's own time and each person's own stage are the authority:
 - A character's name or role label is an identifier, not this panel's age. A
@@ -386,11 +392,19 @@ Request a redraw when:
   Do not list a reflection in glass or a mirror as a person. In a wide or
   extreme-wide public venue, distant anonymous background figures are atmosphere,
   not extra people; still flag any unrequested foreground or focal person.
+- unnamed distant background extras described by the panel's own action, such as
+  movers, servants, passersby, a crowd, workers, passengers or a moving cart,
+  are NOT unauthorized cast extras. Do not set extra_person for those figures.
+  Still reject an unrequested foreground or focal person.
 - reconcile age and stage against the structured visible_people inventory. Do
   not reject a child-inventoried subject by claiming they were drawn as an adult.
 - readable characters on architectural fixtures, door plaques, signs or labels
   are defects, even when no paper or book is shown. Unreadable gibberish, blurry
   sign texture or weathered blank plaques are not readable text.
+- decorative or illegible cursive ink strokes on handwritten letters, envelopes
+  or stationery are expected paper texture. Do not flag those strokes as
+  readable_text. Flag only actual legible words, letters, numbers, labels or
+  speech bubbles.
 - Unlettered art must not contain readable text, dates, headlines or numbers.
   Do not demand a legible date, headline or other readable string on a printed
   prop such as a newspaper, book, sign or ticket. Unreadable printed marks are
@@ -1260,6 +1274,125 @@ _CJK_VISUAL_PHRASES = (
     ("昏暗", "dim"),
 )
 
+_CJK_IDENTITY_PHRASES = (
+    ("总是穿着孝服", "always wears mourning clothes"),
+    ("头发灰白", "gray-white hair"),
+    ("鬓角已经花白", "temples already graying"),
+    ("鬓角花白", "graying temples"),
+    ("身材颀长", "tall slender figure"),
+    ("小毛丫头", "young girl"),
+    ("橙色滑翔连体服", "orange gliding jumpsuit"),
+    ("银色竞速装", "silver racing suit"),
+    ("小个子", "short stature"),
+    ("白衬衫", "white shirt"),
+    ("卷曲", "curly"),
+    ("圆脸", "round face"),
+    ("孝服", "mourning clothes"),
+    ("灰白", "gray-white"),
+    ("鬓角", "temples"),
+    ("花白", "graying"),
+    ("一件旧罩衣", "an old smock"),
+    ("旧罩衣", "old smock"),
+    ("光泽年轻的头发", "glossy youthful hair"),
+    ("尖脸", "pointed face"),
+    ("男仆", "manservant"),
+    ("女仆", "maid"),
+    ("老仆", "old servant"),
+    ("仆人", "servant"),
+    ("颀长", "tall and slender"),
+)
+
+
+def _english_identity_look(text: str) -> str:
+    """Translate Visual Bible identity clauses and drop leftover CJK."""
+    blob = (text or "").strip()
+    if not blob:
+        return ""
+    cleaned = re.sub(r"[（(][^）)]*[\u3400-\u9fff][^）)]*[）)]", " ", blob)
+    for source, english in _CJK_IDENTITY_PHRASES:
+        cleaned = cleaned.replace(source, f" {english} ")
+    if _CJK_RUN.search(cleaned):
+        cleaned = _strip_raw_cjk(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*([,;:])\s*", r"\1 ", cleaned)
+    return cleaned.strip(" ,;:.-")
+
+
+_ELDERLY_NAME_RE = re.compile(r"(?i)\b(?:elder(?:ly)?|old servant)\b|老约翰|老仆|老人")
+_ELDERLY_FACE_CUES = {
+    "female": "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair",
+    "male": "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair",
+}
+
+
+def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> bool:
+    """True when this shot's stage or the person's name/role is elderly."""
+    stage = (person.stage or "").strip().casefold()
+    if stage in {"elder", "elderly"}:
+        return True
+    blob = " ".join(
+        part for part in (name, role, person.label, person.depicted_role, person.identity) if part
+    )
+    return bool(_ELDERLY_NAME_RE.search(blob))
+
+
+def _elderly_face_cue(person: PanelPerson) -> str:
+    if person.gender == "female":
+        return _ELDERLY_FACE_CUES["female"]
+    return _ELDERLY_FACE_CUES["male"]
+
+
+_POSSESSIVE_DOOR_RE = re.compile(
+    r"(?i)\b(?:[A-Za-z]\.?|[A-Za-z][\w.-]{1,40}|person [A-Z]\.?)"
+    r"(?:['’]s|\.'s|\.’s)\s+door\b"
+)
+_HALL_DOOR_RE = re.compile(
+    r"(?i)\b(?:hallway|corridor|across the hall|doorway|landing)\b|走廊|门厅|门口"
+)
+_DOOR_SHOT_RE = re.compile(r"(?i)\b(?:doors?|doorways?|hallway|corridor|hall)\b|门|走廊")
+_UNMARKED_DOOR_RULE = "plain unmarked wooden door with no nameplate or plaque"
+_CALENDAR_PROP = re.compile(
+    r"(?i)\b(?:calendars?|clocks?|signs?|plaques?|date blocks?|wall calendars?)\b"
+    r"|日历|挂钟|招牌|门牌"
+)
+_CALENDAR_RULE = (
+    "no readable numbers, letters, or labels — only abstract blank grid squares/tick marks"
+)
+
+
+def _scene_name_labels(state: AgentState, shot: ShotDecision | None = None) -> list[str]:
+    labels: list[str] = []
+    if shot is not None:
+        labels.extend(shot.people)
+        labels.extend(person.label for person in shot.people.values() if person.label)
+    for row in [*state.characters, *state.bible.values()]:
+        labels.append(row.name)
+        labels.extend(row.aliases)
+    return [label.strip() for label in labels if label and label.strip()]
+
+
+def _neutralize_possessive_refs(
+    text: str, state: AgentState, shot: ShotDecision | None = None
+) -> str:
+    """Drop character-name possessives so T2I does not paint a door nameplate."""
+    blob = text or ""
+    if not blob:
+        return blob
+    hall = bool(_HALL_DOOR_RE.search(blob))
+    door_repl = "the neighbor's apartment door" if hall else "the closed wooden door"
+    blob = _POSSESSIVE_DOOR_RE.sub(door_repl, blob)
+    labels = sorted(set(_scene_name_labels(state, shot)), key=len, reverse=True)
+    for label in labels:
+        escaped = re.escape(label)
+        blob = re.sub(
+            rf"(?i)(?<!\w){escaped}(?:\.)?(?:['’]s)\b",
+            "the neighbor's" if hall else "the",
+            blob,
+        )
+        blob = re.sub(rf"(?i)(?<!\w){escaped}\.(?:['’]s)\b", "the neighbor's", blob)
+    blob = re.sub(r"(?i)\bperson [A-Z](?:['’]s)\b", "the neighbor's", blob)
+    return re.sub(r"\s+", " ", blob).strip()
+
 
 def _cjk_visual_keywords(text: str) -> str:
     """Compose a short English visual clause from remaining Chinese cues."""
@@ -1530,6 +1663,12 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
             return (
                 f"named people in the image: {named}; "
                 "other figures only as the action stages them; no other people"
+            )
+        extras = action_background_extras(framed, action, shot.action, shot.setting)
+        if extras:
+            return (
+                f"foreground named characters are strictly: {named}; "
+                f"distant unnamed background {extras} in the action are allowed"
             )
         if wide_public_shot(shot, f"{framed} {action}", shot.setting):
             return (
@@ -5183,10 +5322,12 @@ def _appearance(
     reviewing: bool = False,
     face_visible: bool = True,
     distant: bool = False,
+    name: str = "",
+    role: str = "",
 ) -> str:
     parts = [f"timeline: {person.timeline}"]
     if person.depicted_role:
-        parts.append(f"depicted as: {person.depicted_role}")
+        parts.append(f"depicted as: {_english_identity_look(person.depicted_role)}")
     if person.focus:
         parts.append(f"shot focuses on this person's {person.focus}")
     if person.age is not None and not (
@@ -5209,14 +5350,21 @@ def _appearance(
             parts.append(_age_cue(person))
     if reviewing and person.gender in {"male", "female"}:
         parts.append(f"gender: {person.gender} (locked)")
+    elderly = _elderly_subject(person, name=name, role=role)
+    if elderly and not distant:
+        parts.append(_elderly_face_cue(person))
     fields = ("outfit",) if distant else ("face", "hair", "outfit")
     for field in fields:
-        value = getattr(person, field)
+        value = _english_identity_look(getattr(person, field) or "")
         if value:
             parts.append(f"{field}: {value}")
         elif reviewing and field == "hair":
             parts.append("hair: not stated (do not infer a color)")
-    return "; ".join(parts)
+        elif elderly and field == "face" and not distant:
+            parts.append(f"face: {_elderly_face_cue(person)}")
+        elif elderly and field == "hair" and not distant:
+            parts.append("hair: white-gray hair")
+    return "; ".join(part for part in parts if part)
 
 
 def _scene_place_terms(text: str) -> set[str]:
@@ -5665,12 +5813,44 @@ _READABLE_LATIN_RE = re.compile(r"[A-Za-z]{2,}")
 _READABLE_CJK_RE = re.compile(r"[\u3400-\u9fff]{2,}")
 
 
+_DECORATIVE_CURSIVE_RE = re.compile(
+    r"(?i)\b(?:clear |decorative |illegible |unreadable |dark[- ]ink )?"
+    r"(?:cursive(?: handwriting)?(?: lines| strokes)?|"
+    r"handwriting(?: lines| strokes)?|ink (?:lines|strokes)|decorative script)\b"
+)
+
+
+def _decorative_cursive_text(text: str) -> bool:
+    """Decorative cursive descriptions are paper texture, not readable words."""
+    blob = (text or "").strip()
+    if not blob or not _DECORATIVE_CURSIVE_RE.search(blob):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", blob)
+    if any(
+        _READABLE_LATIN_RE.search(item)
+        or _READABLE_CJK_RE.search(item)
+        or re.search(r"\d{2,}", item)
+        for item in quoted
+        if not _DECORATIVE_CURSIVE_RE.search(item)
+    ):
+        return False
+    remainder = _DECORATIVE_CURSIVE_RE.sub(" ", blob)
+    remainder = re.sub(
+        r"(?i)\b(?:clear|visible|dark|ink|lines?|strokes?|across|the|stationery|"
+        r"letter|envelope|paper|page|pages|on|with|and|of|a|an)\b",
+        " ",
+        remainder,
+    )
+    remainder = re.sub(r"[^A-Za-z0-9\u3400-\u9fff]+", "", remainder)
+    return not remainder
+
+
 def _readable_strings(lines: list[str] | None) -> list[str]:
     """Keep only strings a viewer can actually read as words."""
     kept = []
     for line in lines or []:
         text = (line or "").strip()
-        if not text or _MARK_DESCRIPTION_RE.search(text):
+        if not text or _MARK_DESCRIPTION_RE.search(text) or _decorative_cursive_text(text):
             continue
         if (
             _READABLE_LATIN_RE.search(text)
@@ -6405,10 +6585,16 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             if object_crop or hands_only:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
             else:
-                identity = (
-                    f"{tags[name]}{gender}; "
-                    f"{_appearance(visual, face_visible=visible, distant=distant)}"
+                row = bible_row(state, name)
+                role = row.role if row else visual.label
+                appearance = _appearance(
+                    visual,
+                    face_visible=visible,
+                    distant=distant,
+                    name=name,
+                    role=role,
                 )
+                identity = f"{tags[name]}{gender}; {appearance}"
             identities.append(identity)
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
@@ -6427,6 +6613,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     drawn_action = _one_scene_action(drawn_action)
     drawn_action = _drawable_scene_text(drawn_action, spec.action)
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
+    drawn_action = _neutralize_possessive_refs(drawn_action, state, shot)
+    drawn_setting = _neutralize_possessive_refs(drawn_setting, state, shot)
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = _drawable_scene_text(
         visual_text(neutral(drawn_setting)), spec.setting_ref, setting=True
@@ -6434,6 +6622,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), spec.action
     )
+    setting = _neutralize_possessive_refs(setting, state, shot)
+    action = _neutralize_possessive_refs(action, state, shot)
     if object_crop and not hands_crop:
         parts.append("no people, no figures in frame; scenery only")
     else:
@@ -6488,6 +6678,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(script_rule)
     if outdoor and _PUBLIC_SIGN_RULE not in correction:
         parts.append(_PUBLIC_SIGN_RULE)
+    scene_blob = f"{setting} {action} {spec.setting_ref} {spec.action}"
+    if _CALENDAR_PROP.search(scene_blob) and _CALENDAR_RULE not in correction:
+        parts.append(_CALENDAR_RULE)
+    if _DOOR_SHOT_RE.search(scene_blob) and _UNMARKED_DOOR_RULE not in correction:
+        parts.append(_UNMARKED_DOOR_RULE)
     if _FIXTURE_RULE not in correction:
         parts.append(_FIXTURE_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
@@ -6518,8 +6713,14 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     names = [person.label or name for name, person in cast.items() if not person.action_only]
     extra_names = [person.label or name for name, person in cast.items() if person.action_only]
     extra_tokens = spec.staged_roles
-    for person in cast.values():
-        parts.append(f"{person.identity}; {_appearance(person, face_visible=False)}")
+    for name, person in cast.items():
+        row = bible_row(state, name)
+        role = row.role if row else person.label
+        appearance = _appearance(person, face_visible=False, name=name, role=role)
+        parts.append(f"{person.identity}; {appearance}")
+    extras_in_action = action_background_extras(
+        spec.action, spec.setting_ref, spec.shot_decision.action if spec.shot_decision else ""
+    )
     if extra_names or extra_tokens:
         cast_line = f"named cast in this panel: {', '.join(names) or 'none'}"
         if extra_names:
@@ -6528,6 +6729,12 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
             cast_line += f"; the action also stages: {', '.join(extra_tokens)}"
         cast_line += "; do not add anyone else"
         parts.append(cast_line)
+    elif names and extras_in_action:
+        parts.append(
+            "foreground named characters are strictly: "
+            + ", ".join(names)
+            + f"; distant unnamed background {extras_in_action} in the action are allowed"
+        )
     elif names:
         parts.append(f"the only people in the image are: {', '.join(names)}")
     else:
@@ -6539,7 +6746,13 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         forbidden_outfits,
     )
     if setting:
-        parts.append(_drawable_scene_text(setting, spec.setting_ref, setting=True))
+        parts.append(
+            _neutralize_possessive_refs(
+                _drawable_scene_text(setting, spec.setting_ref, setting=True),
+                state,
+                spec.shot_decision,
+            )
+        )
     action = _without_style_bans(_art_only(_depicted_action(state, spec)), state.style_guide)
     if action:
         action = _one_scene_action(action)
@@ -6574,7 +6787,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     elif not ink_page and (writing or depicts_writing(f"{action} {spec.setting_ref}")):
         action = _blank_paper_wording(action)
         clean_note = _blank_paper_wording(clean_note)
-    action = _drawable_scene_text(action, spec.action)
+    action = _neutralize_possessive_refs(
+        _drawable_scene_text(action, spec.action), state, spec.shot_decision
+    )
     if action:
         parts.append(action)
     if clean_note:
@@ -6608,6 +6823,11 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if not writing and not blank_paper:
         suffix += ", no letters"
     suffix += f", {_WORDLESS_RULE}"
+    scene_blob = f"{spec.setting_ref} {spec.action} {action}"
+    if _CALENDAR_PROP.search(scene_blob):
+        suffix += f", {_CALENDAR_RULE}"
+    if _DOOR_SHOT_RE.search(scene_blob):
+        suffix += f", {_UNMARKED_DOOR_RULE}"
     parts.append(suffix)
     return _exclusive_paper_prompt(". ".join(parts), spec, note)
 
@@ -7232,14 +7452,18 @@ async def _review_image(
         )
         source_beat = _without_style_bans(spec.source_beat if spec else "", state.style_guide)
         draw_prompt = art.prompt
-    appearance = (
-        "\n".join(
-            f"- {person.label or name}: "
-            f"{_appearance(_review_person(state, name, person, shot), reviewing=True)}"
-            for name, person in cast.items()
+    appearance_lines = []
+    for name, person in cast.items():
+        row = bible_row(state, name)
+        role = row.role if row else person.label
+        reviewed = _appearance(
+            _review_person(state, name, person, shot),
+            reviewing=True,
+            name=name,
+            role=role,
         )
-        or "- (no named character in the panel spec)"
-    )
+        appearance_lines.append(f"- {person.label or name}: {reviewed}")
+    appearance = "\n".join(appearance_lines) or "- (no named character in the panel spec)"
     script = source_lettering_script(state.read_text() or state.source_text)
     characters_line = ", ".join(person.label or name for name, person in cast.items()) or "(none)"
     if spec and spec.staged_roles:
@@ -7250,6 +7474,11 @@ async def _review_image(
         and (staged_figure_count(action) or (not cast and body_part_visible(action)))
     ):
         characters_line += "; include every body part or unnamed figure the action stages"
+    extras = action_background_extras(action, setting, shot.action if shot else "")
+    if extras:
+        characters_line += (
+            f"; distant unnamed background {extras} described by the action are allowed"
+        )
     messages = [
         {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
         {
@@ -7993,7 +8222,9 @@ def _clean_bible_lock(field: str, value: str, style_guide: str = "") -> str:
         text = re.sub(r"\s+", " ", text).strip(" ,;.-")
     if _is_placeholder_lock(text):
         return ""
-    return strip_transient_look(field, text)
+    cleaned = strip_transient_look(field, text)
+    english = _english_identity_look(cleaned)
+    return english or cleaned
 
 
 def _sanitize_bible_looks(state: AgentState) -> None:
@@ -9603,8 +9834,20 @@ async def _compare_art(
         for person in report.visible_people
         if not is_reflection(person) and not _inventory_name(person.name, camera, state)
     ]
+    background_action = action_background_extras(camera.action, camera.setting)
     atmosphere_only = bool(
-        public_wide and extras and all(is_distant_atmosphere(person) for person in extras)
+        extras
+        and (
+            (public_wide and all(is_distant_atmosphere(person) for person in extras))
+            or (
+                background_action
+                and all(
+                    is_distant_atmosphere(person)
+                    or is_action_background_extra(person, f"{camera.action} {camera.setting}")
+                    for person in extras
+                )
+            )
+        )
     )
     if atmosphere_only:
         report.extra_person = False
@@ -9627,7 +9870,11 @@ async def _compare_art(
         for defect in inspection.defects
         if not _omitted_source_prop(defect, camera)
         and not _indecipherable_mark_defect(defect)
+        and not _decorative_cursive_text(defect)
         and not (public_wide and atmosphere_defect(defect))
+        and not (
+            action_background_extras(camera.action, camera.setting) and atmosphere_defect(defect)
+        )
         and not (printed_prop and not inspection.readable_text and _legible_text_demand(defect))
         and keep_review_defect(
             defect,

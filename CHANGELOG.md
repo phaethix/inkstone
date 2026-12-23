@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Visual Bible identity fields stay English, and elderly servants keep aged
+  faces.** `face_lock`, `hair_lock`, `outfit_lock`, stage looks and identity
+  lines are translated or stripped before T2I, so parenthetical Chinese such as
+  `(头发灰白)` never reaches the prompt. An `elder` stage or an elderly name/role
+  such as `老约翰` / `old servant` always adds English facial cues: elderly,
+  wrinkled, 60s-70s.
+- **Decorative letter cursive and calendar shots no longer fight the reviewer.**
+  Unreadable cursive ink strokes on handwritten stationery are expected paper
+  texture, not `readable_text`. Calendar, clock, sign, plaque and date-block
+  shots ask for abstract blank grids or tick marks with no readable numbers.
+- **Possessive door labels are neutralized.** `R.'s door` / `R's door` become a
+  neighbor's or closed wooden door, and hallway shots ask for a plain unmarked
+  door with no nameplate.
+- **A bare `observation_mismatch` no longer forces a redraw.** When cast, action
+  and people checks pass and no concrete defect is named, the panel is kept. A
+  genuine mismatch must name the field or subject.
+- **Action-staged background extras are allowed.** When the grounded action
+  names movers, servants, passersby, a crowd, workers or a moving cart, the
+  prompt no longer says those figures are banned, and review does not treat
+  them as unauthorized extras.
 - **Chinese action and setting stay drawable English.** `_strip_raw_cjk` no
   longer deletes grounded Chinese blocking into empty punctuation. Prompt
   assembly prefers the panel's English visual action or setting, translates

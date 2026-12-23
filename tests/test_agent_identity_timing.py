@@ -2703,8 +2703,11 @@ def test_hair_stated_in_another_paragraph_of_this_scene_is_kept(tmp_path):
     fresh, keep, prod, prompt = _three_modes(state, spec, saved)
 
     for cast in (fresh, keep, prod):
-        assert "鬓角" in (cast["Ren"].hair or "")
-    assert "鬓角" in prompt
+        hair = cast["Ren"].hair or ""
+        assert "鬓角" in hair or "temple" in hair.casefold() or "gray" in hair.casefold()
+    assert "鬓角" not in prompt
+    lowered = prompt.casefold()
+    assert "temple" in lowered or "graying" in lowered or "gray" in lowered
 
 
 def test_a_later_face_whose_evidence_is_only_an_action_is_not_kept(tmp_path):

@@ -106,7 +106,9 @@ def drawing_references(
         if not label or is_pronoun_alias(label):
             continue
         key = label.strip()
-        if len(key) < 2:
+        if len(key) < 2 and key.casefold() not in canonical:
+            continue
+        if len(key) == 1 and not key.isascii():
             continue
         # Role nouns in narrative prose are not identifiers; replacing them
         # garbles quoted sentences. Distinctive names still become person tags.
@@ -114,6 +116,8 @@ def drawing_references(
             continue
         if name := _inventory_name(label, shot, state):
             refs[label.casefold()] = tags[name]
+            if key.isascii() and len(key) <= 2:
+                refs[f"{key.casefold()}."] = tags[name]
 
     # One substitution pass: a short alias cannot overwrite a longer key
     # or turn the tag just emitted for another subject into its own.

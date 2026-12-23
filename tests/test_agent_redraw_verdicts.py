@@ -142,7 +142,13 @@ def test_reviewers_negative_checks_are_retained(tmp_path, review, category):
     "inspection,category",
     [
         ({"defects": ["Unexpected: add a purple blimp."]}, "inspection_defects_present"),
-        ({"observations_match": False}, "observation_mismatch"),
+        (
+            {
+                "observations_match": False,
+                "defects": ["setting: chalk ring placement contradicts the shot"],
+            },
+            "observation_mismatch",
+        ),
     ],
 )
 def test_detail_rejections_restate_only_the_shot(tmp_path, inspection, category):
