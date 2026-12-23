@@ -32,9 +32,11 @@ from core.comic.visual_bible import (
     _EXPLICIT_ADULT_CUE,
     _OWN_CHILDHOOD_CUE,
     _age_from_text,
+    _is_literary_identity,
     infer_gender,
     infer_stage_from_text,
     stage_for_grounded_age,
+    strip_possessive_mentions,
 )
 from core.schemas import (
     ActionSubject,
@@ -299,8 +301,10 @@ part unless that origin is stated. A translation must preserve the same physical
 action; do not invent anatomy.
 Rewrite any inset, split-screen, Split: layout or picture-in-picture plan as one
 uninterrupted scene. A directory label is only an identifier, never a cue for activity or props.
-Also rewrite any quoted speech, dictated strings, numbers or lettering requests:
-show only the physical surface with indecipherable marks or leave it blank.
+Also rewrite any quoted speech, dictated strings, numbers or lettering requests.
+Spoken dialogue is a mouth movement only: never place indecipherable marks,
+letters, or floating glyphs near a speaker's mouth. Keep indecipherable ink
+strokes only on handwritten paper, and leave a truly unmarked surface blank.
 A written or handwritten page is not blank merely because readable words were
 removed; keep indecipherable marks and set blank_paper false. Leave visual_action
 null ONLY for an already faithful, unlettered visual paraphrase.
@@ -778,6 +782,29 @@ def _matched_panel_id(panel_id, panels, expected, expected_keys, row_count) -> s
     return panel_id
 
 
+_NOVELIST_CAST_ALIASES = ("作家", "小说家", "novelist", "writer")
+
+
+def _literary_bible_name(state: AgentState) -> str:
+    """The unique novelist bible row, if the cast has exactly one."""
+    found: list[str] = []
+    for row in state.bible.values():
+        if (row.narrative_function or "").strip() == "letter_writer":
+            continue
+        if _is_literary_identity(row.name, row.role) or (row.name or "").strip() in {
+            "作家",
+            "小说家",
+        }:
+            found.append(row.name)
+            continue
+        if any(
+            _is_literary_identity(alias, "") or alias.strip() in {"作家", "小说家"}
+            for alias in row.aliases
+        ):
+            found.append(row.name)
+    return found[0] if len(set(found)) == 1 else ""
+
+
 def _name_index(state: AgentState) -> dict[str, str]:
     index: dict[str, str] = {}
 
@@ -803,6 +830,15 @@ def _name_index(state: AgentState) -> dict[str, str]:
         if decision.decision == "merge":
             add(decision.alias, decision.canonical)
             add(decision.canonical, decision.canonical)
+    literary = _literary_bible_name(state)
+    if literary:
+        for alias in _NOVELIST_CAST_ALIASES:
+            key = normalize_name(alias)
+            existing = index.get(key)
+            if existing and existing != literary:
+                continue
+            add(alias, literary)
+        add(literary, literary)
     return index
 
 
@@ -930,16 +966,38 @@ _GROUND_BATCH = 4
 _BATCH_MALFORMED_RETRIES = 1
 
 
+def _planned_tag(raw: str) -> tuple[str, int | None]:
+    """Life stage and optional numeric age from a ``Name@child`` or ``Name@25`` tag."""
+    if "@" not in (raw or ""):
+        return "", None
+    tag = raw.rsplit("@", 1)[1].strip().lower()
+    if tag in _LIFE_STAGES:
+        return tag, None
+    if tag.isdigit():
+        age = int(tag)
+        if 0 < age < 120:
+            return stage_for_grounded_age(age), age
+    return "", None
+
+
 def _planned_stages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, str]:
     stages = {}
     for raw in spec.characters:
-        if "@" not in (raw or ""):
-            continue
-        name = _canonical_name(raw.split("@", 1)[0], index)
-        stage = raw.rsplit("@", 1)[1].strip().lower()
-        if name and stage in _LIFE_STAGES:
+        name = _canonical_name((raw or "").split("@", 1)[0], index)
+        stage, _age = _planned_tag(raw or "")
+        if name and stage:
             stages[name] = stage
     return stages
+
+
+def _planned_ages(spec: PagePanelSpec, index: dict[str, str]) -> dict[str, int]:
+    ages = {}
+    for raw in spec.characters:
+        name = _canonical_name((raw or "").split("@", 1)[0], index)
+        _stage, age = _planned_tag(raw or "")
+        if name and age is not None:
+            ages[name] = age
+    return ages
 
 
 def _bible_stage_map(state: AgentState, name: str) -> dict[str, set[str]]:
@@ -1198,7 +1256,20 @@ def _row_is_young(state: AgentState, name: str) -> bool:
         )
         if part
     )
-    if re.search(r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年", blob):
+    own = " ".join(
+        strip_possessive_mentions(part)
+        for part in (
+            name,
+            row.role if row is not None else "",
+            row.face_lock if row is not None else "",
+            row.narrative_function if row is not None else "",
+        )
+        if part
+    )
+    if re.search(
+        r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿",
+        own or blob,
+    ):
         age = _age_from_text(blob)
         if age is None or age < 20:
             return True
@@ -1445,6 +1516,12 @@ def resolve_panel_stage(
         and person.age is not None
         and stage_for_grounded_age(person.age) in {"child", "teen"}
     )
+    if (
+        planned in {"child", "teen"}
+        and action_stage_override(state, spec, canonical, shot=shot) != "adult"
+        and _young_stage_holds(state, canonical, planned)
+    ):
+        return planned
     if not young_age and action_stage_override(state, spec, canonical, shot=shot) == "adult":
         return "adult"
     if planned:
@@ -1530,7 +1607,16 @@ def _reconcile_bound_marks(
         )
         locked = ""
         timeline = _panel_timeline(spec, shot)
-        if planned_stage in {"child", "teen"} and (resolved == planned_stage or timeline == "past"):
+        adult_override = action_stage_override(state, spec, name, shot=shot) == "adult"
+        if (
+            planned_stage in {"child", "teen"}
+            and not adult_override
+            and (
+                resolved == planned_stage
+                or timeline == "past"
+                or _young_stage_holds(state, name, planned_stage)
+            )
+        ):
             locked = planned_stage
         elif timeline == "past" and (past_young := _past_young_stage(state, name, timeline)):
             locked = past_young
@@ -1538,7 +1624,11 @@ def _reconcile_bound_marks(
             locked = single_bible_stage(state, name)
         elif resolved and resolved != planned_stage:
             locked = resolved
-        if timeline == "past" and locked in {"child", "teen"}:
+        if (
+            locked in {"child", "teen"}
+            and not adult_override
+            and (timeline == "past" or _young_stage_holds(state, name, locked))
+        ):
             if person.stage != locked:
                 person.stage = locked
             if person.age is not None and stage_for_grounded_age(person.age) not in {
@@ -1546,7 +1636,7 @@ def _reconcile_bound_marks(
                 "teen",
             }:
                 person.age = None
-            if person.timeline != "past":
+            if timeline == "past" and person.timeline != "past":
                 person.timeline = "past"
             continue
         if person.age is not None:
@@ -3620,13 +3710,20 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
         # Appearance, wardrobe or stage phrases are not a drawable beat.
         return
     parts = [visual_text(panel["shot"])]
+    predicates_have_cjk = False
     for person in visible:
         predicates = [fact.predicate for fact in person.blocking if fact.predicate]
         if not predicates:
             return
+        if any(re.search(r"[\u3400-\u9fff]", predicate) for predicate in predicates):
+            predicates_have_cjk = True
         parts.append(f"{person.name.strip()}: {', '.join(predicates)}")
-    shot.action = "; ".join(filter(None, parts))
     planned = (panel.get("planned_action") or "").strip()
+    if predicates_have_cjk and planned and not re.search(r"[\u3400-\u9fff]", planned):
+        shot.action = planned
+        retain_counted_props(shot)
+        return
+    shot.action = "; ".join(filter(None, parts))
     bound = [person.name.strip() for person in visible if person.name.strip()]
     if (
         planned
@@ -3917,6 +4014,46 @@ def _locked_present_stage(state: AgentState, name: str, person: PanelPerson) -> 
     return "adult"
 
 
+def _young_stage_holds(state: AgentState, name: str, planned: str) -> bool:
+    """A planned child/teen stage holds unless this person already has a present adult life."""
+    if planned not in {"child", "teen"}:
+        return False
+    if _row_is_young(state, name):
+        return True
+    mapping = _bible_stage_map(state, name)
+    if mapping and set(mapping) <= {"child", "teen"}:
+        return True
+    if any(stage in {"adult", "elder"} for stage in mapping):
+        return False
+    timed = _stage_for_timeline(mapping, "present")
+    return timed not in {"adult", "elder"}
+
+
+def keep_planned_young_stage(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
+) -> bool:
+    """Keep an explicit @child/@teen (or child-only bible) from becoming a present adult."""
+    index = _name_index(state)
+    canonical = _canonical_name(name, index) or name
+    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
+    if planned not in {"child", "teen"}:
+        planned = single_bible_stage(state, canonical) or single_bible_stage(state, name)
+    if planned not in {"child", "teen"}:
+        return False
+    if action_stage_override(state, spec, canonical, shot=shot) == "adult":
+        return False
+    if not _young_stage_holds(state, canonical, planned):
+        return False
+    changed = False
+    if person.stage != planned:
+        person.stage = planned
+        changed = True
+    if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
+        person.age = None
+        changed = True
+    return changed
+
+
 def keep_past_young_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
@@ -3961,6 +4098,8 @@ def lock_timeline_stage(
     young = person.stage in {"child", "teen"} or young_age
     if not young:
         return False
+    if keep_planned_young_stage(state, spec, shot, name, person):
+        return True
     parent = _parent_beside_child(state, spec, shot, name, person)
     if parent:
         person.stage = _locked_present_stage(state, name, person)
@@ -4318,6 +4457,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             for name, person in shot.people.items():
                 lock_timeline_stage(state, spec, shot, name, person)
                 keep_past_young_stage(state, spec, shot, name, person)
+                keep_planned_young_stage(state, spec, shot, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

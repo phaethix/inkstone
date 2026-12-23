@@ -758,6 +758,7 @@ _FEMALE_MARKERS = (
     "女人",
     "女孩",
     "女士",
+    "女仆",
     "mother",
     "widow",
     "girl",
@@ -1037,6 +1038,13 @@ def _gender_from_blob(blob: str) -> GenderLiteral | None:
     if female and not male:
         return "female"
     if male and not female:
+        return "male"
+    # Unprofiled extras are often labelled by a gendered role noun
+    # (女同学, 女仆, 男同学) that the longer marker list does not cover.
+    head = (blob or "").strip()
+    if head.startswith("女") and not head.startswith("男人"):
+        return "female"
+    if head.startswith("男"):
         return "male"
     return None
 

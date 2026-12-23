@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Present `@child` stays a child when the bible has no adult stage.** An
+  explicit `@child`/`@teen` tag is not rewritten to `stage: adult` just because
+  the panel timeline is present, a child-only row such as `写信女人的儿子` keeps
+  its stage outfit in both the image prompt and review, and a planned
+  `@13`/`@25` age is applied instead of a later-life lock.
+- **Image prompts drop raw Chinese source clauses and unused blank-paper
+  boilerplate.** Blocking, action, and setting lines keep the English visual
+  paraphrase, person tags are not substituted inside Chinese source text, and
+  `completely blank, unmarked paper` is emitted only when the shot actually
+  shows paper or a document.
+- **Novelist aliases resolve to one canonical bible row.** `作家`/`writer`
+  deduplicates with `R`, a planned `作家@25` stays in `resolved_cast`, a past
+  or `@25` identity drops `about 41 years old`, and spoken dialogue never
+  places `indecipherable dark marks` near a mouth.
+- **Unprofiled extras keep gender and youth cues.** A staged name such as
+  `女同学` with no bible row is drawn as a teen girl, not a bare identity line.
 - **Gap repair can finish a progressed staging failure.** A blocking quote that
   cites a valid sentence is snapped to that sentence's unquoted source, missing
   life rows for a staged owner are backfilled, a framed body-part close-up binds
