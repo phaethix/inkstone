@@ -35,6 +35,7 @@ from core.comic.visual_bible import (
     _is_literary_identity,
     infer_gender,
     infer_stage_from_text,
+    is_placeholder_character_name,
     stage_for_grounded_age,
     strip_possessive_mentions,
 )
@@ -782,27 +783,87 @@ def _matched_panel_id(panel_id, panels, expected, expected_keys, row_count) -> s
     return panel_id
 
 
-_NOVELIST_CAST_ALIASES = ("作家", "小说家", "novelist", "writer")
+_NOVELIST_CAST_ALIASES = (
+    "作家",
+    "小说家",
+    "novelist",
+    "writer",
+    "the writer",
+    "the man",
+    "addressee",
+    "recipient",
+    "你",
+    "letter reader",
+    "letter_reader",
+)
+_NARRATOR_CAST_ALIASES = (
+    "narrator",
+    "我",
+    "陌生女人",
+    "letter writer",
+    "letter_writer",
+    "the woman",
+)
 
 
 def _literary_bible_name(state: AgentState) -> str:
     """The unique novelist bible row, if the cast has exactly one."""
     found: list[str] = []
     for row in state.bible.values():
-        if (row.narrative_function or "").strip() == "letter_writer":
+        function = (row.narrative_function or "").strip()
+        if function == "letter_writer":
             continue
-        if _is_literary_identity(row.name, row.role) or (row.name or "").strip() in {
-            "作家",
-            "小说家",
-        }:
+        own = (row.name or "").strip()
+        if (
+            function == "letter_reader"
+            or _is_literary_identity(row.name, row.role)
+            or own in {"作家", "小说家", "R", "R."}
+            or re.fullmatch(r"R\.?", own)
+        ):
             found.append(row.name)
             continue
         if any(
-            _is_literary_identity(alias, "") or alias.strip() in {"作家", "小说家"}
+            _is_literary_identity(alias, "") or alias.strip() in {"作家", "小说家", "R", "R."}
             for alias in row.aliases
         ):
             found.append(row.name)
-    return found[0] if len(set(found)) == 1 else ""
+    unique = list(dict.fromkeys(found))
+    return unique[0] if len(unique) == 1 else ""
+
+
+def _narrator_bible_name(state: AgentState) -> str:
+    """The unique female narrator / letter-writer bible row, if there is one."""
+    preferred: list[str] = []
+    fallback: list[str] = []
+    for row in state.bible.values():
+        function = (row.narrative_function or "").strip()
+        name = (row.name or "").strip()
+        role = (row.role or "").strip()
+        if function == "child" or re.search(r"儿子|女儿|\bson\b|\bdaughter\b", f"{name} {role}"):
+            continue
+        if name == "陌生女人" or function == "letter_writer":
+            preferred.append(row.name)
+            continue
+        if function == "narrator" or re.search(
+            r"(?i)letter.?writer|陌生女人|叙述者", f"{name} {role}"
+        ):
+            fallback.append(row.name)
+            continue
+        if any(
+            alias.strip() in {"陌生女人", "narrator"}
+            or re.search(r"(?i)letter.?writer|陌生女人", alias)
+            for alias in row.aliases
+        ):
+            fallback.append(row.name)
+    pool = list(dict.fromkeys(preferred or fallback))
+    females = [
+        name
+        for name in pool
+        if (state.bible.get(name) and state.bible[name].gender in {"female", "", "unknown"})
+        or infer_gender(name=name) == "female"
+    ]
+    chosen = females or pool
+    return chosen[0] if len(chosen) == 1 else ""
 
 
 def _name_index(state: AgentState) -> dict[str, str]:
@@ -810,6 +871,11 @@ def _name_index(state: AgentState) -> dict[str, str]:
 
     def add(label: str, canonical: str) -> None:
         if not label or not canonical:
+            return
+        if is_placeholder_character_name(label) and not is_placeholder_character_name(canonical):
+            index[normalize_name(label)] = canonical
+            return
+        if is_placeholder_character_name(label) or is_placeholder_character_name(canonical):
             return
         index[normalize_name(label)] = canonical
         stripped = _strip_gloss(label)
@@ -819,10 +885,14 @@ def _name_index(state: AgentState) -> dict[str, str]:
             index[normalize_name(alias)] = canonical
 
     for card in state.characters:
+        if is_placeholder_character_name(card.name):
+            continue
         add(card.name, card.name)
         for alias in card.aliases:
             add(alias, card.name)
     for row in state.bible.values():
+        if is_placeholder_character_name(row.name):
+            continue
         add(row.name, row.name)
         for alias in row.aliases:
             add(alias, row.name)
@@ -839,6 +909,16 @@ def _name_index(state: AgentState) -> dict[str, str]:
                 continue
             add(alias, literary)
         add(literary, literary)
+    narrator = _narrator_bible_name(state)
+    if narrator:
+        for alias in _NARRATOR_CAST_ALIASES:
+            key = normalize_name(alias)
+            existing = index.get(key)
+            if existing and existing != narrator and not is_placeholder_character_name(alias):
+                continue
+            add(alias, narrator)
+        add(narrator, narrator)
+        add("陌生女人@十三岁", narrator)
     return index
 
 
@@ -846,11 +926,57 @@ def _canonical_name(name: str, index: dict[str, str]) -> str:
     raw = (name or "").strip()
     if not raw:
         return ""
-    for candidate in (raw, _strip_gloss(raw), *_gloss_aliases(raw)):
+    base = raw.split("@", 1)[0].strip() or raw
+    for candidate in (raw, base, _strip_gloss(raw), _strip_gloss(base), *_gloss_aliases(raw)):
         mapped = index.get(normalize_name(candidate))
         if mapped:
             return mapped
-    return _strip_gloss(raw) or raw
+    if is_placeholder_character_name(base):
+        return ""
+    return _strip_gloss(base) or base
+
+
+def _canonical_stage_tag(stage: str) -> str:
+    tag = (stage or "").strip()
+    if not tag:
+        return ""
+    parsed, _age = _planned_tag(f"x@{tag}")
+    return parsed or tag
+
+
+def _resolve_placeholder_identity(
+    state: AgentState,
+    name: str,
+    index: dict[str, str],
+    *,
+    gender: str = "",
+    stage: str = "",
+    planned: list[str] | None = None,
+) -> str:
+    """Map a stand-in label onto the existing canonical novelist or narrator."""
+    raw = (name or "").strip()
+    mapped = _canonical_name(raw, index)
+    if mapped:
+        return mapped
+    if not is_placeholder_character_name(raw.split("@", 1)[0]):
+        return mapped
+    literary = _literary_bible_name(state)
+    narrator = _narrator_bible_name(state)
+    folded = raw.split("@", 1)[0].strip().casefold()
+    if folded in {"addressee", "the man", "the writer", "你"} and literary:
+        return literary
+    if folded in {"narrator", "我"} and narrator:
+        return narrator
+    if gender == "male" and literary:
+        return literary
+    if gender == "female" and narrator:
+        return narrator
+    if stage in {"child", "teen"} and narrator:
+        return narrator
+    names = [item for item in (planned or []) if item]
+    if len(names) == 1:
+        return names[0]
+    return ""
 
 
 def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
@@ -859,9 +985,17 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
     changed = False
     seen: set[str] = set()
     characters = []
+    planned_hint = [
+        _canonical_name((raw or "").split("@", 1)[0], index)
+        for raw in spec.characters
+        if raw and not is_placeholder_character_name((raw or "").split("@", 1)[0])
+    ]
     for raw in spec.characters:
         base, _, stage = (raw or "").partition("@")
-        canonical = _canonical_name(base, index)
+        canonical = _resolve_placeholder_identity(
+            state, base, index, planned=[name for name in planned_hint if name]
+        )
+        stage = _canonical_stage_tag(stage)
         if not canonical or canonical in seen:
             changed = True
             continue
@@ -884,9 +1018,26 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
         elif binding is not None:
             shot.binding = binding
     people = {}
+    planned_names = [
+        _canonical_name((raw or "").split("@", 1)[0], index) or (raw or "").split("@", 1)[0]
+        for raw in spec.characters
+        if raw
+    ]
     for name, person in shot.people.items():
-        canonical = _canonical_name(name, index) or name
-        if not canonical or canonical in people:
+        canonical = _resolve_placeholder_identity(
+            state,
+            name,
+            index,
+            gender=person.gender,
+            stage=person.stage,
+            planned=[item for item in planned_names if item],
+        )
+        if not canonical:
+            if is_placeholder_character_name(name):
+                changed = True
+                continue
+            canonical = name
+        if canonical in people:
             changed = True
             continue
         if canonical != name:
@@ -900,7 +1051,18 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
     if spec.resolved_cast is not None:
         resolved = {}
         for name, person in spec.resolved_cast.items():
-            canonical = _canonical_name(name, index) or name
+            canonical = _resolve_placeholder_identity(
+                state,
+                name,
+                index,
+                gender=person.gender,
+                stage=person.stage,
+                planned=[item for item in planned_names if item],
+            )
+            if not canonical:
+                if is_placeholder_character_name(name):
+                    continue
+                canonical = name
             if canonical and canonical not in resolved:
                 resolved[canonical] = people.get(canonical, person)
         if list(resolved) != list(spec.resolved_cast):
@@ -914,9 +1076,13 @@ def _canonicalize_binding(binding: ShotBinding | None, index: dict[str, str]) ->
         return None
     binding = binding.model_copy(deep=True)
     if binding.narrator:
-        binding.narrator = _canonical_name(binding.narrator, index)
+        binding.narrator = _canonical_name(binding.narrator, index) or binding.narrator
+        if is_placeholder_character_name(binding.narrator):
+            binding.narrator = ""
     if binding.addressee:
-        binding.addressee = _canonical_name(binding.addressee, index)
+        binding.addressee = _canonical_name(binding.addressee, index) or binding.addressee
+        if is_placeholder_character_name(binding.addressee):
+            binding.addressee = ""
     seen = set()
     subjects = []
     for subject in binding.subjects:
@@ -977,6 +1143,12 @@ def _planned_tag(raw: str) -> tuple[str, int | None]:
         age = int(tag)
         if 0 < age < 120:
             return stage_for_grounded_age(age), age
+    age = _age_from_text(tag)
+    if age is not None and 0 < age < 120:
+        return stage_for_grounded_age(age), age
+    inferred = infer_stage_from_text(tag)
+    if inferred in _LIFE_STAGES:
+        return inferred, None
     return "", None
 
 
@@ -4022,6 +4194,47 @@ def enforce_age_stage(person: PanelPerson) -> bool:
     return True
 
 
+def adult_only_character(state: AgentState, name: str) -> bool:
+    """True when this identity has no child/teen life and must stay adult."""
+    canonical = _canonical_look_name(state, name)
+    row = bible_row(state, canonical) or bible_row(state, name)
+    if row is None:
+        folded = (name or "").split("@", 1)[0].strip().casefold()
+        return folded in {"addressee", "the man", "the writer", "你", "r", "r."}
+    function = (row.narrative_function or "").strip()
+    literary = (
+        function in {"letter_reader", "protagonist", "love_interest"}
+        or _is_literary_identity(row.name, row.role)
+        or (row.name or "").strip() in {"R", "R.", "作家"}
+    )
+    if literary:
+        return True
+    stages = set()
+    for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
+        for key in mapping or {}:
+            stages.add((key or "").split("@", 1)[0].strip().lower())
+    if stages & {"child", "teen"}:
+        return False
+    if function == "parent":
+        return True
+    age = _age_from_text(row.face_lock)
+    return age is not None and age >= 20
+
+
+def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> bool:
+    """Never stage an adult-only character such as R. or the addressee as a child."""
+    if person.stage not in {"child", "teen"} and not (
+        person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}
+    ):
+        return False
+    if not adult_only_character(state, name):
+        return False
+    person.stage = "adult"
+    if person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}:
+        person.age = None
+    return True
+
+
 _PARENT_ROLE = re.compile(r"(?i)\b(?:mother|father|parent)\b|母亲|父亲|妈妈|爸爸")
 _CHILD_ROLE = re.compile(r"(?i)\b(?:son|daughter|child)\b|儿子|女儿|孩子")
 
@@ -4546,6 +4759,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 lock_timeline_stage(state, spec, shot, name, person)
                 keep_past_young_stage(state, spec, shot, name, person)
                 keep_planned_young_stage(state, spec, shot, name, person)
+                keep_adult_only_stage(state, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
@@ -4553,5 +4767,10 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         dedupe_panel_identities(state, spec)
         shot = spec.shot_decision or shot
+        for name, person in shot.people.items():
+            keep_past_young_stage(state, spec, shot, name, person)
+            keep_planned_young_stage(state, spec, shot, name, person)
+            keep_adult_only_stage(state, name, person)
+        spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         shot.inputs = fingerprint(state, spec, shot)
         spec.staged_roles = []

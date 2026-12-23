@@ -146,6 +146,7 @@ from core.comic.lettering_lang import (
 from core.comic.page_compose import compose_page_panels
 from core.comic.runs import append_run, image_failure, image_intent, image_result
 from core.comic.visual_bible import (
+    PERIOD_SPORT_JACKET_RE,
     _age_from_text,
     _is_literary_identity,
     apply_stated_age_to_face_lock,
@@ -158,6 +159,7 @@ from core.comic.visual_bible import (
     infer_narrative_function,
     infer_stage_from_text,
     is_generic_fallback_outfit,
+    is_placeholder_character_name,
     life_stages_conflict,
     normalize_face_lock,
     outfit_has_modern_tokens,
@@ -297,6 +299,8 @@ class PanelReview(BaseModel):
     def _readable_lines(cls, value):
         if isinstance(value, str):
             return [value] if value.strip() else []
+        if isinstance(value, bool):
+            return ["readable text"] if value else []
         return value or []
 
 
@@ -405,6 +409,9 @@ Request a redraw when:
   or stationery are expected paper texture. Do not flag those strokes as
   readable_text. Flag only actual legible words, letters, numbers, labels or
   speech bubbles.
+- a tailored tweed or wool jacket, or a period suit jacket, is consistent with
+  the stated early-1900s jacket outfit. Do not reject it as too formal for a
+  sport suit or sport outfit.
 - Unlettered art must not contain readable text, dates, headlines or numbers.
   Do not demand a legible date, headline or other readable string on a printed
   prop such as a newspaper, book, sign or ticket. Unreadable printed marks are
@@ -1223,8 +1230,57 @@ def _punctuation_only(text: str) -> bool:
     return not re.search(r"[A-Za-z0-9\u3400-\u9fff]", blob)
 
 
-def _english_visual_text(text: str) -> bool:
+_FULLWIDTH_PUNCT = str.maketrans(
+    {
+        "（": "(",
+        "）": ")",
+        "，": ",",
+        "。": ".",
+        "；": ";",
+        "：": ":",
+        "！": "!",
+        "？": "?",
+        "、": ",",
+        "【": "[",
+        "】": "]",
+    }
+)
+_TRUNCATED_VISUAL_RE = re.compile(
+    r"(?i)\b(?:as if|as though|because|when|while|and|or|but|with|to|the|a|an)\s*[.]?$"
+)
+_HOLD_LETTER_CLAUSE_RE = re.compile(
+    r"(?i)(?:^|[.;]\s*)?(?:[A-Z][\w.]*\s+)?holds the letter and envelope\.?"
+)
+
+
+def _normalize_t2i_punctuation(text: str) -> str:
+    """ASCII-normalize full-width CJK punctuation and collapse extra whitespace."""
+    blob = (text or "").translate(_FULLWIDTH_PUNCT)
+    blob = re.sub(r"\(\s+", "(", blob)
+    blob = re.sub(r"\s+\)", ")", blob)
+    blob = re.sub(r"\s+", " ", blob)
+    return blob.strip()
+
+
+def _truncated_visual_clause(text: str) -> bool:
     blob = (text or "").strip()
+    return bool(blob) and bool(_TRUNCATED_VISUAL_RE.search(blob))
+
+
+def _strip_injected_hold_from_setting(text: str) -> str:
+    """Setting lines describe the environment, never a held-letter action."""
+    blob = _HOLD_LETTER_CLAUSE_RE.sub(" ", text or "")
+    blob = re.sub(r"\s+", " ", blob)
+    return blob.strip(" ,;:.-")
+
+
+def _finalize_t2i_prompt(prompt: str) -> str:
+    """ASCII-normalize punctuation on the assembled prompt; keep identity names."""
+    return _normalize_t2i_punctuation(prompt or "")
+
+
+def _english_visual_text(text: str) -> bool:
+    blob = _normalize_t2i_punctuation(text or "")
     return bool(blob) and not _CJK_RUN.search(blob) and not _punctuation_only(blob)
 
 
@@ -1232,7 +1288,8 @@ def _strip_raw_cjk(text: str) -> str:
     """Drop residual Chinese after translation; never the only cleaning step."""
     if not text or not _CJK_RUN.search(text):
         return _strip_stage_tags(text or "")
-    cleaned = _CJK_RUN.sub(" ", text)
+    cleaned = _normalize_t2i_punctuation(text)
+    cleaned = _CJK_RUN.sub(" ", cleaned)
     cleaned = re.sub(r"[，。；：、！？]+", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"\s*([,;:])\s*", r"\1 ", cleaned)
@@ -1261,6 +1318,13 @@ _CJK_VISUAL_PHRASES = (
     ("从悬崖跃入上升气流", "leap from the cliff into the rising air"),
     ("借山崖边的热风腾空", "rise on the thermal beside the cliff"),
     ("拿起信纸", "picks up the letter paper"),
+    ("近景", "close-up"),
+    ("斜体潦草的字迹占据画面", "slanting messy handwriting fills the frame"),
+    ("潦草的字迹", "messy handwriting"),
+    ("字迹占据画面", "handwriting fills the frame"),
+    ("拇指捏着信稿边缘", "thumb pinches the manuscript edge"),
+    ("的拇指捏着信稿边缘", "thumb pinches the manuscript edge"),
+    ("信稿边缘", "manuscript edge"),
     ("站在床边", "stands beside the bed"),
     ("坐在一把硬椅子上", "sits on a hard chair"),
     ("睡了三四个钟头", "sleeps"),
@@ -1285,6 +1349,8 @@ _CJK_IDENTITY_PHRASES = (
     ("银色竞速装", "silver racing suit"),
     ("小个子", "short stature"),
     ("白衬衫", "white shirt"),
+    ("运动服", "tailored brown tweed wool jacket over a collared shirt and dark wool trousers"),
+    ("运动装", "tailored brown tweed wool jacket over a collared shirt and dark wool trousers"),
     ("卷曲", "curly"),
     ("圆脸", "round face"),
     ("孝服", "mourning clothes"),
@@ -1394,12 +1460,12 @@ def _neutralize_possessive_refs(
     return re.sub(r"\s+", " ", blob).strip()
 
 
-def _cjk_visual_keywords(text: str) -> str:
+def _cjk_visual_keywords(text: str, *, setting: bool = False) -> str:
     """Compose a short English visual clause from remaining Chinese cues."""
     blob = text or ""
     bits: list[str] = []
     if re.search(r"信|信封|信纸", blob):
-        bits.append("holds the letter and envelope")
+        bits.append("a letter and envelope" if setting else "holds the letter and envelope")
     if re.search(r"报纸", blob):
         bits.append("looks at the newspaper")
     if re.search(r"儿童床|床", blob):
@@ -1431,21 +1497,22 @@ def _cjk_visual_keywords(text: str) -> str:
     return ", ".join(dict.fromkeys(bits))
 
 
-def _translate_cjk_visual(text: str) -> str:
+def _translate_cjk_visual(text: str, *, setting: bool = False) -> str:
     """Rewrite Chinese visual action/setting into concise English prose."""
     blob = _strip_stage_tags(text or "")
     if not blob or not _CJK_RUN.search(blob):
-        return blob
+        return _normalize_t2i_punctuation(blob)
     translated = blob
     for source, english in _CJK_VISUAL_PHRASES:
         translated = translated.replace(source, f" {english} ")
     if _CJK_RUN.search(translated):
-        keywords = _cjk_visual_keywords(blob)
+        keywords = _cjk_visual_keywords(blob, setting=setting)
         latin = _strip_raw_cjk(translated)
         if keywords:
             translated = " ".join(part for part in (latin, keywords) if part)
         else:
             translated = latin
+    translated = _normalize_t2i_punctuation(translated)
     translated = re.sub(r"[，。；：、！？]+", " ", translated)
     translated = re.sub(r"\s+", " ", translated)
     translated = re.sub(r"\s*([,;:])\s*", r"\1 ", translated)
@@ -1467,38 +1534,44 @@ def _without_spoken_dark_marks(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;:.-")
 
 
-def _keep_english_or_translate(text: str, fallback: str = "") -> str:
+def _keep_english_or_translate(text: str, fallback: str = "", *, setting: bool = False) -> str:
     """Prefer English visual prose; translate leftover CJK; never emit punctuation-only."""
     original = text or ""
-    cleaned = _strip_stage_tags(_without_spoken_dark_marks(original))
-    fallback_clean = _strip_stage_tags(_without_spoken_dark_marks(fallback or ""))
+    cleaned = _normalize_t2i_punctuation(_strip_stage_tags(_without_spoken_dark_marks(original)))
+    fallback_clean = _normalize_t2i_punctuation(
+        _strip_stage_tags(_without_spoken_dark_marks(fallback or ""))
+    )
     english_fallback = fallback_clean if _english_visual_text(fallback_clean) else ""
     source_had_cjk = bool(_CJK_RUN.search(original) or _CJK_RUN.search(cleaned))
-    if _english_visual_text(cleaned):
-        return cleaned
+    if _english_visual_text(cleaned) and not _truncated_visual_clause(cleaned):
+        return _strip_injected_hold_from_setting(cleaned) if setting else cleaned
     if source_had_cjk:
         if english_fallback:
-            return english_fallback
-        translated = _translate_cjk_visual(cleaned or original)
-        if _english_visual_text(translated):
-            return translated
-        residual = _strip_raw_cjk(translated or cleaned)
-        if _english_visual_text(residual):
-            return residual
-        if translated and not _punctuation_only(translated):
-            return translated
-        return english_fallback
+            chosen = english_fallback
+        else:
+            translated = _translate_cjk_visual(cleaned or original, setting=setting)
+            if _english_visual_text(translated) and not _truncated_visual_clause(translated):
+                chosen = translated
+            else:
+                residual = _strip_raw_cjk(translated or cleaned)
+                if _english_visual_text(residual):
+                    chosen = residual
+                else:
+                    chosen = english_fallback
+        if setting:
+            return _strip_injected_hold_from_setting(chosen)
+        return chosen
     # Blank-paper rewriting may empty an English line on purpose. Do not put
     # the uncleaned planner sentence back in that case.
     if _punctuation_only(cleaned):
         return ""
-    return cleaned
+    chosen = _normalize_t2i_punctuation(cleaned)
+    return _strip_injected_hold_from_setting(chosen) if setting else chosen
 
 
 def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False) -> str:
     """Keep English or grounded visual action; translate leftover Chinese scene text."""
-    del setting
-    return _keep_english_or_translate(text, fallback)
+    return _keep_english_or_translate(text, fallback, setting=setting)
 
 
 def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
@@ -4032,7 +4105,12 @@ _HANDWRITING_CUE = re.compile(
     r"|\b(?:visible|written)\s+(?:letter|text|words|writing|handwriting)\b"
     r"|手写|笔迹|字迹|标题|一行[^。；;]{0,12}(?:字|手写)"
 )
-_FEMININE_GARMENT = re.compile(r"(?i)\b(?:skirts?|dress(?:es)?|blouses?|gowns?)\b|裙|女衫")
+_FEMININE_GARMENT = re.compile(
+    r"(?i)\b(?:skirts?|dress(?:es)?|blouses?|gowns?|pinafores?)\b|裙|女衫"
+)
+_MASCULINE_GARMENT = re.compile(
+    r"(?i)\b(?:trousers|pants|suit|necktie|waistcoat|breeches)\b|长裤|西装|马甲"
+)
 _FACE_ACTION = re.compile(
     r"(?i)\b(?:writing|wearing)\b"
     r"|\bhands?\s+clasped\b"
@@ -4192,6 +4270,27 @@ def _blank_paper_review_text(text: str) -> str:
     return cleaned or "blank unmarked paper"
 
 
+def _female_teen_fallback(state: AgentState, name: str, person: PanelPerson) -> str:
+    row = bible_row(state, name)
+    return deterministic_outfit_lock(
+        name,
+        "female",
+        era=state.era,
+        style_guide=state.style_guide,
+        forbidden=state.era_forbidden_wardrobe,
+        role=row.role if row is not None else person.label or name,
+        narrative_function=row.narrative_function if row is not None else "",
+        stage=person.stage or "teen",
+    )
+
+
+def _male_outfit_on_female(outfit: str) -> bool:
+    text = outfit or ""
+    if not text or _FEMININE_GARMENT.search(text):
+        return False
+    return bool(_MASCULINE_GARMENT.search(text))
+
+
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
     outfit = (person.outfit or "").strip()
@@ -4199,6 +4298,12 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     row = bible_row(state, name)
     if gender not in {"male", "female"} and row is not None:
         gender = row.gender
+    if gender not in {"male", "female"}:
+        inferred = infer_gender(
+            name=name, role=(row.role if row is not None else person.label) or name
+        )
+        if inferred in {"male", "female"}:
+            gender = inferred
     own = ""
     if row is not None:
         own = (
@@ -4210,6 +4315,28 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             )
             or row.outfit_lock
         )
+    if outfit and re.search(
+        r"(?i)运动服|运动装|\b(?:dashing\s+)?(?:casual\s+)?sports?\s+(?:jacket|coat|outfit|suit)\b",
+        outfit,
+    ):
+        outfit = repair_outfit_lock(
+            outfit,
+            era=state.era,
+            style_guide=state.style_guide,
+            canonical_name=name,
+            gender=gender if gender in {"male", "female"} else "",
+        )
+    if own and re.search(
+        r"(?i)运动服|运动装|\b(?:dashing\s+)?(?:casual\s+)?sports?\s+(?:jacket|coat|outfit|suit)\b",
+        own,
+    ):
+        own = repair_outfit_lock(
+            own,
+            era=state.era,
+            style_guide=state.style_guide,
+            canonical_name=name,
+            gender=gender if gender in {"male", "female"} else "",
+        )
     if gender == "male" and _FEMININE_GARMENT.search(outfit):
         if own and not _FEMININE_GARMENT.search(own):
             return own
@@ -4220,22 +4347,44 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             style_guide=state.style_guide,
             forbidden=state.era_forbidden_wardrobe,
         )
+    if gender == "female" and _male_outfit_on_female(outfit):
+        if own and not _male_outfit_on_female(own):
+            return own
+        if person.stage in {"child", "teen"}:
+            return _female_teen_fallback(state, name, person)
+        return deterministic_outfit_lock(
+            name,
+            "female",
+            era=state.era,
+            style_guide=state.style_guide,
+            forbidden=state.era_forbidden_wardrobe,
+            role=row.role if row is not None else "",
+            narrative_function=row.narrative_function if row is not None else "",
+            stage=person.stage,
+        )
     if outfit:
         return outfit
     if (
         own
         and not _is_placeholder_lock(own)
         and not (gender == "male" and _FEMININE_GARMENT.search(own))
+        and not (gender == "female" and _male_outfit_on_female(own))
     ):
         return own
     if not outfit:
-        return deterministic_outfit_lock(
+        fallback = deterministic_outfit_lock(
             name,
             gender if gender in {"male", "female"} else "",
             era=state.era,
             style_guide=state.style_guide,
             forbidden=state.era_forbidden_wardrobe,
+            role=row.role if row is not None else "",
+            narrative_function=row.narrative_function if row is not None else "",
+            stage=person.stage,
         )
+        if gender == "female" and person.stage in {"child", "teen"}:
+            return _female_teen_fallback(state, name, person)
+        return fallback
     return outfit
 
 
@@ -4892,6 +5041,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
                 kept_young = True
             if grounding.keep_planned_young_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
+            if grounding.keep_adult_only_stage(state, name, person):
+                kept_young = True
         if kept_young:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
@@ -5063,6 +5214,8 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         if grounding.keep_past_young_stage(state, spec, shot, name, person):
             changed = True
         if grounding.keep_planned_young_stage(state, spec, shot, name, person):
+            changed = True
+        if grounding.keep_adult_only_stage(state, name, person):
             changed = True
         if _align_stage_outfit(state, name, person):
             changed = True
@@ -5845,6 +5998,113 @@ def _decorative_cursive_text(text: str) -> bool:
     return not remainder
 
 
+_CURSIVE_COMPLAINT_RE = re.compile(
+    r"(?i)\b(?:cursive|handwriting|ink (?:lines|strokes)|decorative script|"
+    r"illegible|unreadable|unlettered)\b"
+)
+_BLOCKING_READABLE_RE = re.compile(
+    r"(?i)\b(?:speech bubbles?|speech balloons?|door (?:signs?|plaques?)|"
+    r"nameplates?|plaques?|legible (?:words?|letters?|numbers?)|"
+    r"readable (?:words?|letters?|numbers?|text that reads))\b"
+    r"|对话气泡|门牌|招牌"
+)
+
+
+def _cursive_only_readable_complaint(text: str) -> bool:
+    """True when a readable-text complaint only describes decorative letter cursive."""
+    blob = (text or "").strip()
+    if not blob:
+        return False
+    if _BLOCKING_READABLE_RE.search(blob):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", blob)
+    if any(
+        re.search(r"[A-Za-z]{3,}|\d{2,}|[\u3400-\u9fff]{2,}", item)
+        and not _CURSIVE_COMPLAINT_RE.search(item)
+        for item in quoted
+    ):
+        return False
+    if _decorative_cursive_text(blob) or _CURSIVE_COMPLAINT_RE.search(blob):
+        return not re.search(r"\b[A-Z]{2,}\b", blob)
+    return blob.casefold() in {"readable text", "readable_text", "true"}
+
+
+def _apply_decorative_cursive_exemption(
+    spec: PagePanelSpec,
+    prompt: str,
+    report: PanelReview,
+    inspection,
+) -> bool:
+    """Drop a cursive-only readable_text complaint on a handwritten-letter panel."""
+    if not _prompt_requests_decorative_cursive(spec, prompt):
+        return False
+    complaints = [
+        part
+        for part in (
+            *inspection.readable_text,
+            *report.readable_text,
+            report.note,
+            *report.issues,
+            *inspection.defects,
+        )
+        if part
+    ]
+    text_complaints = [
+        part
+        for part in complaints
+        if _cursive_only_readable_complaint(part)
+        or _decorative_cursive_text(part)
+        or re.search(r"(?i)readable|legible|text|handwriting|cursive", part)
+    ]
+    if not text_complaints:
+        return False
+    if not all(
+        _cursive_only_readable_complaint(part) or _decorative_cursive_text(part)
+        for part in text_complaints
+    ):
+        return False
+    inspection.readable_text = []
+    report.readable_text = []
+    inspection.defects = [
+        defect
+        for defect in inspection.defects
+        if not (_cursive_only_readable_complaint(defect) or _decorative_cursive_text(defect))
+    ]
+    report.issues = [
+        issue
+        for issue in report.issues
+        if not (_cursive_only_readable_complaint(issue) or _decorative_cursive_text(issue))
+    ]
+    if report.note and (
+        _cursive_only_readable_complaint(report.note) or _decorative_cursive_text(report.note)
+    ):
+        report.note = ""
+    return True
+
+
+def _prompt_requests_decorative_cursive(spec: PagePanelSpec, prompt: str = "") -> bool:
+    blob = " ".join(
+        part
+        for part in (
+            prompt,
+            spec.action,
+            spec.setting_ref,
+            spec.shot_decision.action if spec.shot_decision else "",
+            spec.shot_decision.setting if spec.shot_decision else "",
+        )
+        if part
+    )
+    return bool(
+        _handwritten_ink_page(spec)
+        or _INK_SCRIPT_RULE in (prompt or "")
+        or re.search(
+            r"(?i)visible dark ink cursive|unreadable decorative script|"
+            r"cursive handwriting lines and strokes",
+            blob,
+        )
+    )
+
+
 def _readable_strings(lines: list[str] | None) -> list[str]:
     """Keep only strings a viewer can actually read as words."""
     kept = []
@@ -5943,12 +6203,14 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
             index = grounding._name_index(state)
             for raw in spec.characters:
                 base = (raw or "").split("@", 1)[0]
-                name = grounding._canonical_name(base, index) or base
+                name = grounding._resolve_placeholder_identity(state, base, index) or (
+                    "" if is_placeholder_character_name(base) else base
+                )
                 if not name or name in seen:
                     continue
                 seen.add(name)
                 if "@" in (raw or ""):
-                    stage = raw.rsplit("@", 1)[1]
+                    stage = grounding._canonical_stage_tag(raw.rsplit("@", 1)[1])
                     timeline = spec.timeline or page.timeline or ""
                     past_young = grounding._past_young_stage(state, name, timeline)
                     if (
@@ -5958,6 +6220,8 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                         and grounding.action_stage_override(state, spec, name) != "adult"
                     ):
                         stage = past_young
+                    if grounding.adult_only_character(state, name) and stage in {"child", "teen"}:
+                        stage = "adult"
                     rewritten.append(f"{name}@{stage}" if stage else name)
                     continue
                 stages = grounding.bible_stages(state, name)
@@ -5973,6 +6237,8 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                         grounding.single_bible_stage(state, name)
                         or grounding.resolve_panel_stage(state, spec, name)
                     )
+                if grounding.adult_only_character(state, name) and stage in {"child", "teen"}:
+                    stage = "adult"
                 rewritten.append(f"{name}@{stage}" if stage else name)
             spec.characters = rewritten
 
@@ -6686,7 +6952,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if _FIXTURE_RULE not in correction:
         parts.append(_FIXTURE_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
-    return _exclusive_paper_prompt(". ".join(parts), spec)
+    return _finalize_t2i_prompt(_exclusive_paper_prompt(". ".join(parts), spec))
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -6829,7 +7095,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if _DOOR_SHOT_RE.search(scene_blob):
         suffix += f", {_UNMARKED_DOOR_RULE}"
     parts.append(suffix)
-    return _exclusive_paper_prompt(". ".join(parts), spec, note)
+    return _finalize_t2i_prompt(_exclusive_paper_prompt(". ".join(parts), spec, note))
 
 
 def _png_data_url(path: Path) -> str:
@@ -6899,12 +7165,21 @@ def _look_lock_issues(
         stated_outfit = anchored.outfit or person.outfit or ""
         if not stated_outfit and row and not (row.stage_outfits or {}):
             stated_outfit = row.outfit_lock
+        if stated_outfit:
+            stated_outfit = repair_outfit_lock(
+                stated_outfit,
+                era=state.era,
+                style_guide=state.style_guide,
+                canonical_name=name,
+                gender=person.gender if person.gender in {"male", "female"} else "",
+            )
         if (
             stated_outfit
             and observed_outfit
             and _observation_shows_other_garment(
                 observed_outfit, person.model_copy(update={"outfit": stated_outfit})
             )
+            and not _period_jacket_matches_sport_rewrite(stated_outfit, observed_outfit)
         ):
             issues.append(f"{name}: visible outfit contradicts the stated outfit")
     return list(dict.fromkeys(issues))
@@ -7045,6 +7320,24 @@ def _observation_matches_outfit(observation: str, person: PanelPerson) -> bool:
     if not _observation_describes_garment(observation):
         return False
     return _has_cjk(observation) != _has_cjk(person.outfit)
+
+
+def _period_jacket_matches_sport_rewrite(stated: str, observed: str) -> bool:
+    """A tailored tweed/wool or period suit jacket matches the rewritten sport lock."""
+    stated_blob = (stated or "").casefold()
+    observed_blob = (observed or "").casefold()
+    if "tweed" not in stated_blob and "sport" not in stated_blob:
+        return False
+    if re.search(r"(?i)\b(?:hoodie|sneaker|tracksuit|sportswear)\b", observed_blob):
+        return False
+    return bool(
+        PERIOD_SPORT_JACKET_RE.search(observed or "")
+        or re.search(
+            r"(?i)\b(?:suit jacket|tweed|wool jacket|tailored jacket|period jacket|"
+            r"dark coat|wool coat|suit coat|formal jacket)\b",
+            observed_blob,
+        )
+    )
 
 
 def _observation_shows_other_garment(observation: str, person: PanelPerson) -> bool:
@@ -7574,6 +7867,11 @@ _ENGLISH_SCENE_TOOL = to_tool_schema(
 )
 
 
+def _usable_english_scene_text(text: str) -> bool:
+    blob = _normalize_t2i_punctuation(text or "")
+    return _english_visual_text(blob) and not _truncated_visual_clause(blob)
+
+
 async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
     """Ask the chat model to rewrite leftover CJK before T2I prompt assembly."""
     shot = spec.shot_decision
@@ -7581,21 +7879,31 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
     setting = (shot.setting if shot and shot.grounded else spec.setting_ref) or ""
     local_action = _drawable_scene_text(action, spec.action)
     local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
-    if not (_CJK_RUN.search(local_action or "") or _CJK_RUN.search(local_setting or "")):
-        return spec
-    if chat is None:
-        return spec
-    try:
-        payload = await chat.chat_function_call(
+    action_ready = (not action) or (
+        _usable_english_scene_text(local_action)
+        and not (_CJK_RUN.search(action) and not local_action)
+    )
+    setting_ready = (not setting) or (
+        _usable_english_scene_text(local_setting)
+        and not (_CJK_RUN.search(setting) and not local_setting)
+    )
+    needs_model = not (action_ready and setting_ready)
+    drawn = spec.model_copy(deep=True)
+    if local_action:
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.action = local_action
+        drawn.action = local_action
+    if local_setting:
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.setting = local_setting
+        drawn.setting_ref = local_setting
+    if not needs_model or chat is None:
+        return drawn
+
+    async def _ask(instruction: str) -> dict:
+        return await chat.chat_function_call(
             [
-                {
-                    "role": "system",
-                    "content": (
-                        "Rewrite the comic action and setting as concise English "
-                        "visual-action prose. Never copy dialogue, never leave "
-                        "Chinese characters, never return punctuation-only text."
-                    ),
-                },
+                {"role": "system", "content": instruction},
                 {
                     "role": "user",
                     "content": json.dumps(
@@ -7612,19 +7920,55 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
             [_ENGLISH_SCENE_TOOL],
             {"type": "function", "function": {"name": "english_visual_scene"}},
         )
+
+    try:
+        payload = await _ask(
+            "Rewrite the comic action and setting as concise English "
+            "visual-action prose. Never copy dialogue, never leave "
+            "Chinese characters, never return punctuation-only text."
+        )
     except Exception:  # noqa: BLE001 — prompt assembly still has a local fallback
         return spec
-    english_action = coerce_str((payload or {}).get("action")).strip()
-    english_setting = coerce_str((payload or {}).get("setting")).strip()
+    english_action = _normalize_t2i_punctuation(coerce_str((payload or {}).get("action")).strip())
+    english_setting = _normalize_t2i_punctuation(coerce_str((payload or {}).get("setting")).strip())
+    if not _usable_english_scene_text(english_action) or (
+        setting and not _usable_english_scene_text(english_setting)
+    ):
+        try:
+            payload = await _ask(
+                "Translate completely into concise English visual description "
+                "with zero Chinese characters"
+            )
+            retry_action = _normalize_t2i_punctuation(
+                coerce_str((payload or {}).get("action")).strip()
+            )
+            retry_setting = _normalize_t2i_punctuation(
+                coerce_str((payload or {}).get("setting")).strip()
+            )
+            if _usable_english_scene_text(retry_action):
+                english_action = retry_action
+            if _usable_english_scene_text(retry_setting):
+                english_setting = retry_setting
+        except Exception:  # noqa: BLE001 — keep the first rewrite or local fallback
+            pass
     drawn = spec.model_copy(deep=True)
-    if _english_visual_text(english_action):
+    if _usable_english_scene_text(english_action):
         if drawn.shot_decision is not None:
             drawn.shot_decision.action = english_action
         drawn.action = english_action
-    if _english_visual_text(english_setting):
+    elif local_action and _english_visual_text(local_action):
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.action = local_action
+        drawn.action = local_action
+    if _usable_english_scene_text(english_setting):
+        english_setting = _strip_injected_hold_from_setting(english_setting)
         if drawn.shot_decision is not None:
             drawn.shot_decision.setting = english_setting
         drawn.setting_ref = english_setting
+    elif local_setting and _english_visual_text(local_setting):
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.setting = local_setting
+        drawn.setting_ref = local_setting
     return drawn
 
 
@@ -7723,11 +8067,30 @@ def _read_chapter(state: AgentState, index: int) -> str:
     return f"read chapter {index}. {heading}{excerpt}\n{_source_scope_note(state)}"
 
 
+def _canonical_cast_name(state: AgentState, name: str) -> str:
+    index = grounding._name_index(state)
+    resolved = grounding._resolve_placeholder_identity(state, name, index)
+    if resolved:
+        return resolved
+    if is_placeholder_character_name(name):
+        return ""
+    return (name or "").split("@", 1)[0].strip() or name
+
+
 def _merge_cast(state: AgentState, elements: StoryElements) -> None:
     by_name = {character.name: character for character in state.characters}
     for character in elements.characters:
+        canonical = _canonical_cast_name(state, character.name)
+        if not canonical:
+            continue
+        if canonical != character.name:
+            character = character.model_copy(update={"name": canonical})
         by_name[character.name] = character
-    state.characters = list(by_name.values())
+    state.characters = [
+        character
+        for character in by_name.values()
+        if character.name and not is_placeholder_character_name(character.name)
+    ]
     by_setting = {setting.name: setting for setting in state.settings}
     for setting in elements.settings:
         by_setting[setting.name] = setting
@@ -7803,6 +8166,8 @@ def _derive_bible_rows(
     ages = _named_ages(state)
     established = set(state.established_bible_names)
     for character in state.characters:
+        if is_placeholder_character_name(character.name):
+            continue
         l1 = character.l1_prompt.strip()
         gender = infer_gender(name=character.name, role=character.role, face_lock=l1)
         function = infer_narrative_function(name=character.name, role=character.role)
@@ -8013,16 +8378,23 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                 if row is not None:
                     break
         if row is None and name:
-            row = BibleCharacter(
-                name=name,
-                face_lock=canon.face_lock,
-                role=canon.role,
-                gender=canon.gender,
-                narrative_function=canon.narrative_function,
-                aliases=list(canon.aliases),
-                source="reconcile",
-            )
-            state.bible[name] = row
+            if is_placeholder_character_name(name):
+                mapped = _canonical_cast_name(state, name)
+                if not mapped:
+                    continue
+                name = mapped
+                row = bible_row(state, name)
+            if row is None:
+                row = BibleCharacter(
+                    name=name,
+                    face_lock=canon.face_lock,
+                    role=canon.role,
+                    gender=canon.gender,
+                    narrative_function=canon.narrative_function,
+                    aliases=list(canon.aliases),
+                    source="reconcile",
+                )
+                state.bible[name] = row
             if not any(
                 character.name.casefold() == name.casefold() for character in state.characters
             ):
@@ -8034,22 +8406,30 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
         if not _canon_matches_row(canon, row):
             row = _compatible_recon_row(state, canon)
             if row is None and name:
-                row = BibleCharacter(
-                    name=name,
-                    face_lock=canon.face_lock,
-                    role=canon.role,
-                    gender=canon.gender,
-                    narrative_function=canon.narrative_function,
-                    aliases=list(canon.aliases),
-                    source="reconcile",
-                )
-                state.bible[name] = row
-                if not any(
-                    character.name.casefold() == name.casefold() for character in state.characters
-                ):
-                    state.characters.append(
-                        CharacterAsset(name=name, role=canon.role, l1_prompt=canon.face_lock)
+                if is_placeholder_character_name(name):
+                    mapped = _canonical_cast_name(state, name)
+                    if not mapped:
+                        continue
+                    name = mapped
+                    row = bible_row(state, name)
+                if row is None:
+                    row = BibleCharacter(
+                        name=name,
+                        face_lock=canon.face_lock,
+                        role=canon.role,
+                        gender=canon.gender,
+                        narrative_function=canon.narrative_function,
+                        aliases=list(canon.aliases),
+                        source="reconcile",
                     )
+                    state.bible[name] = row
+                    if not any(
+                        character.name.casefold() == name.casefold()
+                        for character in state.characters
+                    ):
+                        state.characters.append(
+                            CharacterAsset(name=name, role=canon.role, l1_prompt=canon.face_lock)
+                        )
             if row is None:
                 continue
         for alias in (canon.canonical_name, *canon.aliases):
@@ -8313,6 +8693,38 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             for key, value in row.stage_outfits.items()
             if value
         }
+        if row.gender == "female":
+            young_stage = next(
+                (
+                    key.split("@", 1)[0]
+                    for key in (row.stage_outfits or {})
+                    if str(key).startswith(("child", "teen"))
+                ),
+                "",
+            )
+            if _male_outfit_on_female(row.outfit_lock):
+                row.outfit_lock = deterministic_outfit_lock(
+                    row.name,
+                    "female",
+                    era=state.era,
+                    style_guide=state.style_guide,
+                    forbidden=state.era_forbidden_wardrobe,
+                    role=row.role,
+                    narrative_function=row.narrative_function,
+                    stage=young_stage,
+                )
+            for key, value in list(row.stage_outfits.items()):
+                if _male_outfit_on_female(value):
+                    row.stage_outfits[key] = deterministic_outfit_lock(
+                        row.name,
+                        "female",
+                        era=state.era,
+                        style_guide=state.style_guide,
+                        forbidden=state.era_forbidden_wardrobe,
+                        role=row.role,
+                        narrative_function=row.narrative_function,
+                        stage=str(key).split("@", 1)[0],
+                    )
         row.stage_outfits = {
             key: value
             for key, value in row.stage_outfits.items()
@@ -8378,6 +8790,24 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                 row.outfit_lock = grounded
     _collapse_alias_owned_rows(state)
     _drop_canonical_row_aliases(state)
+    _drop_placeholder_bible_rows(state)
+
+
+def _drop_placeholder_bible_rows(state: AgentState) -> None:
+    """Placeholder labels never persist as Visual Bible identities."""
+    for key in list(state.bible):
+        row = state.bible[key]
+        if is_placeholder_character_name(key) or is_placeholder_character_name(row.name):
+            del state.bible[key]
+            continue
+        row.aliases = [
+            alias for alias in row.aliases if alias and not is_placeholder_character_name(alias)
+        ]
+    state.characters = [
+        character
+        for character in state.characters
+        if character.name and not is_placeholder_character_name(character.name)
+    ]
 
 
 def _drop_canonical_row_aliases(state: AgentState) -> None:
@@ -9158,11 +9588,15 @@ def persist_shared_bible(state: AgentState, parent: str | Path | None = None) ->
     existing = _read_shared_bible_file(root)
     merged_bible: dict[str, BibleCharacter] = {}
     for name, raw in (existing.get("bible") or {}).items():
+        if is_placeholder_character_name(name):
+            continue
         try:
             merged_bible[name] = _with_bible_aliases(BibleCharacter.model_validate(raw))
         except Exception:  # noqa: BLE001 — a broken shared row is skipped
             continue
     for name, row in state.bible.items():
+        if is_placeholder_character_name(name) or is_placeholder_character_name(row.name):
+            continue
         incoming = _with_bible_aliases(row)
         match = _matching_bible_key(
             merged_bible,
@@ -9203,7 +9637,12 @@ def persist_shared_bible(state: AgentState, parent: str | Path | None = None) ->
         "era": existing_era if not _is_placeholder_lock(existing_era) else state.era,
         "era_forbidden_wardrobe": list(dict.fromkeys([*forbidden, *state.era_forbidden_wardrobe])),
         "style_guide": existing_style.strip() or state.style_guide,
-        "bible": {name: row.model_dump(mode="json") for name, row in merged_bible.items()},
+        "bible": {
+            name: row.model_dump(mode="json")
+            for name, row in merged_bible.items()
+            if not is_placeholder_character_name(name)
+            and not is_placeholder_character_name(row.name)
+        },
     }
     path = root / _SHARED_BIBLE_NAME
     atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -9271,7 +9710,11 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
     ]
     state.era_forbidden_wardrobe = list(dict.fromkeys([*state.era_forbidden_wardrobe, *forbidden]))
     for name, raw in (payload.get("bible") or {}).items():
+        if is_placeholder_character_name(str(name)):
+            continue
         incoming = _with_bible_aliases(BibleCharacter.model_validate(raw))
+        if is_placeholder_character_name(incoming.name):
+            continue
         match = _matching_bible_key(
             state.bible,
             name,
@@ -9828,6 +10271,7 @@ async def _compare_art(
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
+    _apply_decorative_cursive_exemption(spec, art.prompt, report, inspection)
     public_wide = wide_public_shot(camera, camera.action, camera.setting)
     extras = [
         person
@@ -9968,6 +10412,14 @@ async def _compare_art(
             part
             for part in (report.note, *report.issues, *inspection.defects)
             if part and not _legible_text_demand(part)
+        )
+    if _apply_decorative_cursive_exemption(spec, art.prompt, report, inspection):
+        prose = "; ".join(
+            part
+            for part in (report.note, *report.issues, *inspection.defects)
+            if part
+            and not _cursive_only_readable_complaint(part)
+            and not _decorative_cursive_text(part)
         )
     if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
         defects.add("readable_text")

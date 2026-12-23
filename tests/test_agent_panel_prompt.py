@@ -563,4 +563,4 @@ def test_the_girl_does_not_add_the_classmate_when_the_letter_writer_is_named() -
 
     assert "女同学" not in prompt
     assert "also in the scene" not in prompt
-    assert "identity: 陌生女人（写信者）" in prompt
+    assert "identity: 陌生女人(写信者)" in prompt or "identity: 陌生女人（写信者）" in prompt

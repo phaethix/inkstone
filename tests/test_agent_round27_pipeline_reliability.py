@@ -591,9 +591,12 @@ def test_sport_paraphrase_rewrites_to_unambiguous_period_tailoring():
         assert "sport" not in lowered
         assert "no suit jacket" not in lowered
         assert "jacket" in lowered
-        assert "waistcoat" in lowered
+        assert "tweed" in lowered
         assert "shirt" in lowered
         assert "trousers" in lowered
+        assert repaired == (
+            "tailored brown tweed wool jacket over a collared shirt and dark wool trousers"
+        )
         assert not outfit_violates_era(repaired, era=ERA, style_guide=STYLE, forbidden=FORBIDDEN)
 
 
