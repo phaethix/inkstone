@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Youth flashbacks keep teen/child stage, identity locks, and classmate
+  isolation; timeline citations recover the planned cast.** A 13–15-year-old
+  `女孩` is never staged `adult` beside `13–15 features`. Bible merge keeps a
+  non-empty `identity_line`, an English `role`, and a `child` narrative
+  function. `女同学` stays a separate classmate, never the adult narrator.
+  Staging that fails only because `life` marks a different timeline, or
+  because blocking is not a visible action, falls back to the panel's
+  planned characters and action. `not yet visible` stays offscreen. A
+  woman's inset hand is `adult` and hands-only. Eyes/face focus is not
+  rewritten as `hands and prop only, no faces`. Possessive name stripping
+  uses `person A's` / `person B's` and never leaves `the the`.
 - **Hands-only crops ignore outfit and unknown-identity mismatches, and
   stationery panels keep decorative cursive.** A hands-only or
   hands-and-prop shot does not redraw for cuff/sleeve outfit notes or an
