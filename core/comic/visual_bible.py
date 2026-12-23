@@ -138,6 +138,10 @@ _AGE_EN_RE = re.compile(
     r"|\b(?:aged?\s+)?(\d{1,3})\s*(?:y/o|yo)\b|\bage\s+(\d{1,3})\b",
     re.I,
 )
+_AGE_RANGE_PREFIX_RE = re.compile(
+    r"(?i)(?:\d{1,3}|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen|nineteen|twenty|thirty)\s*(?:-|–|—|to)\s*$"
+)
 _SPELLED_AGE_ONES = {
     "one": 1,
     "two": 2,
@@ -194,21 +198,32 @@ def _spelled_age_to_int(text: str) -> int | None:
     return tens + ones
 
 
+def _age_match_is_range_end(blob: str, start: int) -> bool:
+    """True when this number is the end of a youth range such as 13-to-18."""
+    prefix = (blob or "")[:start]
+    return bool(_AGE_RANGE_PREFIX_RE.search(prefix))
+
+
 def _age_from_text(blob: str) -> int | None:
     """Extract a stated age from the text, CN or English/Arabic numerals."""
-    for match in _AGE_RE.finditer(blob):
+    text = blob or ""
+    for match in _AGE_RE.finditer(text):
+        if _age_match_is_range_end(text, match.start()):
+            continue
         raw = match.group(1)
         if raw.isdigit():
             return int(raw)
         value = _cn_number_to_int(raw)
         if value is not None:
             return value
-    for match in _AGE_EN_RE.finditer(blob):
+    for match in _AGE_EN_RE.finditer(text):
+        if _age_match_is_range_end(text, match.start()):
+            continue
         raw = match.group(1) or match.group(2) or match.group(3)
         if raw:
             return int(raw)
-    spelled = _SPELLED_AGE_RE.search(blob or "")
-    if spelled:
+    spelled = _SPELLED_AGE_RE.search(text)
+    if spelled and not _age_match_is_range_end(text, spelled.start()):
         return _spelled_age_to_int(spelled.group(1))
     return None
 
@@ -218,7 +233,8 @@ def _age_from_text(blob: str) -> int | None:
 # drop only the present-frame number and keep the source's younger look.
 _AGE_EXPRESSION_PATTERNS = (
     re.compile(
-        r"(?i)\b(?:of\s+)?(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
+        r"(?i)(?<!to-)(?<!to )(?<!–)(?<!—)\b(?:of\s+)?"
+        r"(?:about|around|roughly|approximately)?\s*\d{1,3}\s*"
         r"[-\s]\s*years?[-\s]old\b"
     ),
     re.compile(r"(?i)\b\d{1,3}\s*(?:y/o|yo)\b"),

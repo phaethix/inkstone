@@ -182,6 +182,7 @@ from core.schemas import (
     ShotBinding,
     ShotDecision,
     StoryElements,
+    coerce_str,
     to_tool_schema,
 )
 from core.screenwriter import (
@@ -271,12 +272,39 @@ class PanelReview(BaseModel):
     _defects: set[str] = PrivateAttr(default_factory=set)
     readable_text: list[str] = Field(default_factory=list)
 
+    @field_validator("issues", mode="before")
+    @classmethod
+    def _coerce_issues(cls, value):
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            return [text] if text else []
+        if not isinstance(value, list):
+            text = coerce_str(value).strip()
+            return [text] if text else []
+        cleaned: list[str] = []
+        for item in value:
+            text = coerce_str(item).strip()
+            if text:
+                cleaned.append(text)
+        return cleaned
+
     @field_validator("readable_text", mode="before")
     @classmethod
     def _readable_lines(cls, value):
         if isinstance(value, str):
             return [value] if value.strip() else []
         return value or []
+
+
+class EnglishVisualScene(BaseModel):
+    """Chat rewrite of leftover Chinese action/setting before T2I."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    action: str = ""
+    setting: str = ""
 
 
 DECIDE_TOOL = to_tool_schema(
@@ -1102,6 +1130,10 @@ _PRINT_RULE = (
     "completely blank, unmarked paper with an empty clean surface and zero "
     "handwriting, ink lines, or printed letters"
 )
+_NEWSPAPER_RULE = "indistinct gray print columns on the newspaper, no readable letters"
+_NEWSPAPER_PROP = re.compile(r"(?i)\bnewspapers?\b|报纸|报刊")
+_STAGE_TAG = re.compile(r"@(?:child|teen|adult|elder|\d+)\b", re.I)
+_PERSON_STAGE_TAG = re.compile(r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b", re.I)
 _FIXTURE_RULE = _WORDLESS_RULE
 _PUBLIC_SIGN_RULE = "plain unadorned surfaces"
 _COLOR_LOCK = "full-color comic art, consistent warm color palette"
@@ -1164,26 +1196,127 @@ def _shot_has_paper_prop(spec: PagePanelSpec, note: str = "") -> bool:
     return bool(_PAPER_PROP.search(" ".join(part for part in parts if part)))
 
 
+def _strip_stage_tags(text: str) -> str:
+    """Drop malformed ``@child`` suffixes from person placeholders and names."""
+    cleaned = _PERSON_STAGE_TAG.sub(r"\1", text or "")
+    return _STAGE_TAG.sub("", cleaned)
+
+
+def _punctuation_only(text: str) -> bool:
+    blob = (text or "").strip()
+    if not blob:
+        return True
+    return not re.search(r"[A-Za-z0-9\u3400-\u9fff]", blob)
+
+
+def _english_visual_text(text: str) -> bool:
+    blob = (text or "").strip()
+    return bool(blob) and not _CJK_RUN.search(blob) and not _punctuation_only(blob)
+
+
 def _strip_raw_cjk(text: str) -> str:
-    """Drop verbatim Chinese source clauses that T2I models draw as speech bubbles."""
+    """Drop residual Chinese after translation; never the only cleaning step."""
     if not text or not _CJK_RUN.search(text):
-        return text or ""
+        return _strip_stage_tags(text or "")
     cleaned = _CJK_RUN.sub(" ", text)
+    cleaned = re.sub(r"[，。；：、！？]+", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"\s*([,;:])\s*", r"\1 ", cleaned)
     cleaned = re.sub(r"(?:[,;:]\s*){2,}", "; ", cleaned)
-    return cleaned.strip(" ,;:.-")
+    return _strip_stage_tags(cleaned.strip(" ,;:.-"))
 
 
-def _cjk_blocking(text: str) -> bool:
-    return bool(re.search(r":\s*[^;]*[\u3400-\u9fff]", text or ""))
+_CJK_VISUAL_PHRASES = (
+    ("把那封摸上去挺厚的信拿过来", "picks up the thick letter"),
+    ("摸上去挺厚的信", "thick letter"),
+    ("拆开信封", "opens the envelope"),
+    ("厚厚的信", "thick letter"),
+    ("给你把门打开", "opens the door"),
+    ("挡了你的道", "blocks the way"),
+    ("想走进门去", "walks toward the door"),
+    ("下了车", "steps down from the car"),
+    ("我跟一个女同学去散了一会儿步", "walks with a classmate"),
+    ("散了一会儿步", "walks for a while"),
+    ("躺在他那窄小的儿童床上", "lies on the small child's bed"),
+    ("窄小的儿童床", "small child's bed"),
+    ("儿童床", "child's bed"),
+    ("昏暗的书房", "a dim study"),
+    ("昏暗的卧室", "a dim bedroom"),
+    ("桌上放着", "on the desk"),
+    ("三只风筝飞过跑道", "three kites fly over the runway"),
+    ("从悬崖跃入上升气流", "leap from the cliff into the rising air"),
+    ("借山崖边的热风腾空", "rise on the thermal beside the cliff"),
+    ("拿起信纸", "picks up the letter paper"),
+    ("站在床边", "stands beside the bed"),
+    ("坐在一把硬椅子上", "sits on a hard chair"),
+    ("睡了三四个钟头", "sleeps"),
+    ("信纸", "letter paper"),
+    ("信封", "envelope"),
+    ("书房", "study"),
+    ("卧室", "bedroom"),
+    ("门口", "doorway"),
+    ("报纸", "newspaper"),
+    ("儿童", "child"),
+    ("昏暗", "dim"),
+)
 
 
-def _mostly_cjk(text: str) -> bool:
+def _cjk_visual_keywords(text: str) -> str:
+    """Compose a short English visual clause from remaining Chinese cues."""
     blob = text or ""
-    cjk = len(_CJK_RUN.findall(blob))
-    latin = len(re.findall(r"[A-Za-z]", blob))
-    return cjk > 0 and latin == 0
+    bits: list[str] = []
+    if re.search(r"信|信封|信纸", blob):
+        bits.append("holds the letter and envelope")
+    if re.search(r"报纸", blob):
+        bits.append("looks at the newspaper")
+    if re.search(r"儿童床|床", blob):
+        bits.append("beside the bed")
+    if re.search(r"躺", blob):
+        bits.append("lies down")
+    if re.search(r"睡", blob):
+        bits.append("sleeps")
+    if re.search(r"站", blob):
+        bits.append("stands")
+    if re.search(r"门", blob):
+        bits.append("at the door")
+    if re.search(r"书房", blob):
+        bits.append("in the study")
+    if re.search(r"卧室", blob):
+        bits.append("in the bedroom")
+    if re.search(r"桌", blob):
+        bits.append("at the desk")
+    if re.search(r"散步|走", blob):
+        bits.append("walks")
+    if re.search(r"风筝", blob):
+        bits.append("kites fly")
+    if re.search(r"跑道", blob):
+        bits.append("over the runway")
+    if re.search(r"悬崖|山崖", blob):
+        bits.append("from the cliff")
+    if re.search(r"跃|腾空|飞", blob):
+        bits.append("leap into the air")
+    return ", ".join(dict.fromkeys(bits))
+
+
+def _translate_cjk_visual(text: str) -> str:
+    """Rewrite Chinese visual action/setting into concise English prose."""
+    blob = _strip_stage_tags(text or "")
+    if not blob or not _CJK_RUN.search(blob):
+        return blob
+    translated = blob
+    for source, english in _CJK_VISUAL_PHRASES:
+        translated = translated.replace(source, f" {english} ")
+    if _CJK_RUN.search(translated):
+        keywords = _cjk_visual_keywords(blob)
+        latin = _strip_raw_cjk(translated)
+        if keywords:
+            translated = " ".join(part for part in (latin, keywords) if part)
+        else:
+            translated = latin
+    translated = re.sub(r"[，。；：、！？]+", " ", translated)
+    translated = re.sub(r"\s+", " ", translated)
+    translated = re.sub(r"\s*([,;:])\s*", r"\1 ", translated)
+    return _strip_stage_tags(translated.strip(" ,;:.-"))
 
 
 def _without_spoken_dark_marks(text: str) -> str:
@@ -1201,25 +1334,108 @@ def _without_spoken_dark_marks(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;:.-")
 
 
-def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False) -> str:
-    """Keep English or grounded visual action; drop raw Chinese blocking/source clauses."""
-    cleaned = _without_spoken_dark_marks(text or "")
-    fallback_clean = _without_spoken_dark_marks(fallback or "")
-    if _cjk_blocking(cleaned):
-        english_fallback = fallback_clean and not _CJK_RUN.search(fallback_clean)
-        if english_fallback and not _cjk_blocking(fallback_clean):
-            return fallback_clean
-        return _strip_raw_cjk(cleaned)
-    if setting and _mostly_cjk(cleaned):
-        if fallback_clean and not _mostly_cjk(fallback_clean):
-            return fallback_clean
-        return _strip_raw_cjk(cleaned)
+def _keep_english_or_translate(text: str, fallback: str = "") -> str:
+    """Prefer English visual prose; translate leftover CJK; never emit punctuation-only."""
+    original = text or ""
+    cleaned = _strip_stage_tags(_without_spoken_dark_marks(original))
+    fallback_clean = _strip_stage_tags(_without_spoken_dark_marks(fallback or ""))
+    english_fallback = fallback_clean if _english_visual_text(fallback_clean) else ""
+    source_had_cjk = bool(_CJK_RUN.search(original) or _CJK_RUN.search(cleaned))
+    if _english_visual_text(cleaned):
+        return cleaned
+    if source_had_cjk:
+        if english_fallback:
+            return english_fallback
+        translated = _translate_cjk_visual(cleaned or original)
+        if _english_visual_text(translated):
+            return translated
+        residual = _strip_raw_cjk(translated or cleaned)
+        if _english_visual_text(residual):
+            return residual
+        if translated and not _punctuation_only(translated):
+            return translated
+        return english_fallback
+    # Blank-paper rewriting may empty an English line on purpose. Do not put
+    # the uncleaned planner sentence back in that case.
+    if _punctuation_only(cleaned):
+        return ""
     return cleaned
+
+
+def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False) -> str:
+    """Keep English or grounded visual action; translate leftover Chinese scene text."""
+    del setting
+    return _keep_english_or_translate(text, fallback)
+
+
+def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
+    """Planner English and the frozen shot both describe the paper prop."""
+    shot = spec.shot_decision
+    parts = [spec.action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
+    if shot and shot.grounded:
+        parts.extend((unquoted(shot.action), unquoted(shot.setting), shot.source_beat))
+    return " ".join(part for part in parts if part)
+
+
+def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
+    """A newspaper uses gray print columns, never blank paper or cursive ink."""
+    text = _paper_scene_text(spec, note)
+    if not _NEWSPAPER_PROP.search(text):
+        return False
+    if _handwritten_ink_candidate(spec, note):
+        return False
+    return True
+
+
+def _decorative_ink_marks(text: str) -> bool:
+    """Unreadable cursive or scrawled page texture, not a readable handwriting demand."""
+    blob = text or ""
+    if re.search(
+        r"(?i)\bcursive handwriting\b|\bscrawled pages\b|\bvisible dark ink\b"
+        r"|\bdense\s+\w+\s+handwrit|\bslanting\s+\w+\s+handwrit"
+        r"|\b(?:scrawled|scribbled)\b",
+        blob,
+    ):
+        return True
+    if re.search(r"笔迹|字迹|潦草|草草", blob):
+        return True
+    readable = bool(
+        _READABLE_LINE_DEMAND.search(blob)
+        or re.search(r"(?i)\bhandwritten characters\b|\bhandwriting on\b", blob)
+    )
+    if readable:
+        return False
+    pages = bool(re.search(r"(?i)\b(?:pages?|manuscript)\b", blob) or re.search(r"信纸", blob))
+    return bool(pages and (handwritten_marks(blob) or _HANDWRITTEN_MANUSCRIPT.search(blob)))
+
+
+def _handwritten_ink_candidate(spec: PagePanelSpec, note: str = "") -> bool:
+    """Open handwritten pages, letters, or envelopes keep visible ink strokes."""
+    if not _shot_has_paper_prop(spec, note) and not _PAPER_SURFACE.search(
+        _paper_scene_text(spec, note)
+    ):
+        return False
+    text = _paper_scene_text(spec, note)
+    if _NEWSPAPER_PROP.search(text) and not _decorative_ink_marks(text):
+        return False
+    visible_pages = bool(
+        re.search(r"(?i)\b(?:scrawled|scribbled|pages?|sheets?|manuscript)\b", text)
+        or re.search(r"信纸|笔迹|字迹|手写|潦草|草草", text)
+    )
+    if _CONCEALED_STATIONERY.search(text) and not visible_pages:
+        return False
+    if not (_PAPER_SURFACE.search(text) or depicts_writing(text) or _WRITTEN_PROP.search(text)):
+        return False
+    return _decorative_ink_marks(text)
 
 
 def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     """One blank-paper decision for both the draw prompt and the review input."""
     if not _shot_has_paper_prop(spec, note):
+        return False
+    if _newspaper_print_page(spec, note):
+        return False
+    if _handwritten_ink_candidate(spec, note):
         return False
     if _requires_blank_paper(spec, note):
         return True
@@ -1232,7 +1448,7 @@ def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
         action = spec.action
         setting = spec.setting_ref
         source = spec.source_beat or ""
-    extra = " ".join(part for part in (spec.lettering_notes, note) if part)
+    extra = " ".join(part for part in (spec.lettering_notes, note, spec.action) if part)
     text = f"{action} {setting} {source} {extra}"
     if _PRINT_MEDIA.search(text) and not _PAPER_SURFACE.search(text):
         return False
@@ -1254,30 +1470,45 @@ def _handwritten_ink_page(spec: PagePanelSpec, note: str = "") -> bool:
     """An open handwritten letter keeps visible ink strokes instead of blank paper."""
     if _blank_paper_mode(spec, note):
         return False
-    shot = spec.shot_decision
-    if shot and shot.grounded:
-        action = unquoted(shot.action)
-        setting = unquoted(shot.setting)
-        source = shot.source_beat or spec.source_beat or ""
+    if _newspaper_print_page(spec, note):
+        return False
+    return _handwritten_ink_candidate(spec, note)
+
+
+def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") -> str:
+    """Blank-paper, cursive-ink, and newspaper clauses never share one prompt."""
+    text = prompt or ""
+    ink = _handwritten_ink_page(spec, note)
+    blank = _blank_paper_mode(spec, note)
+    newspaper = _newspaper_print_page(spec, note)
+    if ink:
+        text = text.replace(_PRINT_RULE, "")
+        text = re.sub(
+            r"(?i)completely blank, unmarked paper[^.]*",
+            "",
+            text,
+        )
+    elif blank:
+        text = text.replace(_INK_SCRIPT_RULE, "")
+        text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
+        text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
+    elif newspaper:
+        text = text.replace(_PRINT_RULE, "")
+        text = text.replace(_INK_SCRIPT_RULE, "")
+        text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
+        text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
+        if _NEWSPAPER_RULE not in text:
+            text = f"{text}. {_NEWSPAPER_RULE}"
     else:
-        action = spec.action
-        setting = spec.setting_ref
-        source = spec.source_beat or ""
-    extra = " ".join(part for part in (spec.lettering_notes, note) if part)
-    text = f"{action} {setting} {source} {extra}"
-    if _READABLE_LINE_DEMAND.search(text):
-        return False
-    visible_pages = bool(
-        re.search(r"(?i)\b(?:scrawled|scribbled|pages?|sheets?|manuscript)\b", text)
-        or re.search(r"信纸|笔迹|字迹|手写|潦草|草草", text)
-    )
-    if _CONCEALED_STATIONERY.search(text) and not visible_pages:
-        return False
-    if not (_PAPER_SURFACE.search(text) or depicts_writing(text) or _WRITTEN_PROP.search(text)):
-        return False
-    if visible_written_stationery(text):
-        return True
-    return bool(handwritten_marks(text) or _HANDWRITTEN_MANUSCRIPT.search(text))
+        text = text.replace(_INK_SCRIPT_RULE, "")
+        text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
+        if not _shot_has_paper_prop(spec, note) and "Correction:" not in text:
+            text = text.replace(_PRINT_RULE, "")
+            text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
+            text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
+    text = re.sub(r"\.\s*\.", ".", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" .")
 
 
 def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
@@ -6183,9 +6414,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
     ink_page = _handwritten_ink_page(spec)
+    newspaper = _newspaper_print_page(spec)
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
+    elif newspaper:
+        drawn_action = without_blank_claims(drawn_action) or drawn_action
+        drawn_setting = without_blank_claims(drawn_setting) or drawn_setting
     elif not ink_page and depicts_writing(f"{drawn_action} {drawn_setting}"):
         drawn_action = _blank_paper_wording(drawn_action)
         drawn_setting = _blank_paper_wording(drawn_setting)
@@ -6245,6 +6480,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(_INK_SCRIPT_RULE)
         if script_rule not in correction:
             parts.append(script_rule)
+    elif newspaper:
+        if _NEWSPAPER_RULE not in correction:
+            parts.append(_NEWSPAPER_RULE)
     elif written or held_prop:
         if script_rule not in correction:
             parts.append(script_rule)
@@ -6253,7 +6491,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if _FIXTURE_RULE not in correction:
         parts.append(_FIXTURE_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
-    return ". ".join(parts)
+    return _exclusive_paper_prompt(". ".join(parts), spec)
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -6301,7 +6539,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         forbidden_outfits,
     )
     if setting:
-        parts.append(setting)
+        parts.append(_drawable_scene_text(setting, spec.setting_ref, setting=True))
     action = _without_style_bans(_art_only(_depicted_action(state, spec)), state.style_guide)
     if action:
         action = _one_scene_action(action)
@@ -6315,6 +6553,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     writing = _depicts_writing(spec)
     blank_paper = _blank_paper_mode(spec, note)
     ink_page = _handwritten_ink_page(spec, note)
+    newspaper = _newspaper_print_page(spec, note)
     # A prop the panel says is blank is not a place for decorative marks.
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
@@ -6329,9 +6568,13 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if blank_paper:
         action = _blank_paper_review_text(action)
         clean_note = _blank_paper_review_text(clean_note)
+    elif newspaper:
+        action = without_blank_claims(action) or action
+        clean_note = without_blank_claims(clean_note) or clean_note
     elif not ink_page and (writing or depicts_writing(f"{action} {spec.setting_ref}")):
         action = _blank_paper_wording(action)
         clean_note = _blank_paper_wording(clean_note)
+    action = _drawable_scene_text(action, spec.action)
     if action:
         parts.append(action)
     if clean_note:
@@ -6341,6 +6584,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     elif ink_page:
         parts.append(_INK_SCRIPT_RULE)
         parts.append(_BLANK_RULE)
+    elif newspaper:
+        parts.append(_NEWSPAPER_RULE)
     elif cjk_writing or writing:
         parts.append(_BLANK_RULE)
     inset = _is_inset_panel(spec)
@@ -6356,13 +6601,15 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         suffix += f", {_PRINT_RULE}"
     elif ink_page:
         suffix += f", {_INK_SCRIPT_RULE}"
+    elif newspaper:
+        suffix += f", {_NEWSPAPER_RULE}"
     elif writing:
         suffix += f", {_BLANK_RULE}"
     if not writing and not blank_paper:
         suffix += ", no letters"
     suffix += f", {_WORDLESS_RULE}"
     parts.append(suffix)
-    return ". ".join(parts)
+    return _exclusive_paper_prompt(". ".join(parts), spec, note)
 
 
 def _png_data_url(path: Path) -> str:
@@ -7091,12 +7338,79 @@ def _align_panel_framing(state: AgentState, spec: PagePanelSpec, note: str = "")
     _sync_shot_framing(state, spec, note)
 
 
-async def _draw(state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str) -> str:
+_ENGLISH_SCENE_TOOL = to_tool_schema(
+    EnglishVisualScene,
+    "english_visual_scene",
+    "Rewrite comic action and setting as concise English visual prose.",
+)
+
+
+async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
+    """Ask the chat model to rewrite leftover CJK before T2I prompt assembly."""
+    shot = spec.shot_decision
+    action = (shot.action if shot and shot.grounded else spec.action) or ""
+    setting = (shot.setting if shot and shot.grounded else spec.setting_ref) or ""
+    local_action = _drawable_scene_text(action, spec.action)
+    local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
+    if not (_CJK_RUN.search(local_action or "") or _CJK_RUN.search(local_setting or "")):
+        return spec
+    if chat is None:
+        return spec
+    try:
+        payload = await chat.chat_function_call(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Rewrite the comic action and setting as concise English "
+                        "visual-action prose. Never copy dialogue, never leave "
+                        "Chinese characters, never return punctuation-only text."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "action": action,
+                            "setting": setting,
+                            "english_action": spec.action,
+                            "english_setting": spec.setting_ref,
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+            ],
+            [_ENGLISH_SCENE_TOOL],
+            {"type": "function", "function": {"name": "english_visual_scene"}},
+        )
+    except Exception:  # noqa: BLE001 — prompt assembly still has a local fallback
+        return spec
+    english_action = coerce_str((payload or {}).get("action")).strip()
+    english_setting = coerce_str((payload or {}).get("setting")).strip()
+    drawn = spec.model_copy(deep=True)
+    if _english_visual_text(english_action):
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.action = english_action
+        drawn.action = english_action
+    if _english_visual_text(english_setting):
+        if drawn.shot_decision is not None:
+            drawn.shot_decision.setting = english_setting
+        drawn.setting_ref = english_setting
+    return drawn
+
+
+async def _draw(
+    state: AgentState, image, spec: PagePanelSpec, art: PanelArt, note: str, chat=None
+) -> str:
     if state.remaining_images() <= 0:
         return "image budget is spent; export the panels already drawn, or finish"
     ensure_shot(state, spec)
     _align_panel_framing(state, spec, note)
-    prompt = panel_prompt(state, spec, note)
+    prompt_spec = spec
+    remaining = state.remaining_chats()
+    if chat is not None and (remaining is None or remaining > 0):
+        prompt_spec = await _translate_cjk_for_prompt(chat, spec)
+    prompt = panel_prompt(state, prompt_spec, note)
     size = panel_size()
     try:
         charge_image(state)
@@ -7628,6 +7942,7 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
         if _age_from_text(row.face_lock) is not None:
             row.hair_lock = strip_age_phrases(row.hair_lock)
     _sanitize_bible_looks(state)
+    _drop_canonical_row_aliases(state)
 
 
 _FACE_PERSON = re.compile(
@@ -7831,6 +8146,21 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             if grounded:
                 row.outfit_lock = grounded
     _collapse_alias_owned_rows(state)
+    _drop_canonical_row_aliases(state)
+
+
+def _drop_canonical_row_aliases(state: AgentState) -> None:
+    """A canonical bible row name is never kept as another row's alias."""
+    canonical = {normalize_name(key) for key in state.bible if key} | {
+        normalize_name(row.name) for row in state.bible.values() if row.name
+    }
+    for row in state.bible.values():
+        own = normalize_name(row.name)
+        row.aliases = [
+            alias
+            for alias in row.aliases
+            if alias and (normalize_name(alias) == own or normalize_name(alias) not in canonical)
+        ]
 
 
 def _collapse_alias_owned_rows(state: AgentState) -> None:
@@ -8872,6 +9202,18 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
     gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     followup = _gap_disagreement_progressed(state)
     if state.partial_repair_used and not followup:
+        reconciled = False
+        for spec in gaps:
+            if grounding.reconcile_pure_staging_only(state, spec):
+                if spec.shot_decision is not None:
+                    spec.shot_decision.inputs = grounding.fingerprint(
+                        state, spec, spec.shot_decision
+                    )
+                reconciled = True
+        if reconciled:
+            remaining = [s for page in state.pages.pages for s in page.panels]
+            AgentArtifacts(state).record_plan("page_plan", state.pages.model_dump(mode="json"))
+            return _plan_status(state, remaining)
         dropped = _drop_ungrounded_incomplete(state.pages) if state.pages is not None else []
         if dropped:
             known = {spec.panel_id for page in state.pages.pages for spec in page.panels}
@@ -8932,6 +9274,24 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
     return _plan_status(state, specs)
 
 
+def _degenerate_panel(spec: PagePanelSpec) -> bool:
+    """A default ``panel`` id with no cast or shot is a planner placeholder."""
+    panel_id = (spec.panel_id or "").strip().casefold()
+    if panel_id != "panel":
+        return False
+    empty_cast = not [name for name in (spec.characters or []) if str(name).strip()]
+    empty_shot = not (spec.shot or "").strip()
+    empty_action = not (spec.action or "").strip()
+    return empty_cast and empty_shot and empty_action
+
+
+def _drop_degenerate_panels(pages: ComicPagePlanSet) -> None:
+    """Keep placeholder panels out of the published plan and image budget."""
+    for page in pages.pages:
+        page.panels = [spec for spec in page.panels if not _degenerate_panel(spec)]
+    pages.pages = [page for page in pages.pages if page.panels]
+
+
 async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     if state.pages and not state.pending_plan:
         published = [s for page in state.pages.pages for s in page.panels]
@@ -8975,6 +9335,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     digest = hashlib.sha256(inputs.encode()).hexdigest()
     if not replan and state.pending_plan and state.pending_plan.inputs == digest:
         pages = state.pending_plan.pages.model_copy(deep=True)
+        _drop_degenerate_panels(pages)
     else:
         state.pending_plan = None
         pages = await plan_comic_pages(
@@ -8986,6 +9347,9 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
             enforce_budget=True,
             extra_user_note=note,
         )
+        if not pages.pages or not any(page.panels for page in pages.pages):
+            return "planner returned no panels"
+        _drop_degenerate_panels(pages)
         if not pages.pages or not any(page.panels for page in pages.pages):
             return "planner returned no panels"
         _normalize_plan_captions(pages, text)
@@ -9094,7 +9458,7 @@ async def _render(
             return refusal
     elif art.path:
         return f"{panel_id} is already drawn; review it or redraw it"
-    message = await _draw(state, image, spec, art, note)
+    message = await _draw(state, image, spec, art, note, chat=chat)
     if not message.startswith("drew "):
         return message
     if redraw:
