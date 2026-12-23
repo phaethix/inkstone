@@ -6,7 +6,7 @@ import json
 import re
 from typing import Literal, TypeVar
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from core.agent.budget import ChatBudgetExceeded, provider_stop
 from core.agent.gates import alias_is_blocked, is_pronoun_alias
@@ -38,6 +38,15 @@ class PixelInspection(BaseModel):
     defects: list[str]
     readable_text: list[str]
     handwriting: Literal["latin_cursive", "abstract", "cjk"] | None = None
+
+    @field_validator("readable_text", mode="before")
+    @classmethod
+    def _readable_lines(cls, value):
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        if isinstance(value, bool):
+            return ["readable text"] if value else []
+        return value or []
 
 
 class ReviewFailure(RuntimeError):

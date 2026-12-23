@@ -722,11 +722,17 @@ _MODERN_WARDROBE_RE = re.compile(
 )
 _SPORT_PARAPHRASE_RE = re.compile(
     r"(?i)运动服|运动装|"
-    r"\b(?:fashionable\s+)?sports?\s+(?:jacket|coat|outfit)\b|"
+    r"\b(?:dashing\s+)?(?:casual\s+)?sports?\s+(?:jacket|coat|outfit|suit)\b|"
     r"\bsport\s+coat\b|\bno suit jacket\b|\bsportswear\b"
 )
-_HISTORICAL_SPORT_MALE = "a tailored wool jacket with a waistcoat, collared shirt, and trousers"
+_HISTORICAL_SPORT_MALE = (
+    "tailored brown tweed wool jacket over a collared shirt and dark wool trousers"
+)
 _HISTORICAL_SPORT_FEMALE = "a tailored wool dress with a high collar"
+PERIOD_SPORT_JACKET_RE = re.compile(
+    r"(?i)\b(?:tweed|wool|tailored|period|suit)\s+(?:wool\s+)?(?:jacket|coat)\b"
+    r"|\b(?:jacket|coat)\b.{0,24}\b(?:tweed|wool|shirt|trousers)\b"
+)
 # Chinese tokens have no ASCII word boundary, so they cannot share ``\b``.
 _MODERN_WARDROBE_CN_RE = re.compile(
     r"运动服|运动装|休闲服|休闲装|卫衣|连帽衫|运动裤|牛仔裤|[Tt]恤|球鞋|运动鞋|"
@@ -919,8 +925,9 @@ def outfit_has_modern_tokens(outfit: str) -> bool:
 
 _VAGUE_HISTORICAL_WARDROBE_RE = re.compile(
     r"(?i)\b(?:"
-    r"sport(?:s)?\s+outfit|sportswear|athletic(?:\s+wear)?|"
+    r"sport(?:s)?\s+(?:outfit|suit)|sportswear|athletic(?:\s+wear)?|"
     r"casual\s+(?:clothing|outfit|clothes|wear)|"
+    r"(?:dashing\s+)?casual\s+sport(?:s)?\s+suit|"
     r"casual\s+(?:early[-\s]?)?(?:\d{4}s?|\d{1,2}(?:st|nd|rd|th)[-\s]?century|"
     r"early[-\s]?1910s|period)\s+\w+\s+clothing|"
     r"casual\s+early[-\s]?1910s\s+\w+\s+clothing"
@@ -967,7 +974,7 @@ def repair_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
             )
         return default_outfit_for_era(era, style_guide)
-    if era_class == "historical" and _SPORT_PARAPHRASE_RE.search(text):
+    if _SPORT_PARAPHRASE_RE.search(text) and era_class != "contemporary":
         if (gender or "").strip() == "female":
             return _HISTORICAL_SPORT_FEMALE
         return _HISTORICAL_SPORT_MALE
@@ -1418,6 +1425,33 @@ def _canon_default_age_look(canon: CharacterCanon) -> str:
     return ""
 
 
+_PLACEHOLDER_CHARACTER_NAMES = frozenset(
+    {
+        "unnamed",
+        "unknown",
+        "addressee",
+        "narrator",
+        "person",
+        "character",
+        "figure",
+        "anonymous",
+    }
+)
+_PLACEHOLDER_CHARACTER_RE = re.compile(r"(?i)^(?:unnamed|unknown|anonymous)(?:[_-]?\d+)?$")
+
+
+def is_placeholder_character_name(name: str) -> bool:
+    """True for a generic stand-in that must never become a Visual Bible row."""
+    text = (name or "").strip()
+    if not text:
+        return False
+    base = text.split("@", 1)[0].strip()
+    folded = re.sub(r"[\s._-]+", "", base).casefold()
+    if folded in _PLACEHOLDER_CHARACTER_NAMES or base.casefold() in _PLACEHOLDER_CHARACTER_NAMES:
+        return True
+    return bool(_PLACEHOLDER_CHARACTER_RE.fullmatch(base))
+
+
 def is_illegal_character_name(name: str) -> bool:
     """True when ``name`` looks like a prose description, not a character label."""
     text = (name or "").strip()
@@ -1839,6 +1873,12 @@ _CHILD_FEMALE_OUTFITS: tuple[str, ...] = (
     "a cream child's blouse with a dark skirt",
     "a brown child's pinafore over a cream dress",
 )
+_TEEN_FEMALE_OUTFITS: tuple[str, ...] = (
+    "a dark wool school dress with a white collar",
+    "a navy girl's coat over a grey wool dress",
+    "a cream girl's blouse with a dark pinafore",
+    "a brown girl's pinafore over a cream period dress",
+)
 _WIDOW_OUTFITS: tuple[str, ...] = (
     "a long dark high-necked mourning gown",
     "a black wool dress with a high collar",
@@ -1947,17 +1987,21 @@ def _fallback_wardrobe(
     role: str = "",
     narrative_function: str = "",
     name: str = "",
+    stage: str = "",
 ) -> tuple[str, ...]:
     """Pick a wardrobe that matches gender, era, and the character's own role."""
     function = (narrative_function or "").strip() or infer_narrative_function(name=name, role=role)
-    blob = strip_possessive_mentions(f"{name} {role}")
+    blob = strip_possessive_mentions(f"{name} {role} {stage}")
     historical = classify_era(era, style_guide) == "historical"
     child = function == "child" or _blob_has_marker(blob, _CHILD_FUNCTION_MARKERS)
+    teen = (stage or "").strip() == "teen" or bool(re.search(r"(?i)\bteen\b|十三岁|少女", blob))
     parent = function == "parent" or _blob_has_marker(blob, ("寡妇", "widow", "母亲", "mother"))
     servant = function == "servant" or _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS)
     novelist = function in {"protagonist", "letter_reader"} or _is_literary_identity(name, role)
-    if child:
-        return _CHILD_FEMALE_OUTFITS if gender == "female" else _CHILD_MALE_OUTFITS
+    if child or teen:
+        if gender == "female":
+            return _TEEN_FEMALE_OUTFITS if teen and not child else _CHILD_FEMALE_OUTFITS
+        return _CHILD_MALE_OUTFITS
     if parent and gender != "male":
         return _WIDOW_OUTFITS
     if servant and gender != "female":
@@ -1965,6 +2009,9 @@ def _fallback_wardrobe(
     if novelist and gender != "female":
         return _NOVELIST_MALE_OUTFITS
     if gender == "female":
+        if (stage or "").strip() in {"child", "teen"}:
+            teen_stage = (stage or "").strip() == "teen"
+            return _TEEN_FEMALE_OUTFITS if teen_stage else _CHILD_FEMALE_OUTFITS
         return _HISTORICAL_FEMALE_OUTFITS if historical else _FEMALE_OUTFITS
     # Unknown gender must not fall through to a skirt, dress, or blouse.
     return _HISTORICAL_MALE_OUTFITS if historical else _MALE_OUTFITS
@@ -1980,6 +2027,7 @@ def generic_fallback_outfits() -> frozenset[str]:
         _HISTORICAL_FEMALE_OUTFITS,
         _CHILD_MALE_OUTFITS,
         _CHILD_FEMALE_OUTFITS,
+        _TEEN_FEMALE_OUTFITS,
         _WIDOW_OUTFITS,
         _SERVANT_MALE_OUTFITS,
         _NOVELIST_MALE_OUTFITS,
@@ -2017,6 +2065,7 @@ def deterministic_outfit_lock(
     role: str = "",
     narrative_function: str = "",
     used: Iterable[str] | None = None,
+    stage: str = "",
 ) -> str:
     """A concrete, stable outfit anchor derived from the character name.
 
@@ -2034,6 +2083,7 @@ def deterministic_outfit_lock(
         role=role,
         narrative_function=narrative_function,
         name=name,
+        stage=stage,
     )
     choices = _legal_wardrobe(wardrobe, era=era, style_guide=style_guide, forbidden=forbidden)
     taken = {item.strip() for item in (used or ()) if isinstance(item, str) and item.strip()}

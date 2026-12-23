@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Placeholder cast rows never enter the Visual Bible, and aliases stay on
+  the canonical novelist or narrator.** `unnamed`, `unknown`, `addressee`,
+  `narrator`, `person`, `character` and `figure` are dropped instead of
+  persisted. `addressee` / `你` / `the man` resolve to `R.`, never
+  `stage: child`. `陌生女人@十三岁` / `narrator` / `我` resolve to `陌生女人`
+  at `teen`. A female teen never inherits a male trousers or suit fallback.
+- **Period sport paraphrases become one concrete tweed jacket.** Chinese
+  `运动服` and English `sport suit` / `dashing casual sport suit` rewrite to
+  `tailored brown tweed wool jacket over a collared shirt and dark wool trousers`.
+  Review treats a tailored tweed, wool, or period suit jacket as consistent
+  with that lock.
+- **Decorative letter cursive no longer blocks review, and settings stay on
+  the current shot.** Python verdict logic ignores a cursive-only
+  `readable_text` complaint when the prompt asked for unreadable ink strokes
+  on handwritten stationery. Speech bubbles, door plaques, and legible words
+  still redraw. Setting lines describe the current environment and do not
+  inject another panel's `holds the letter and envelope` action.
+- **CJK translation retries until the T2I prompt is English.** Partial or
+  truncated translator output is retried once with a zero-Chinese instruction,
+  leftover CJK is stripped, and full-width punctuation such as `（` `）` is
+  normalized to ASCII.
 - **Visual Bible identity fields stay English, and elderly servants keep aged
   faces.** `face_lock`, `hair_lock`, `outfit_lock`, stage looks and identity
   lines are translated or stripped before T2I, so parenthetical Chinese such as
