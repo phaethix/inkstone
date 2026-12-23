@@ -2312,21 +2312,57 @@ def _canonicalize_cast(cast: Cast, index: dict[str, str]) -> Cast:
     return filtered
 
 
-def _align_repair_life_timeline(cast: Cast, shot: ShotDecision) -> bool:
+def _script_flags(text: str) -> tuple[bool, bool]:
+    blob = text or ""
+    return bool(re.search(r"[A-Za-z]", blob)), bool(re.search(r"[\u4e00-\u9fff]", blob))
+
+
+def _repair_scene_consistent(shot: ShotDecision, cast: Cast, panel: dict) -> bool:
+    """True when the cited blocking sentence can still depict this shot's action."""
+    planned = (panel.get("planned_action") or shot.action or "").strip()
+    source = panel.get("source") or {}
+    name_stems: set[str] = set()
+    for person in cast.people:
+        name_stems |= _citation_stems(person.name)
+    planned_stems = _citation_stems(planned) - name_stems
+    planned_script = _script_flags(planned)
+    for person in cast.people:
+        for fact in person.blocking:
+            if fact.at not in shot.source_ids:
+                continue
+            sentence = source.get(fact.at) or shot.source_beat or ""
+            if _script_flags(sentence) != planned_script:
+                # Planner action and source may use different scripts; the
+                # located sentence is then the scene authority.
+                continue
+            sentence_stems = _citation_stems(sentence) - name_stems
+            if planned_stems and sentence_stems and not (planned_stems & sentence_stems):
+                return False
+    return True
+
+
+def _align_repair_life_timeline(cast: Cast, shot: ShotDecision, panel: dict | None = None) -> bool:
     """On gap repair, retag depicted in-moment life rows to the shot timeline.
 
-    A first-pass present/past conflict still vetoes blocking. Repair may correct
-    a tag mismatch when the cited sentence is the depicted instant and no life
-    row marks another period.
+    A first-pass present/past or other-period conflict still vetoes blocking.
+    Repair may correct a tag mismatch when the cited sentence is the depicted
+    instant and the staged character and scene are otherwise consistent.
     """
-    if any(row.period == "other" for person in cast.people for row in person.life):
-        return False
     changed = False
     moment = set(shot.source_ids)
+    blocking_ats = {
+        fact.at for person in cast.people for fact in person.blocking if fact.at in moment
+    }
+    scene_ok = panel is None or _repair_scene_consistent(shot, cast, panel)
     for person in cast.people:
         for row in person.life:
             if row.at not in moment:
                 continue
+            if row.period == "other" and row.at in blocking_ats and scene_ok:
+                # The depicted blocking sentence is this shot's instant; an
+                # ``other`` tag here is a repairable citation mismatch.
+                row.period = "depicted"
+                changed = True
             if row.period not in {"depicted", "unknown"}:
                 continue
             if row.timeline not in ("unknown", shot.timeline):
@@ -2484,11 +2520,12 @@ async def _stage_shots(
             "disagreement", "shots.panel_id: missing_required_panel"
         )
         prior_reason = (prior or {}).get(key, "")
+        disagreement = decisions[key].disagreement or ""
         if (
             prior_reason
             and key in casts
-            and _DIFFERENT_TIMELINE in (decisions[key].disagreement or "")
-            and _align_repair_life_timeline(casts[key], decisions[key])
+            and (_DIFFERENT_TIMELINE in disagreement or _OTHER_PERIOD in disagreement)
+            and _align_repair_life_timeline(casts[key], decisions[key], panel)
         ):
             cast = casts[key]
             if not _disagreement(decisions[key], cast) and not _blocking_error(
@@ -2859,7 +2896,7 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
             return
 
 
-_RECOVERABLE_BLOCKING = (_OUTSIDE_MOMENT, _DIFFERENT_TIMELINE)
+_RECOVERABLE_BLOCKING = (_OUTSIDE_MOMENT, _DIFFERENT_TIMELINE, _OTHER_PERIOD)
 _MISSING_LIFE = "missing life entries"
 
 
@@ -2899,6 +2936,9 @@ def _restore_failed_out_of_moment_search(
 def _recover_repeated_out_of_moment(shot: ShotDecision, prior: str) -> bool:
     """A second blocking citation should not leave a bound panel undrawable."""
     if not shot.source_ids or shot.binding is None or not shot.binding.subjects:
+        return False
+    if _OTHER_PERIOD in (shot.disagreement or ""):
+        # Period tags are aligned only when the repair scene still matches.
         return False
     if not _recoverable_blocking_only(shot.disagreement):
         return False

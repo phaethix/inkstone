@@ -1031,7 +1031,8 @@ _IDENTITY_MARKER_RE = re.compile(
 _OUTFIT_WORD_RE = re.compile(
     r"\b(?:wear(?:s|ing)?|dress(?:ed)?|shirt|blouse|coat|jacket|trousers|pants|"
     r"skirt|suit|sportswear|uniform|cardigan|vest|tunic|sweater|hoodie|scarf|"
-    r"hat|boots|shoes|clothes|clothing|gown|robe|wardrobe|outfit)\b|穿着|身穿|衣服|外套|裙子",
+    r"hat|boots|shoes|clothes|clothing|gown|robe|wardrobe|outfit|apron|pinafore|"
+    r"collar|patch)\b|穿着|身穿|衣服|外套|裙子|围裙|衣领|补丁",
     re.I,
 )
 _OUTFIT_START_RE = re.compile(r"\b(?:wearing|dressed\s+in|in|with)\b", re.I)
@@ -1260,6 +1261,22 @@ def _trim_outfit_tail(clause: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"\s*,\s*(?=,|$)", "", cleaned)
     return cleaned.strip(" ,;")
+
+
+def _strip_clothing_from_face(text: str) -> str:
+    """Keep facial traits; drop garment clauses that leaked into a face lock."""
+    kept: list[str] = []
+    for clause in _split_clauses(text):
+        cleaned = _trim_outfit_tail(clause)
+        cleaned = re.sub(r"(?i)^(?:on|in|with|wearing)\s+", "", cleaned).strip(" ,;")
+        if not cleaned or cleaned.casefold() in {"on", "in", "with", "a", "an", "the"}:
+            continue
+        if _OUTFIT_WORD_RE.search(cleaned) and not _IDENTITY_MARKER_RE.search(cleaned):
+            continue
+        kept.append(cleaned)
+    if ";" in (text or ""):
+        return "; ".join(kept)
+    return ", ".join(kept)
 
 
 _STYLE_FACE_RE = re.compile(
@@ -2179,7 +2196,7 @@ def _forbidden_outfit_phrases(
 _GARMENT_HEAD = (
     r"shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|vest|tunic|"
     r"sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|hat|boots|shoes|"
-    r"outfit|attire|uniform|costume|clothing|garment"
+    r"outfit|attire|uniform|costume|clothing|garment|apron|pinafore|collar|patch"
 )
 # Modifiers stop before an action verb, so "lifting his hat" is not one
 # clothing phrase. A generic head such as "outfit" still counts: a paraphrase
@@ -7240,6 +7257,7 @@ def _clean_bible_lock(field: str, value: str, style_guide: str = "") -> str:
         return ""
     if field == "face":
         text = _strip_style_from_face(text, style_guide)
+        text = _strip_clothing_from_face(text)
     else:
         text = _STYLE_BOILERPLATE_RE.sub(" ", text)
         text = re.sub(r"\s+", " ", text).strip(" ,;.-")
@@ -7395,6 +7413,70 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             )
             if grounded:
                 row.outfit_lock = grounded
+    _collapse_alias_owned_rows(state)
+
+
+def _collapse_alias_owned_rows(state: AgentState) -> None:
+    """Drop a duplicate row whose name is already another row's alias.
+
+    Compatible same-band rows merge. A youth row claimed as an alias of an
+    adult owner stays distinct, and the conflicting alias claim is removed.
+    """
+    changed = True
+    while changed:
+        changed = False
+        for owner_name, owner in list(state.bible.items()):
+            for alias in list(owner.aliases):
+                alias_key = next(
+                    (
+                        key
+                        for key, row in state.bible.items()
+                        if key != owner_name
+                        and (
+                            normalize_name(key) == normalize_name(alias)
+                            or normalize_name(row.name) == normalize_name(alias)
+                        )
+                    ),
+                    None,
+                )
+                if alias_key is None:
+                    continue
+                other = state.bible[alias_key]
+                conflict = life_stages_conflict(
+                    name_a=owner.name,
+                    name_b=other.name,
+                    role_a=owner.role,
+                    role_b=other.role,
+                    function_a=owner.narrative_function,
+                    function_b=other.narrative_function,
+                    face_a=owner.face_lock,
+                    face_b=other.face_lock,
+                )
+                compatible = _rows_compatible(
+                    owner,
+                    name=other.name,
+                    role=other.role,
+                    aliases=other.aliases,
+                    narrative_function=other.narrative_function,
+                    gender=other.gender,
+                )
+                if compatible and not conflict:
+                    state.bible[owner_name] = _merge_bible_character(owner, other)
+                    del state.bible[alias_key]
+                    state.characters = [
+                        character
+                        for character in state.characters
+                        if normalize_name(character.name) != normalize_name(other.name)
+                    ]
+                    changed = True
+                    break
+                owner.aliases = [
+                    item for item in owner.aliases if normalize_name(item) != normalize_name(alias)
+                ]
+                changed = True
+                break
+            if changed:
+                break
 
 
 _PERIOD = re.compile(

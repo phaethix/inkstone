@@ -641,20 +641,12 @@ def test_p1n3_first_pass_timeline_conflict_still_vetoes_blocking(tmp_path):
     assert not shot.people
 
 
-def test_p1n3_period_other_still_blocks_repair(tmp_path):
+def test_p1n3_period_other_still_blocks_first_pass(tmp_path):
     state = _door_state(tmp_path)
     panel = _p1n3()
     reader = DoorCast(first_life="other", repair_life="other")
     asyncio.run(grounding.ground_shots(state, [panel], CountingChat(reader, state)))
     shot = panel.shot_decision
     assert shot is not None and not shot.complete
-    _publish(state, panel)
-    reader.repairing = True
-    asyncio.run(
-        tools.execute(state, tools.Decision(action="plan_pages"), CountingChat(reader, state), None)
-    )
-    repaired = next(
-        item.shot_decision for item in state.pages.pages[0].panels if item.panel_id == "p1n3"
-    )
-    assert repaired is not None and not repaired.complete
-    assert "another period" in (repaired.disagreement or "")
+    assert "another period" in (shot.disagreement or "")
+    assert not shot.people

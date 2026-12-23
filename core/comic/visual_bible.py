@@ -703,6 +703,11 @@ _MODERN_WARDROBE_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+# Chinese tokens have no ASCII word boundary, so they cannot share ``\b``.
+_MODERN_WARDROBE_CN_RE = re.compile(
+    r"运动服|运动装|休闲服|休闲装|卫衣|连帽衫|运动裤|牛仔裤|[Tt]恤|球鞋|运动鞋|"
+    r"现代.{0,12}装"
+)
 
 _HISTORICAL_ERA_MARKERS = (
     "1900",
@@ -883,7 +888,8 @@ def default_outfit_for_era(era: str, style_guide: str = "") -> str:
 
 def outfit_has_modern_tokens(outfit: str) -> bool:
     """True when outfit text contains modern streetwear tokens."""
-    return bool(_MODERN_WARDROBE_RE.search(outfit or ""))
+    text = outfit or ""
+    return bool(_MODERN_WARDROBE_RE.search(text) or _MODERN_WARDROBE_CN_RE.search(text))
 
 
 _VAGUE_HISTORICAL_WARDROBE_RE = re.compile(
@@ -895,18 +901,25 @@ _VAGUE_HISTORICAL_WARDROBE_RE = re.compile(
     r"casual\s+early[-\s]?1910s\s+\w+\s+clothing"
     r")\b"
 )
+_VAGUE_HISTORICAL_WARDROBE_CN_RE = re.compile(r"运动服|运动装|休闲服|休闲装|现代.{0,12}装")
 _CONCRETE_PERIOD_GARMENT_RE = re.compile(
     r"(?i)\b(?:jacket|waistcoat|vest|shirt|blouse|trousers|skirt|dress|"
     r"coat|overcoat|suit|tweed|wool|necktie|tie|cravat|gown|frock)\b"
 )
+_CONCRETE_PERIOD_GARMENT_CN_RE = re.compile(r"长袍|西装|大衣|礼服|马甲|燕尾服|连衣裙|外套|衬衫")
 
 
 def outfit_has_vague_historical_tokens(outfit: str) -> bool:
     """True when a historical outfit uses modern-triggering vague wardrobe words."""
     text = outfit or ""
-    if not _VAGUE_HISTORICAL_WARDROBE_RE.search(text):
+    vague = _VAGUE_HISTORICAL_WARDROBE_RE.search(text) or _VAGUE_HISTORICAL_WARDROBE_CN_RE.search(
+        text
+    )
+    if not vague:
         return False
-    return not _CONCRETE_PERIOD_GARMENT_RE.search(text)
+    return not (
+        _CONCRETE_PERIOD_GARMENT_RE.search(text) or _CONCRETE_PERIOD_GARMENT_CN_RE.search(text)
+    )
 
 
 def repair_outfit_lock(
