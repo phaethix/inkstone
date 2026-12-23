@@ -139,6 +139,10 @@ Readable characters, including headlines and numbers, are defects. Dense tiny
 brush strokes or indecipherable marks that cannot be read as words are not
 readable_text. On printed or written surfaces, abstract lines and indecipherable
 marks are compliant unlettered art, not a defect. Never demand legible handwriting.
+Decorative or illegible cursive ink strokes on handwritten stationery, letters
+or envelopes are expected when the shot asks for unreadable decorative script.
+Those strokes MUST NOT be flagged as readable_text. Only flag actual legible
+words, letters, numbers, labels or speech bubbles.
 Never demand a legible date, headline, number or other readable string in
 unlettered art. Printed newspapers, books, signs and tickets are not handwriting.
 Readable characters on architectural fixtures, door plaques, signs or labels are
@@ -161,6 +165,14 @@ wide or extreme-wide public venue, distant anonymous background figures are
 atmosphere, not extra people; still require every named foreground subject and
 reject any unrequested foreground or focal person. Do not set cast_supported
 false merely because distant unnamed background passersby appear.
+Unnamed distant background extras described by the panel's own action, such as
+movers, servants, passersby, a crowd, workers, passengers or a moving cart, are
+not unauthorized cast extras. Do not set extra-person or cast_supported false
+for those action-staged background figures. Still reject an unrequested
+foreground or focal person.
+If observations_match is false, name the specific mismatched field or subject
+in defects. Do not set observations_match false with an empty defect list when
+cast, action and people already match.
 Reconcile age and stage
 against the structured visible_people inventory: do not claim a child-inventoried
 subject was drawn as an adult. When a grounded age is in the tween or early-teen
@@ -243,6 +255,20 @@ _STAGED_FIGURE = re.compile(
     r"|\b(?:blurred (?:moving )?(?:person|figure)|moving figure)\b"
     r"|人影|身影|剪影"
 )
+_ACTION_BACKGROUND_EXTRAS = re.compile(
+    r"(?i)\b(?:movers?|moving cart|servants|passers[- ]?by|crowd|workers?|"
+    r"passengers?|bystanders?|onlookers?)\b"
+    r"|搬运夫|搬运|仆人们|路人|人群|工人|乘客"
+)
+_BACKGROUND_EXTRA_LABELS = (
+    (re.compile(r"(?i)\b(?:movers?|moving cart)\b|搬运夫|搬运"), "movers"),
+    (re.compile(r"(?i)\bservants\b|仆人们"), "servants"),
+    (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
+    (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
+    (re.compile(r"(?i)\bworkers?\b|工人"), "workers"),
+    (re.compile(r"(?i)\bpassengers?\b|乘客"), "passengers"),
+    (re.compile(r"(?i)\b(?:bystanders?|onlookers?)\b"), "bystanders"),
+)
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
 _WIDE_SHOT = re.compile(r"(?i)\b(?:extreme[_ ]wide|wide shot)\b|extreme_wide")
 _PUBLIC_VENUE = re.compile(
@@ -324,6 +350,33 @@ def staged_figure_count(action: str) -> int:
     return len(_STAGED_FIGURE.findall(action or ""))
 
 
+def action_background_extras(*texts: str) -> str:
+    """English labels for unnamed background extras the panel action itself names."""
+    blob = " ".join(part for part in texts if part)
+    found: list[str] = []
+    for pattern, label in _BACKGROUND_EXTRA_LABELS:
+        if pattern.search(blob) and label not in found:
+            found.append(label)
+    return ", ".join(found)
+
+
+def is_action_background_extra(person: VisiblePerson, action: str = "") -> bool:
+    """True when an unnamed extra is one the grounded action already stages."""
+    extras = action_background_extras(action)
+    if not extras:
+        return False
+    blob = " ".join(
+        part
+        for part in (person.name, person.action, person.outfit, person.face, person.hair)
+        if part
+    )
+    if _FOREGROUND_EXTRA.search(blob):
+        return False
+    if _ACTION_BACKGROUND_EXTRAS.search(blob) or _DISTANT_ATMOSPHERE.search(blob):
+        return True
+    return person.name.strip().casefold() in _UNKNOWN_PERSON
+
+
 _CAMERA_BODY_FRAMING = re.compile(
     r"(?i)(?:close-up shot \(tight crop on the subject, background secondary\);?\s*)?"
     r"tight framing on the face, hands, or named object;?\s*"
@@ -340,6 +393,8 @@ def _body_part_text(action: str, shot_action: str) -> str:
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     text = action or shot.action
     allowed = staged_figure_count(text)
+    if action_background_extras(text, shot.action, shot.setting):
+        allowed = max(allowed, 6)
     if not shot.people and body_part_visible(text):
         allowed = max(allowed, 1)
     return allowed
@@ -377,6 +432,9 @@ def inventory_issues(
         if public_wide and is_distant_atmosphere(person):
             atmosphere.append(person)
             continue
+        if is_action_background_extra(person, f"{action} {shot.action} {shot.setting}"):
+            atmosphere.append(person)
+            continue
         label = person.name.strip().casefold()
         if label in _UNKNOWN_PERSON or _STAGED_FIGURE.search(person.action or ""):
             unnamed.append(person)
@@ -396,7 +454,7 @@ def inventory_issues(
         or missing_body
     )
     atmosphere_only = (
-        public_wide
+        (public_wide or bool(action_background_extras(action, shot.action, shot.setting)))
         and not presence_mismatch
         and seen.keys() == shot.people.keys()
         and bool(atmosphere)
@@ -410,8 +468,20 @@ def inventory_issues(
         categories.add("action_or_framing_mismatch")
         issues.append("visible action missing or different from the shot")
     if not inspection.observations_match:
-        categories.add("observation_mismatch")
-        issues.append("observations disagree with the image or shot")
+        named = [defect.strip() for defect in inspection.defects if str(defect).strip()]
+        checks_hold = (
+            inspection.cast_supported
+            and inspection.action_matches
+            and inspection.people_match
+            and not named
+            and not inspection.readable_text
+        )
+        if not checks_hold:
+            categories.add("observation_mismatch")
+            if named:
+                issues.append("observation mismatch: " + "; ".join(named[:3]))
+            else:
+                issues.append("observations disagree with the image or shot")
     explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible) or empty_insert
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")

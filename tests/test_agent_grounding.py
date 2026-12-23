@@ -252,7 +252,8 @@ def test_plan_grounds_before_cast_and_never_reselects_on_resume(tmp_path, monkey
         )
     else:
         assert drawn in prompt
-    assert "橙色滑翔连体服" in prompt
+    assert "橙色滑翔连体服" not in prompt
+    assert "orange gliding jumpsuit" in prompt
     assert panel.shot_decision == shot and panel.resolved_cast == shot.people
     assert chat.calls == ["locate_shots", "stage_shots", "describe_shots", "verify_looks"]
 
