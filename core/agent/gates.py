@@ -35,6 +35,31 @@ _STRIP = re.compile(r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（
 # they are the only difference. ``老福贵`` still contains ``福贵`` and stays a
 # candidate; this only removes the prefix before comparison.
 _HONORIFIC = re.compile(r"^(老|小|阿|大|二|三|四|五|六|七|八|九|十)")
+_CLASSMATE_LABEL = re.compile(r"同学|classmate", re.I)
+_NARRATOR_LABEL = re.compile(r"(?i)叙述者|陌生女人|narrator|letter[_\s-]?writer")
+
+
+def _classmate_label(name: str) -> bool:
+    return bool(_CLASSMATE_LABEL.search(name or ""))
+
+
+def _narrator_label(name: str) -> bool:
+    return bool(_NARRATOR_LABEL.search(name or ""))
+
+
+def _classmate_isolated(alias: str, row_name: str) -> bool:
+    """A classmate is never the narrator, and the narrator is never a classmate."""
+    alias_classmate = _classmate_label(alias)
+    row_classmate = _classmate_label(row_name)
+    if alias_classmate and not row_classmate:
+        return True
+    if alias_classmate and _narrator_label(row_name):
+        return True
+    if row_classmate and _narrator_label(alias):
+        return True
+    return False
+
+
 _PRONOUN_NAMES = {
     "我",
     "你",
@@ -220,6 +245,8 @@ def alias_is_blocked(state: AgentState, alias: str, row: BibleCharacter) -> bool
         return True
     if alias_key == row_key:
         return False
+    if _classmate_isolated(alias, row.name):
+        return True
     role_a, gender_a, function_a, face_a = _person_merge_fields(state, alias)
     if not identities_compatible(
         gender_a=gender_a,
@@ -509,8 +536,11 @@ def bible_row(state: AgentState, name: str) -> BibleCharacter | None:
     lookup = (name or "").split("@", 1)[0]
     lookup_key = normalize_name(lookup)
     for key, row in state.bible.items():
-        if normalize_name(key) == lookup_key:
+        if normalize_name(key) == lookup_key or normalize_name(row.name) == lookup_key:
             return row
+    for _key, row in state.bible.items():
+        if _classmate_isolated(lookup, row.name):
+            continue
         if any(normalize_name(alias) == lookup_key for alias in row.aliases):
             role, gender, function, face = _person_merge_fields(state, lookup)
             if identities_compatible(

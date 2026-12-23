@@ -948,6 +948,8 @@ def _name_index(state: AgentState) -> dict[str, str]:
             return
         if is_placeholder_character_name(label) or is_placeholder_character_name(canonical):
             return
+        if classmate_name(label) and not classmate_name(canonical):
+            return
         index[normalize_name(label)] = canonical
         stripped = _strip_gloss(label)
         if stripped:
@@ -1461,7 +1463,10 @@ _PARENT_CARE_CUE = re.compile(
     r"|\b(?:mother|father|parent)\b"
     r"|丧子|母亲|父亲|我的儿子|我的女儿|我的孩子"
 )
-_ADULT_NOUN = re.compile(r"(?i)\bthe woman\b|\bthe man\b|那个女人|那个男人")
+_ADULT_NOUN = re.compile(
+    r"(?i)\bthe woman\b|\bthe man\b|\bwoman(?:'s|’s)?\b|\bmother(?:'s|’s)?\b|"
+    r"那个女人|那个男人|女人的手|母亲"
+)
 _GENERIC_SUBJECT = re.compile(
     r"(?i)^(?:the|a|an)\s+(woman|man|girl|boy|lady|gentleman)$"
     r"|^(?:女人|男人|女孩|男孩|那个女人|那个男人)$"
@@ -1527,6 +1532,7 @@ def _row_is_young(state: AgentState, name: str) -> bool:
             row.role if row is not None else "",
             row.face_lock if row is not None else "",
             row.narrative_function if row is not None else "",
+            row.identity_line if row is not None else "",
         )
         if part
     )
@@ -1537,11 +1543,13 @@ def _row_is_young(state: AgentState, name: str) -> bool:
             row.role if row is not None else "",
             row.face_lock if row is not None else "",
             row.narrative_function if row is not None else "",
+            row.identity_line if row is not None else "",
         )
         if part
     )
     if re.search(
-        r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿",
+        r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿|"
+        r"13\s*[–-]\s*15|age\s*1[3-5]",
         own or blob,
     ):
         age = _age_from_text(blob)
@@ -1672,14 +1680,22 @@ def _resolve_generic_binding(
 
 
 def _adult_noun_for(gender: str, text: str) -> bool:
-    if not _ADULT_NOUN.search(text or ""):
+    blob = text or ""
+    if not _ADULT_NOUN.search(blob):
         return False
-    lowered = text.casefold()
+    lowered = blob.casefold()
+    woman = bool(
+        re.search(r"(?i)\b(?:the\s+)?woman(?:'s|’s)?\b|\bmother(?:'s|’s)?\b", blob)
+        or "那个女人" in blob
+        or "女人的手" in blob
+        or "母亲" in blob
+    )
+    man = "the man" in lowered or "那个男人" in blob
     if gender == "female":
-        return "the woman" in lowered or "那个女人" in text
+        return woman
     if gender == "male":
-        return "the man" in lowered or "那个男人" in text
-    return False
+        return man
+    return woman or man
 
 
 def action_stage_override(
@@ -1785,12 +1801,28 @@ def resolve_panel_stage(
     past_young = _past_young_stage(state, canonical, timeline) or _past_young_stage(
         state, name, timeline
     )
+
+    def _finish(stage: str) -> str:
+        if action_stage_override(state, spec, canonical, shot=shot) == "adult":
+            return stage or "adult"
+        youth = youth_stage_from_cues(state, spec, canonical, person, shot=shot)
+        if youth in {"child", "teen"} and stage in {"", "adult", "elder"}:
+            return youth
+        return stage
+
     # A planned @child/@teen on a past page, or a bible child@past/teen@past
-    # stage, is the authority. Adult action cues must not rewrite that flashback.
-    if timeline == "past" and planned in {"child", "teen"}:
-        return planned
-    if timeline == "past" and past_young and planned not in {"adult", "elder"}:
-        return planned or past_young
+    # stage, is the authority. Adult action cues must not rewrite that flashback
+    # unless this shot names a woman, mother's, or adult hand.
+    adult_override = action_stage_override(state, spec, canonical, shot=shot) == "adult"
+    if timeline == "past" and planned in {"child", "teen"} and not adult_override:
+        return _finish(planned)
+    if (
+        timeline == "past"
+        and past_young
+        and planned not in {"adult", "elder"}
+        and not adult_override
+    ):
+        return _finish(planned or past_young)
     young_age = (
         person is not None
         and person.age is not None
@@ -1801,9 +1833,9 @@ def resolve_panel_stage(
         and action_stage_override(state, spec, canonical, shot=shot) != "adult"
         and _young_stage_holds(state, canonical, planned)
     ):
-        return planned
+        return _finish(planned)
     if not young_age and action_stage_override(state, spec, canonical, shot=shot) == "adult":
-        return "adult"
+        return _finish("adult")
     if planned:
         timed = _present_timeline_stage(
             state,
@@ -1814,10 +1846,10 @@ def resolve_panel_stage(
             person=person,
             directory=directory,
         )
-        return timed or planned
+        return _finish(timed or planned)
     locked = single_bible_stage(state, canonical) or single_bible_stage(state, name)
     if locked:
-        return locked
+        return _finish(locked)
     timeline = (shot.timeline if shot is not None else "") or spec.timeline or ""
     age = person.age if person is not None else None
     cue_text = _stage_cue_text(canonical, spec, shot, directory)
@@ -1827,13 +1859,13 @@ def resolve_panel_stage(
     mapping = _bible_stage_map(state, canonical)
     stages = set(mapping)
     if cue:
-        return _match_bible_stage(cue, stages)
+        return _finish(_match_bible_stage(cue, stages))
     timed = _stage_for_timeline(mapping, timeline)
     if timed:
-        return timed
+        return _finish(timed)
     if len(stages) == 1:
-        return next(iter(stages))
-    return ""
+        return _finish(next(iter(stages)))
+    return _finish("")
 
 
 def _named_beat_text(name: str, beat: str, directory: dict | None) -> str:
@@ -2325,7 +2357,15 @@ def repair_incomplete_bound_shot(
     if shot is None or not shot.grounded:
         return False
     mismatch = _cast_mismatch_disagreement(shot.disagreement or "")
-    if shot.disagreement and not _outside_moment_only(shot.disagreement) and not mismatch:
+    planned_fallback = bool(spec.characters) and _recoverable_staging_fallback(
+        shot.disagreement or ""
+    )
+    if (
+        shot.disagreement
+        and not _outside_moment_only(shot.disagreement)
+        and not planned_fallback
+        and not mismatch
+    ):
         return False
     changed = False
     index = _name_index(state)
@@ -2341,10 +2381,17 @@ def repair_incomplete_bound_shot(
     names = list(dict.fromkeys([*bound, *planned]))
     first_person = bool(_FIRST_PERSON.search(blob))
     two_person = _joint_presence(action)
-    if narrator and first_person and not classmate_actor(action) and narrator not in names:
+    planned_classmate = any(classmate_name(name) for name in names)
+    if (
+        narrator
+        and first_person
+        and not classmate_actor(action)
+        and narrator not in names
+        and not planned_classmate
+    ):
         names.append(narrator)
     if two_person:
-        if narrator and narrator not in names:
+        if narrator and narrator not in names and narrator in planned:
             names.append(narrator)
         classmate = next(
             (
@@ -2373,13 +2420,21 @@ def repair_incomplete_bound_shot(
             if not canonical or canonical in shot.people:
                 continue
             age, stage = _known_person_marks(state, canonical, shot.timeline)
+            planned_stage = _planned_stages(spec, index).get(canonical) or ""
+            if planned_stage in {"child", "teen", "adult", "elder"}:
+                stage = planned_stage
+            if not stage:
+                stage = (
+                    "teen"
+                    if _row_is_young(state, canonical) or classmate_name(canonical)
+                    else "adult"
+                )
             person = _fallback_person(canonical, shot, age=age, stage=stage)
-            if not person.stage:
-                person.stage = "adult"
+            timeline = shot.timeline or spec.timeline or "present"
             shot.people[canonical] = PanelPerson(
-                timeline=shot.timeline or spec.timeline or "present",
+                timeline=timeline if timeline in {"present", "past", "liminal"} else "present",
                 label=canonical,
-                stage=person.stage or "adult",
+                stage=person.stage or stage,
                 age=person.age,
             )
         if shot.binding is None or not shot.binding.subjects:
@@ -2393,8 +2448,19 @@ def repair_incomplete_bound_shot(
     recoverable = (
         not shot.disagreement
         or _outside_moment_only(shot.disagreement)
+        or (bool(spec.characters) and _recoverable_staging_fallback(shot.disagreement))
         or _cast_mismatch_disagreement(shot.disagreement)
     )
+    panel_timeline = shot.timeline or spec.timeline or "present"
+    if shot.people:
+        for person in shot.people.values():
+            if person.timeline != panel_timeline and panel_timeline in {
+                "present",
+                "past",
+                "liminal",
+            }:
+                person.timeline = panel_timeline
+                changed = True
     if shot.people and shot.action and recoverable and (shot.source_ids or shot.source_beat):
         if shot.disagreement:
             shot.disagreement = ""
@@ -2402,7 +2468,7 @@ def repair_incomplete_bound_shot(
         if not shot.complete:
             shot.complete = True
             changed = True
-    if changed:
+    if changed or (shot.complete and shot.people):
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
@@ -2855,7 +2921,9 @@ _OFFSCREEN_NOUN = re.compile(
     r"|笔迹|手稿|旁白|画外音|来信|门|房间|公寓|信封|走廊"
 )
 _ABSENCE_CLAUSE = re.compile(
-    r"(?i)\b(?:is not visible|are not visible|not visible|remains off-panel|"
+    r"(?i)\b(?:is not yet visible|are not yet visible|not yet visible|"
+    r"has not yet appeared|have not yet appeared|yet to appear|not yet arrived|"
+    r"still unseen|is not visible|are not visible|not visible|remains off-panel|"
     r"remain off-panel|off-panel|offscreen|off-screen|not in frame|out of frame|"
     r"behind (?:his|her|their) closed door)\b"
 )
@@ -4048,7 +4116,19 @@ def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -
 
 
 _RECOVERABLE_BLOCKING = (_OUTSIDE_MOMENT, _DIFFERENT_TIMELINE, _OTHER_PERIOD)
+_NOT_VISIBLE_BLOCKING = "blocking is not a visible action"
 _MISSING_LIFE = "missing life entries"
+
+
+def _recoverable_staging_fallback(disagreement: str) -> bool:
+    """Timeline or non-visible blocking can fall back to the planned cast."""
+    reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
+    if not reasons:
+        return False
+    return all(
+        _DIFFERENT_TIMELINE in part or _NOT_VISIBLE_BLOCKING in part or _OUTSIDE_MOMENT in part
+        for part in reasons
+    )
 
 
 def _recoverable_blocking_only(disagreement: str) -> bool:
@@ -4533,6 +4613,8 @@ def adult_only_character(state: AgentState, name: str) -> bool:
         folded = (name or "").split("@", 1)[0].strip().casefold()
         return folded in {"addressee", "the man", "the writer", "你", "r", "r."}
     function = (row.narrative_function or "").strip()
+    if _row_is_young(state, canonical) or _row_is_young(state, name):
+        return False
     literary = (
         function in {"letter_reader", "protagonist", "love_interest"}
         or _is_literary_identity(row.name, row.role)
@@ -4564,6 +4646,86 @@ def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> 
     if person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}:
         person.age = None
     return True
+
+
+_TEEN_YOUTH_CUE = re.compile(
+    r"(?i)(?:13\s*[–-]\s*15|age\s*1[3-5]|\bteen\b|schoolgirl|schoolboy)|"
+    r"女孩|少女|十三|十四|十五"
+)
+_CHILD_YOUTH_CUE = re.compile(r"(?i)\b(?:child|kid)\b|孩子|儿童|小女孩|小男孩")
+
+
+def youth_stage_from_cues(
+    state: AgentState,
+    spec: PagePanelSpec | None,
+    name: str,
+    person: PanelPerson | None = None,
+    *,
+    shot: ShotDecision | None = None,
+) -> str:
+    """Teen for 13–15 / girl / schoolgirl cues; child for <=12 / child cues."""
+    if spec is not None and action_stage_override(state, spec, name, shot=shot) == "adult":
+        return ""
+    row = bible_row(state, name)
+    blob = " ".join(
+        part
+        for part in (
+            name,
+            person.face if person is not None else "",
+            person.label if person is not None else "",
+            row.role if row is not None else "",
+            row.face_lock if row is not None else "",
+            row.identity_line if row is not None else "",
+        )
+        if part
+    )
+    age = person.age if person is not None else None
+    if age is None:
+        age = _age_from_text(blob)
+    if age is not None:
+        band = stage_for_grounded_age(age)
+        if band in {"child", "teen"}:
+            return band
+    teen_cue = bool(_TEEN_YOUTH_CUE.search(blob))
+    child_cue = bool(
+        _CHILD_YOUTH_CUE.search(blob)
+        or re.search(r"(?i)\b(?:boy|son|daughter)\b|儿子|女儿|男孩", blob)
+    )
+    if teen_cue:
+        return "teen"
+    if child_cue:
+        return "child"
+    stages = bible_stages(state, name)
+    if stages and stages <= {"child"}:
+        return "child"
+    if stages and stages <= {"teen"}:
+        return "teen"
+    if _row_is_young(state, name):
+        function = (row.narrative_function if row is not None else "") or ""
+        if function == "child" and "女孩" not in blob and "少女" not in blob:
+            return "child"
+        return "teen"
+    return ""
+
+
+def keep_youth_cues_stage(
+    state: AgentState,
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    name: str,
+    person: PanelPerson,
+) -> bool:
+    """Never leave a youth-cued person on ``stage: adult``."""
+    wanted = youth_stage_from_cues(state, spec, name, person, shot=shot)
+    if wanted not in {"child", "teen"}:
+        return False
+    if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
+        return False
+    changed = False
+    if person.stage != wanted:
+        person.stage = wanted
+        changed = True
+    return changed
 
 
 def keep_past_girl_stage(
@@ -4802,6 +4964,8 @@ def keep_past_young_stage(
         young = _past_young_stage(state, canonical, timeline) or _past_young_stage(
             state, name, timeline
         )
+    if action_stage_override(state, spec, canonical, shot=shot) == "adult":
+        return False
     if young not in {"child", "teen"} or planned in {"adult", "elder"}:
         return False
     changed = False
@@ -5198,6 +5362,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 keep_grounded_young_stage(state, spec, shot, name, person)
                 keep_adult_only_stage(state, name, person)
                 keep_past_girl_stage(state, spec, shot, name, person)
+                keep_youth_cues_stage(state, spec, shot, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline
@@ -5211,6 +5376,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             keep_grounded_young_stage(state, spec, shot, name, person)
             keep_adult_only_stage(state, name, person)
             keep_past_girl_stage(state, spec, shot, name, person)
+            keep_youth_cues_stage(state, spec, shot, name, person)
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         shot.inputs = fingerprint(state, spec, shot)
         spec.staged_roles = []
