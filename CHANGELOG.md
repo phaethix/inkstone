@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Later chapters keep the established narrator and novelist, and first-person
+  `我` binds to `陌生女人`.** Cast extraction never drops a previously locked
+  protagonist. `年轻男作家` / `作家` / `年轻小说家` resolve to the canonical
+  novelist row. A classmate is never used as the letter narrator.
+- **A letter-page close-up keeps its planned visible action.** Quoted letter
+  narration of another scene does not replace the present-frame shot, and the
+  prompt does not mark scenery-only while also describing a person action.
+- **Action-cast restore keeps only people visible in this panel.** Reported
+  speech does not add a servant or undescribed guests. An elderly / 60s /
+  white-gray hair description stages `elder`, not `adult`.
+- **A two-person action keeps both people, and an empty bound cast is filled
+  instead of skipped.** Out-of-moment blocking is repaired so the panel can
+  draw.
+- **Extreme close-up framing stays a detail crop, correction prompts keep the
+  full action, and a reviewer's own observation can affirm the required
+  action.**
+- **Deathbed panels state closed eyes, a white shirt, and four corner candles
+  in the T2I prompt.** Faint unreadable texture is not a blocking
+  `readable_text` rejection; open eyes on a corpse still fail review.
 - **Grounded `child`/`teen` stages stay young through the shot, and listed
   or action-staged people stay in the cast.** A present flashback whose
   source says `十三岁` keeps `stage: teen` and age 13 instead of falling
