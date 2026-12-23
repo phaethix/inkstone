@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Possessive and offscreen names stay out of the cast and the only-people
+  lock.** `F.'s closed door` does not stage `F.`. An action that says a person
+  is not visible, remains off-panel, or is behind a closed door drops that
+  person from `shot_decision.people` / `resolved_cast`, and the prompt does
+  not both list them and hide them.
+- **Decorative unreadable cursive on a letter or envelope is stationery
+  texture.** Review does not redraw for `readable text in unlettered art` or
+  `wrong handwriting script` when the panel asks for those ink strokes.
+  Speech bubbles, captions, door signs, and legible words still fail. Deathbed
+  closed-eye, white-shirt, and four-candle constraints apply only when the
+  planned action shows the vigil, not when a letter close-up quotes that
+  paragraph.
+- **`the old butler` / `butler` / `old servant` bind to the butler bible row,
+  and movers already in the bible are staged as adults.** An old, elder,
+  butler, or grey-haired look is `elder`, never `child`. A past panel whose
+  action says `the girl` stages the narrator as `teen` or `child`.
+- **Chinese outfit metadata is stored in English, and a youth flashback is
+  not filed as `teen@present`.** `校服` becomes a dark period school dress and
+  `单薄的衣裳` becomes a thin plain cotton shift. An adult present identity
+  keeps youth stages on `past`.
 - **Later chapters keep the established narrator and novelist, and first-person
   `我` binds to `陌生女人`.** Cast extraction never drops a previously locked
   protagonist. `年轻男作家` / `作家` / `年轻小说家` resolve to the canonical
