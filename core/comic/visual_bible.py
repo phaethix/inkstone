@@ -699,10 +699,18 @@ _MODERN_WARDROBE_RE = re.compile(
     r"hoodie|hoodies|sneakers|athleisure|zip-?up|jeans|t-?shirts?|"
     r"sweatpants|trainers|sportswear|sporty|tracksuit|converse|"
     r"sports?\s*shoes|light\s+sports|sporty\s+jacket|athletic\s+wear|"
-    r"track\s*jackets?|athletic\s+(?:track\s+)?jackets?|striped\s+athletic"
+    r"track\s*jackets?|athletic\s+(?:track\s+)?jackets?|striped\s+athletic|"
+    r"sports?\s+(?:jacket|coat)|fashionable\s+sport|no suit jacket"
     r")\b",
     re.IGNORECASE,
 )
+_SPORT_PARAPHRASE_RE = re.compile(
+    r"(?i)运动服|运动装|"
+    r"\b(?:fashionable\s+)?sports?\s+(?:jacket|coat|outfit)\b|"
+    r"\bsport\s+coat\b|\bno suit jacket\b|\bsportswear\b"
+)
+_HISTORICAL_SPORT_MALE = "a tailored wool jacket with a waistcoat, collared shirt, and trousers"
+_HISTORICAL_SPORT_FEMALE = "a tailored wool dress with a high collar"
 # Chinese tokens have no ASCII word boundary, so they cannot share ``\b``.
 _MODERN_WARDROBE_CN_RE = re.compile(
     r"运动服|运动装|休闲服|休闲装|卫衣|连帽衫|运动裤|牛仔裤|[Tt]恤|球鞋|运动鞋|"
@@ -942,6 +950,10 @@ def repair_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
             )
         return default_outfit_for_era(era, style_guide)
+    if era_class == "historical" and _SPORT_PARAPHRASE_RE.search(text):
+        if (gender or "").strip() == "female":
+            return _HISTORICAL_SPORT_FEMALE
+        return _HISTORICAL_SPORT_MALE
     if era_class == "historical" and (
         outfit_has_modern_tokens(text) or outfit_has_vague_historical_tokens(text)
     ):
@@ -1883,7 +1895,9 @@ def outfit_violates_era(
     if bans_east_asian and _WRONG_CULTURE_OUTFIT.search(text):
         return True
     if classify_era(era, style_guide) == "historical" and (
-        outfit_has_modern_tokens(text) or outfit_has_vague_historical_tokens(text)
+        outfit_has_modern_tokens(text)
+        or outfit_has_vague_historical_tokens(text)
+        or _SPORT_PARAPHRASE_RE.search(text)
     ):
         return True
     lowered = text.casefold()
