@@ -471,6 +471,32 @@ def _partial_hand_person(person: VisiblePerson) -> bool:
     return bool(re.search(r"(?i)\b(?:hand|arm|hands|reach)", blob))
 
 
+def _self_accepting_defect(text: str) -> bool:
+    """A reviewer note that confirms a match or only minor ambiguity is not a defect."""
+    blob = text or ""
+    if re.search(
+        r"(?i)\b(?:missing|absent|wrong|contradict|extra person|deformed|illegible)\b",
+        blob,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?i)\b(?:matches|acceptable|minor(?:\s+ambiguity)?|not a defect|"
+            r"which matches|as expected)\b",
+            blob,
+        )
+    )
+
+
+def _hands_only_outfit_noise(text: str) -> bool:
+    blob = (text or "").casefold()
+    garment = bool(re.search(r"\b(?:jacket|sleeve|coat|cuff|outfit|wardrobe|tweed)\b", blob))
+    missing = bool(
+        re.search(r"\b(?:missing|absent|not (?:visible|shown|present)|does not show)\b", blob)
+    )
+    return garment and missing
+
+
 def inventory_issues(
     shot: ShotDecision,
     visible: list[VisiblePerson],
@@ -483,7 +509,7 @@ def inventory_issues(
     """Record the cause at each failed check, never infer it from defect prose."""
     if categories is None:
         categories = set()
-    defects = list(inspection.defects)
+    defects = [defect for defect in inspection.defects if not _self_accepting_defect(defect)]
     hands_crop = hands_only_shot(action, shot.action, shot.setting)
     if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
         defects = [
@@ -493,6 +519,7 @@ def inventory_issues(
             not in (defect or "").casefold()
             and "outfit conflict" not in (defect or "").casefold()
             and "visible outfit contradicts" not in (defect or "").casefold()
+            and not _hands_only_outfit_noise(defect)
         ]
     issues = list(defects)
     if defects:
@@ -790,6 +817,10 @@ def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool
     age = _stated_tween_age(person)
     if age is not None and age in _TWEEN_AGES:
         return True
+    if age is None and person.stage in YOUNG and observed in YOUNG:
+        blob = f"{person.label} {person.face} {person.identity}"
+        if re.search(r"(?i)13|14|15|女孩|teen|schoolgirl|thirteen", blob):
+            return True
     return age is None and person.stage == "child" and _peer_tween(peers)
 
 

@@ -1809,6 +1809,13 @@ def _handwritten_ink_candidate(spec: PagePanelSpec, note: str = "") -> bool:
         return False
     if not (_PAPER_SURFACE.search(text) or depicts_writing(text) or _WRITTEN_PROP.search(text)):
         return False
+    hands_letter = _hands_only_frame(text) and bool(
+        re.search(r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|pages?|thick letter)\b", text)
+        or re.search(r"手写|笔迹|字迹", text)
+    )
+    explicit_blank = bool(re.search(r"(?i)\b(?:blank|unmarked)\b|空白", text))
+    if hands_letter and not explicit_blank:
+        return True
     return _decorative_ink_marks(text)
 
 
@@ -4326,6 +4333,11 @@ def _transient_look_clause(clause: str) -> bool:
     )
 
 
+_MEMORY_OUTFIT_CLAUSE = re.compile(
+    r"(?i)\b(?:mentioned|recalled|remembered)\s+in\s+memory\b|记忆中|回忆中"
+)
+
+
 def strip_transient_look(field: str, value: str) -> str:
     """Keep permanent look traits; drop held props and scene actions."""
     text = (value or "").strip()
@@ -4337,7 +4349,11 @@ def strip_transient_look(field: str, value: str) -> str:
         drop = _outfit_transient_clause
     else:
         return text
-    kept = [clause for clause in _split_clauses(text) if not drop(clause)]
+    kept = [
+        clause
+        for clause in _split_clauses(text)
+        if not drop(clause) and not _MEMORY_OUTFIT_CLAUSE.search(clause)
+    ]
     if field == "face":
         kept = [clause for clause in kept if not _face_scenery_clause(clause)]
         kept = _drop_duplicate_worded_age(kept)
@@ -4442,14 +4458,40 @@ def _blank_paper_wording(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
+_BLANK_DEMAND_PHRASES = (
+    (re.compile(r"(?i)\bvisible handwriting on the opening line(?: of)?\b"), " "),
+    (re.compile(r"(?i)\bthe top line of handwriting\b"), "the surface"),
+    (re.compile(r"(?i)\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"), "surface"),
+    (re.compile(r"(?i)\bhandwritten\s+(?:heading|title|lines?|characters|text)\b"), " "),
+    (re.compile(r"(?i)\bthe handwriting is\b"), "the surface is"),
+    (
+        re.compile(
+            r"(?i)\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
+        ),
+        " ",
+    ),
+    (re.compile(r"(?i)\b(?:handwrit(?:ing|ten)|hand-written)\b"), " "),
+    (re.compile(r"手写|笔迹|字迹|标题|第一行|开篇|写着"), " "),
+)
+
+
 def _blank_paper_review_text(text: str) -> str:
     if not (text or "").strip():
         return ""
-    # Strip writing demands in place so the paper, letter, or sheet stays named.
+    # Replace writing-demand phrases as units so nouns and prepositions stay.
     cleaned = unquoted(text)
+    # Phrase replacements first, then the older demand regexes, then repair
+    # any leftover broken fragments such as "The is" or "on the of".
+    for pattern, replacement in _BLANK_DEMAND_PHRASES:
+        cleaned = pattern.sub(replacement, cleaned)
     cleaned = _HANDWRITING_CUE.sub(" ", cleaned)
     cleaned = _BLANK_WRITING_EXPECTATION.sub(" ", cleaned)
     cleaned = _VISIBLE_WRITING_DEMAND.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"(?i)\bthe\s+is\b", "the surface is", cleaned)
+    cleaned = re.sub(r"(?i)\bon\s+the\s+of\b", "of", cleaned)
+    cleaned = re.sub(r"(?i)\bno address it\b", "no address on it", cleaned)
+    cleaned = re.sub(r"(?i)\bno signature the\b", "no signature on the", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;:.-")
     return cleaned or "blank unmarked paper"
 
@@ -4477,7 +4519,7 @@ def _male_outfit_on_female(outfit: str) -> bool:
 
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
-    outfit = (person.outfit or "").strip()
+    outfit = strip_transient_look("outfit", (person.outfit or "").strip())
     gender = person.gender
     row = bible_row(state, name)
     if gender not in {"male", "female"} and row is not None:
@@ -4499,6 +4541,7 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             )
             or row.outfit_lock
         )
+        own = strip_transient_look("outfit", own)
     if outfit and re.search(
         r"(?i)运动服|运动装|\b(?:dashing\s+)?(?:casual\s+)?sports?\s+(?:jacket|coat|outfit|suit)\b",
         outfit,
@@ -5011,6 +5054,7 @@ _ROLE_SYNONYMS = (
 _FUNCTION_ROLE_NOUNS = {
     "protagonist": ("novelist", "author", "writer", "protagonist"),
     "servant": ("butler", "servant", "maid"),
+    "parent": ("mother", "father", "widow", "parent", "母亲", "父亲", "寡妇"),
 }
 
 
@@ -5076,6 +5120,12 @@ def _planned_labels(state: AgentState, name: str) -> list[str]:
         labels.append(card.role)
         identity.extend([card.name, card.role, *card.aliases])
     labels.extend(_role_synonyms(" ".join(identity)))
+    if grounding._servant_bible_name(state) == name:
+        labels.extend(grounding._SERVANT_CAST_ALIASES)
+    if grounding._literary_bible_name(state) == name:
+        labels.extend(grounding._NOVELIST_CAST_ALIASES)
+    if grounding._narrator_bible_name(state) == name:
+        labels.extend(grounding._NARRATOR_CAST_ALIASES)
     found = []
     for label in labels:
         text = (label or "").strip()
@@ -5132,6 +5182,7 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
             role == "subject"
             or any(_label_in_action(label, action) for label in _planned_labels(state, name))
             or _function_role_in_action(state, name, action)
+            or _name_shown_in_action(state, spec, name, action)
         )
         if role == "offscreen" or (has_subject and role != "subject" and not visible):
             continue
@@ -5196,6 +5247,7 @@ def _retain_listed_characters(state: AgentState, spec: PagePanelSpec) -> bool:
             or mentions(depicted, name)
             or _function_role_in_action(state, name, depicted)
             or any(_label_in_action(label, depicted) for label in _planned_labels(state, name))
+            or _name_shown_in_action(state, spec, name, depicted)
         )
         if not visible:
             continue
@@ -5254,6 +5306,59 @@ def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
     return added
+
+
+def _planned_parent_name(state: AgentState, spec: PagePanelSpec) -> str:
+    index = grounding._name_index(state)
+    for raw in spec.characters:
+        name = (
+            grounding._canonical_name((raw or "").split("@", 1)[0], index)
+            or (raw or "").split("@", 1)[0]
+        )
+        row = bible_row(state, name)
+        blob = " ".join(
+            part
+            for part in (
+                name,
+                row.role if row is not None else "",
+                row.narrative_function if row is not None else "",
+                " ".join(row.aliases) if row is not None else "",
+            )
+            if part
+        )
+        if re.search(r"(?i)\b(?:parent|mother|widow|father)\b|母亲|父亲|寡妇|妻子", blob):
+            return name
+    return ""
+
+
+def _collapse_role_extras_onto_planned(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Map a staged mother/widow extra onto the planned parent bible row."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    parent = _planned_parent_name(state, spec)
+    if not parent:
+        return False
+    extras = [
+        name
+        for name in list(shot.people)
+        if name != parent and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
+    ]
+    if not extras:
+        return False
+    if parent not in shot.people:
+        shot.people[parent] = shot.people[extras[0]].model_copy(deep=True)
+        shot.people[parent].label = parent
+    for extra in extras:
+        shot.people.pop(extra, None)
+        if shot.binding is not None:
+            shot.binding.subjects = [
+                subject for subject in shot.binding.subjects if subject.name != extra
+            ]
+            if all(subject.name != parent for subject in shot.binding.subjects):
+                shot.binding.subjects.append(ActionSubject(name=parent))
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    return True
 
 
 def _restored_person(
@@ -5929,6 +6034,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _bind_action_extras(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _collapse_role_extras_onto_planned(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_planned_letter_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prefer_full_planned_action(spec):
@@ -6360,8 +6467,10 @@ def _with_bible_anchors(
             continue
         if locked and not grounding._narrative_look(locked):
             if field == "outfit":
+                locked = strip_transient_look("outfit", locked)
                 locked = sanitize_stage_look(filled.stage, "outfit", locked)
-            setattr(filled, field, locked)
+            if locked:
+                setattr(filled, field, locked)
         elif narrative:
             setattr(filled, field, "")
     filled = _neutral_adult_looks(state, name, filled)
@@ -7418,7 +7527,7 @@ def _scrub_printed_numbers(text: str) -> str:
 
 def _hands_only_review_noise(text: str) -> bool:
     blob = (text or "").casefold()
-    return any(
+    if any(
         token in blob
         for token in (
             "outfit conflict",
@@ -7427,8 +7536,18 @@ def _hands_only_review_noise(text: str) -> bool:
             "visible inventory does not confirm",
             "outfit not observed",
             "unconfirmed visible outfit",
+            "outfit portrait",
+        )
+    ):
+        return True
+    garment = bool(re.search(r"\b(?:jacket|sleeve|coat|cuff|outfit|wardrobe|tweed)\b", blob))
+    missing = bool(
+        re.search(
+            r"\b(?:missing|absent|not (?:visible|shown|present)|does not show|no )\b",
+            blob,
         )
     )
+    return garment and missing
 
 
 def _prompt_requests_decorative_cursive(spec: PagePanelSpec, prompt: str = "") -> bool:
@@ -7595,6 +7714,37 @@ def _setting_fallback(state: AgentState, spec: PagePanelSpec | None = None) -> s
         if _usable_setting_text(cleaned):
             return cleaned
     return ""
+
+
+def _uniquify_panel_ids(pages: ComicPagePlanSet) -> bool:
+    """Give every panel a chapter-unique ID so page 2 cannot reuse p1..p4."""
+    ids = [spec.panel_id for page in pages.pages for spec in page.panels]
+    if ids and len(ids) == len(set(ids)) and all(ids):
+        return False
+    changed = False
+    used: set[str] = set()
+    for page_index, page in enumerate(pages.pages, start=1):
+        mapping: dict[str, str] = {}
+        for slot, spec in enumerate(page.panels, start=1):
+            old = (spec.panel_id or "").strip() or f"p{slot}"
+            new = old
+            if new in used:
+                new = f"p{page_index}s{slot}"
+                suffix = 2
+                while new in used:
+                    new = f"p{page_index}s{slot}_{suffix}"
+                    suffix += 1
+            mapping.setdefault(old, new)
+            if spec.panel_id != new:
+                spec.panel_id = new
+                changed = True
+            used.add(new)
+        for box in page.lettering_boxes:
+            mapped = mapping.get(box.panel_id)
+            if mapped and box.panel_id != mapped:
+                box.panel_id = mapped
+                changed = True
+    return changed
 
 
 def _sanitize_plan_settings(state: AgentState, pages: ComicPagePlanSet) -> None:
@@ -11679,6 +11829,9 @@ def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
 
 async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpec]) -> str:
     """A mixed plan protects ready art even when replan=true was requested."""
+    if state.pages is not None:
+        _uniquify_panel_ids(state.pages)
+        specs = [spec for page in state.pages.pages for spec in page.panels]
     gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
     followup = _gap_disagreement_progressed(state)
     if state.partial_repair_used and not followup:
@@ -11821,6 +11974,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
     if not replan and state.pending_plan and state.pending_plan.inputs == digest:
         pages = state.pending_plan.pages.model_copy(deep=True)
         _drop_degenerate_panels(pages)
+        _uniquify_panel_ids(pages)
     else:
         state.pending_plan = None
         pages = await plan_comic_pages(
@@ -11835,6 +11989,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         if not pages.pages or not any(page.panels for page in pages.pages):
             return "planner returned no panels"
         _drop_degenerate_panels(pages)
+        _uniquify_panel_ids(pages)
         if not pages.pages or not any(page.panels for page in pages.pages):
             return "planner returned no panels"
         _normalize_plan_captions(pages, text)
@@ -11867,6 +12022,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
             )
             if pages.pages and any(page.panels for page in pages.pages):
                 _drop_degenerate_panels(pages)
+                _uniquify_panel_ids(pages)
                 _normalize_plan_captions(pages, text)
                 _sanitize_plan_lettering_notes(pages)
                 for page in pages.pages:
@@ -11886,6 +12042,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         for spec in page.panels:
             spec.action = _one_scene_action(spec.action)
     _stamp_plan_stages(state, pages)
+    _uniquify_panel_ids(pages)
     pages = _repack_target_pages(pages, target)
     _sanitize_plan_settings(state, pages)
     specs = [spec for page in pages.pages for spec in page.panels]
@@ -12018,14 +12175,84 @@ async def _render(
     return message + "; it is unreviewed until review_panel runs on it"
 
 
+_ADULT_ROLE_SCENE = re.compile(
+    r"(?i)\b(?:woman|mother|widow|mourning|grieving|thirty)\b"
+    r"|三十|寡妇|母亲|女人|守丧|孝服"
+)
+_TWEEN_SUBJECT = re.compile(
+    r"(?i)\b(?:thirteen|fourteen|fifteen|13|14|15)(?:-year-old)?\b"
+    r"|\b(?:teen|schoolgirl)\b|女孩|十三岁|尚未长成"
+)
+_YOUTH_SUBJECT = re.compile(
+    r"(?i)\b(?:child|girl|boy|teen|thirteen-year-old|13-year-old|"
+    r"fourteen-year-old|fifteen-year-old)\b|女孩|男孩|小孩|十三岁|尚未长成"
+)
+
+
+def _panel_stage_blob(spec: PagePanelSpec, person: PanelPerson) -> str:
+    return " ".join(
+        part
+        for part in (
+            spec.action,
+            spec.source_beat,
+            spec.shot_decision.action if spec.shot_decision is not None else "",
+            person.label,
+            person.face,
+            person.identity,
+            person.outfit,
+        )
+        if part
+    )
+
+
+def _panel_depicts_adult_role(spec: PagePanelSpec, person: PanelPerson) -> bool:
+    action = " ".join(
+        part
+        for part in (
+            spec.action,
+            spec.source_beat,
+            spec.shot_decision.action if spec.shot_decision is not None else "",
+        )
+        if part
+    )
+    if person.age is not None and person.age < 20:
+        return False
+    if _YOUTH_SUBJECT.search(action):
+        return False
+    return bool(_ADULT_ROLE_SCENE.search(_panel_stage_blob(spec, person)))
+
+
+def _tween_schoolgirl_stage(spec: PagePanelSpec, person: PanelPerson) -> bool:
+    """A 13–15-year-old girl can be planned @child and drawn teen."""
+    if person.age is not None:
+        return 11 <= person.age <= 15
+    return bool(_TWEEN_SUBJECT.search(_panel_stage_blob(spec, person)))
+
+
 def _expected_panel_stage(
     state: AgentState, spec: PagePanelSpec | None, name: str, person: PanelPerson
 ) -> str:
-    """Planned @child/@teen on a past page outranks a wrongly resolved adult stage."""
+    """Keep a resolved adult or tween stage when the panel itself supports it.
+
+    A stale planned @child/@teen tag still outranks a wrongly resolved adult
+    on a past youth action such as ``The teen girl stands at the gate.``
+    """
     if spec is None:
         return person.stage or ""
     timeline = grounding._panel_timeline(spec, spec.shot_decision)
     planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name) or ""
+    resolved = person.stage or ""
+    override = grounding.action_stage_override(state, spec, name, shot=spec.shot_decision)
+    if resolved == "adult" and override == "adult":
+        return "adult"
+    if resolved == "adult" and _panel_depicts_adult_role(spec, person):
+        return "adult"
+    if (
+        planned in {"child", "teen"}
+        and resolved in {"child", "teen"}
+        and _tween_schoolgirl_stage(spec, person)
+    ):
+        return resolved
     if timeline == "past" and planned in {"child", "teen"}:
         return planned
     past_young = grounding._past_young_stage(state, name, timeline)
@@ -12034,10 +12261,10 @@ def _expected_panel_stage(
     if (
         planned in {"child", "teen"}
         and grounding._young_stage_holds(state, name, planned)
-        and grounding.action_stage_override(state, spec, name, shot=spec.shot_decision) != "adult"
+        and override != "adult"
     ):
         return planned
-    return person.stage or ""
+    return resolved
 
 
 def _planned_stage_conflict(expected: str, observation: VisiblePerson) -> bool:
@@ -13697,6 +13924,26 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
             f"the question says the image budget cannot cover a redraw, "
             f"but {remaining_images}/{state.image_budget} image calls remain"
         )
+    page_claim = re.search(
+        r"(?i)\bpage\s*(\d+)\b.{0,80}\b(?:fully drawn|accepted|complete)\b"
+        r"|\bfully drawn and accepted\b",
+        q,
+    )
+    if not false_premise and page_claim and state.pages is not None:
+        page_no = int(page_claim.group(1) or 1)
+        pages = state.pages.pages
+        page = pages[page_no - 1] if 1 <= page_no <= len(pages) else None
+        if page is not None:
+            unfinished = []
+            for spec in page.panels:
+                art = state.panel(spec.panel_id)
+                if art is None or not art.path or art.consistent is not True:
+                    unfinished.append(spec.panel_id)
+            if unfinished:
+                false_premise = (
+                    f"the question says page {page_no} was fully drawn and accepted, "
+                    f"but {', '.join(unfinished)} is not KEEP"
+                )
 
     production_only = (about_gap or _ASK_PRODUCTION_RE.search(q)) and not _ASK_HUMAN_RE.search(q)
     exhausted = remaining_images == 0 or remaining_chats == 0 or remaining_turns == 0

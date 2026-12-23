@@ -810,6 +810,11 @@ _NOVELIST_CAST_ALIASES = (
     "novelist",
     "writer",
     "the writer",
+    "Writer R",
+    "writer R",
+    "the writer R",
+    "著名作家",
+    "著名作家 R",
     "young novelist",
     "young writer",
     "the man",
@@ -837,6 +842,9 @@ _SERVANT_CAST_ALIASES = (
     "the old servant",
     "servant",
     "John",
+    "old John",
+    "the old John",
+    "Old John",
     "老约翰",
     "仆人",
     "男仆",
@@ -1142,12 +1150,35 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
                 continue
             canonical = name
         if canonical in people:
+            existing = people[canonical]
+            if (
+                adult_only_character(state, canonical)
+                and (
+                    existing.stage in {"child", "teen"}
+                    or (
+                        existing.age is not None
+                        and stage_for_grounded_age(existing.age) in {"child", "teen"}
+                    )
+                )
+                and person.stage in {"adult", "elder", ""}
+            ):
+                kept = person.model_copy(deep=True)
+                kept.label = canonical
+                people[canonical] = kept
             changed = True
             continue
         if canonical != name:
             person = person.model_copy(deep=True)
             if not person.label or _canonical_name(person.label, index) == canonical:
                 person.label = canonical
+            changed = True
+        if adult_only_character(state, canonical) and (
+            person.stage in {"child", "teen"}
+            or (person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"})
+        ):
+            person = person.model_copy(deep=True)
+            person.stage = "adult"
+            person.age = None
             changed = True
         people[canonical] = person
     if list(people) != list(shot.people) or changed:
@@ -1473,8 +1504,9 @@ _GENERIC_SUBJECT = re.compile(
 )
 _YOUTH_NOUN = re.compile(r"(?i)\b(?:the|a|an)\s+(?:girl|boy|child)\b|女孩|男孩|小姑娘|小男孩")
 _YOUTH_ON_CHARACTER = re.compile(
-    r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child))\b(?!')"
-    r"|女孩|男孩|小孩|小姑娘|小男孩"
+    r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child)|"
+    r"thirteen-year-old|13-year-old|fourteen-year-old|fifteen-year-old)\b(?!')"
+    r"|女孩|男孩|小孩|小姑娘|小男孩|尚未长成|十三岁"
 )
 
 
@@ -1720,13 +1752,14 @@ def action_stage_override(
     )
     if sole:
         window = " ".join(part for part in (window, spoken, blob) if part)
-    elif not window and _adult_noun_for(_character_gender(state, name), blob):
-        window = blob
     elif window and spoken and (spec.speaker or "").casefold() in {"", name.casefold()}:
         window = f"{window} {spoken}"
     if not window:
         return ""
+    young_subject = _row_is_young(state, name) or name == _narrator_bible_name(state)
     if _OWN_CHILDHOOD_CUE.search(window) or _YOUTH_ON_CHARACTER.search(window):
+        return ""
+    if young_subject and _YOUTH_ON_CHARACTER.search(blob):
         return ""
     if _EXPLICIT_ADULT_CUE.search(window) or _PARENT_CARE_CUE.search(window):
         return "adult"
