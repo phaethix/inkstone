@@ -1130,6 +1130,11 @@ _PARENT_CARE_CUE = re.compile(
     r"|丧子|母亲|父亲|我的儿子|我的女儿|我的孩子"
 )
 _ADULT_NOUN = re.compile(r"(?i)\bthe woman\b|\bthe man\b|那个女人|那个男人")
+_GENERIC_SUBJECT = re.compile(
+    r"(?i)^(?:the|a|an)\s+(woman|man|girl|boy|lady|gentleman)$"
+    r"|^(?:女人|男人|女孩|男孩|那个女人|那个男人)$"
+)
+_YOUTH_NOUN = re.compile(r"(?i)\b(?:the|a|an)\s+(?:girl|boy|child)\b|女孩|男孩|小姑娘|小男孩")
 _YOUTH_ON_CHARACTER = re.compile(
     r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child))\b(?!')"
     r"|女孩|男孩|小孩|小姑娘|小男孩"
@@ -1178,6 +1183,141 @@ def _character_gender(state: AgentState, name: str) -> str:
             break
     gender = infer_gender(name=name, role=role, face_lock=face)
     return gender if gender in {"male", "female"} else ""
+
+
+def _row_is_young(state: AgentState, name: str) -> bool:
+    """True when this bible row is a child or teen, not an adult."""
+    row = bible_row(state, name)
+    blob = " ".join(
+        part
+        for part in (
+            name,
+            row.role if row is not None else "",
+            row.face_lock if row is not None else "",
+            row.narrative_function if row is not None else "",
+        )
+        if part
+    )
+    if re.search(r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年", blob):
+        age = _age_from_text(blob)
+        if age is None or age < 20:
+            return True
+    stages = bible_stages(state, name)
+    if stages and stages <= {"child", "teen"}:
+        return True
+    age = _age_from_text(row.face_lock) if row is not None else None
+    return age is not None and age < 20
+
+
+def _generic_descriptor(name: str) -> str:
+    match = _GENERIC_SUBJECT.search((name or "").strip())
+    if not match:
+        return ""
+    token = (match.group(1) or match.group(0) or "").casefold()
+    if token in {"woman", "lady", "女人", "那个女人"}:
+        return "woman"
+    if token in {"man", "gentleman", "男人", "那个男人"}:
+        return "man"
+    if token in {"girl", "女孩"}:
+        return "girl"
+    if token in {"boy", "男孩"}:
+        return "boy"
+    return ""
+
+
+def _preferred_generic_owner(
+    descriptor: str,
+    state: AgentState,
+    *,
+    staged: list[str] | None = None,
+    planned: list[str] | None = None,
+) -> str:
+    """Bind ``the woman`` to a staged adult, never to an unstaged child row."""
+    pools = [list(staged or []), list(planned or []), [row.name for row in state.bible.values()]]
+    want_female = descriptor in {"woman", "girl"}
+    want_male = descriptor in {"man", "boy"}
+    want_young = descriptor in {"girl", "boy"}
+    for pool in pools:
+        matches = []
+        for name in pool:
+            if not name:
+                continue
+            gender = _character_gender(state, name)
+            young = _row_is_young(state, name)
+            if want_female and gender not in {"female", ""}:
+                continue
+            if want_male and gender not in {"male", ""}:
+                continue
+            if want_young and not young:
+                continue
+            if not want_young and young:
+                continue
+            if name not in matches:
+                matches.append(name)
+        if len(matches) == 1:
+            return matches[0]
+        if matches and pool is pools[0]:
+            return matches[0]
+    return ""
+
+
+def _action_generic_descriptor(action: str) -> str:
+    text = action or ""
+    if re.search(r"(?i)\bthe woman\b|那个女人", text):
+        return "woman"
+    if re.search(r"(?i)\bthe man\b|那个男人", text):
+        return "man"
+    if _YOUTH_NOUN.search(text) and not _ADULT_NOUN.search(text):
+        if re.search(r"(?i)\b(?:the|a|an)\s+girl\b|女孩", text):
+            return "girl"
+        if re.search(r"(?i)\b(?:the|a|an)\s+boy\b|男孩", text):
+            return "boy"
+    return ""
+
+
+def _resolve_generic_binding(
+    binding: ShotBinding | None,
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    state: AgentState,
+    index: dict[str, str],
+    staged: list[str] | None = None,
+) -> ShotBinding | None:
+    """Map generic nouns onto the staged or planned person the action names."""
+    if binding is None:
+        return None
+    action = " ".join(filter(None, (spec.action, shot.action, spec.source_beat, shot.source_beat)))
+    planned = _planned_names(spec, index)
+    cue = _action_generic_descriptor(action)
+    resolved = []
+    seen: set[str] = set()
+    for subject in binding.subjects:
+        name = subject.name
+        descriptor = _generic_descriptor(name)
+        gender = _character_gender(state, name)
+        young = bool(name) and _row_is_young(state, name)
+        if not descriptor and cue == "woman" and young and gender != "male":
+            descriptor = "woman"
+        if not descriptor and cue == "man" and young and gender != "female":
+            descriptor = "man"
+        if not descriptor and cue == "girl" and not young and gender == "female":
+            descriptor = "girl"
+        if not descriptor and cue == "boy" and not young and gender == "male":
+            descriptor = "boy"
+        owner = (
+            _preferred_generic_owner(descriptor, state, staged=staged, planned=planned)
+            if descriptor
+            else ""
+        )
+        if owner:
+            name = owner
+            subject = subject.model_copy(update={"name": owner})
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        resolved.append(subject)
+    binding.subjects = resolved
+    return binding
 
 
 def _adult_noun_for(gender: str, text: str) -> bool:
@@ -2705,6 +2845,18 @@ async def _stage_shots(
                 continue
             empty_stage = not casts[key].people
             cast = _canonicalize_cast(casts[key], index)
+            staged_names = [person.name.strip() for person in cast.people if person.name.strip()]
+            dummy = PagePanelSpec(
+                panel_id=key,
+                action=panel.get("planned_action") or shot.action,
+                source_beat=shot.source_beat,
+                characters=list(panel.get("planned_characters") or []),
+            )
+            if shot.binding is not None:
+                shot.binding = _resolve_generic_binding(
+                    shot.binding, dummy, shot, state, index, staged=staged_names
+                )
+                panel["binding"] = shot.binding.model_dump()
             cast = _drop_absent_people(shot, cast, directory, panel)
             if empty_stage:
                 cast = _restore_planned_cast(shot, cast, panel, directory, state)
@@ -2720,6 +2872,17 @@ async def _stage_shots(
                 _backfill_required_life(cast, shot, panel, state, directory, index)
             casts[key] = cast
             _apply_voice(shot, cast)
+            staged_names = [person.name.strip() for person in cast.people if person.name.strip()]
+            dummy = PagePanelSpec(
+                panel_id=key,
+                action=panel.get("planned_action") or shot.action,
+                source_beat=shot.source_beat,
+                characters=list(panel.get("planned_characters") or []),
+            )
+            if shot.binding is not None:
+                shot.binding = _resolve_generic_binding(
+                    shot.binding, dummy, shot, state, index, staged=staged_names
+                )
             panel["binding"] = shot.binding.model_dump()
             reason = _disagreement(shot, cast)
             if not reason:
@@ -2750,13 +2913,32 @@ async def _stage_shots(
         cast = _restore_planned_focus(shot, cast, panel, directory, state)
         cast = _restore_omitted_planned(shot, cast, panel, directory, state)
         cast = _reconcile_staging_subjects(shot, cast, panel, directory)
+        staged_names = [person.name.strip() for person in cast.people if person.name.strip()]
+        dummy = PagePanelSpec(
+            panel_id=key,
+            action=panel.get("planned_action") or shot.action,
+            source_beat=shot.source_beat,
+            characters=list(panel.get("planned_characters") or []),
+        )
+        previous_binding = (
+            [subject.name for subject in shot.binding.subjects] if shot.binding is not None else []
+        )
+        if shot.binding is not None:
+            shot.binding = _resolve_generic_binding(
+                shot.binding, dummy, shot, state, index, staged=staged_names
+            )
+            panel["binding"] = shot.binding.model_dump()
         cast = _backfill_omitted_subjects(
             shot, cast, directory, panel.get("planned_action", ""), state, panel
         )
         cast = _drop_absent_people(shot, cast, directory, panel)
         _fill_beat_life(cast, shot, panel, state, directory)
         _backfill_required_life(cast, shot, panel, state, directory, index)
-        if cast is casts[key]:
+        rebound = (
+            shot.binding is not None
+            and [subject.name for subject in shot.binding.subjects] != previous_binding
+        )
+        if cast is casts[key] and not rebound:
             continue
         _prune_blocking(shot, cast, panel)
         if _disagreement(shot, cast) or _blocking_error(shot, cast, panel):
@@ -3957,6 +4139,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             binding = shot.binding
         else:
             binding = _canonicalize_binding(m.binding, index)
+            binding = _resolve_generic_binding(binding, spec, shot, state, index)
         if shot.source_ids and (binding is None or not binding.subjects):
             binding = _recover_binding(spec, shot, sentences, index, specs, state, names) or binding
         life_candidates = _admit_binding(shot, binding, sentences)

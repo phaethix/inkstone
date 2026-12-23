@@ -692,6 +692,8 @@ _FACE_HIDDEN = re.compile(
     r"(?i)(?:keep\s+)?faces?\s+out of frame(?:\s+unless explicitly shown in the action)?"
     r"|faces?\s+(?:are\s+)?not\s+(?:shown|visible)"
     r"|faceless"
+    r"|\b(?:hands only|no faces?|without faces?|prop detail)\b"
+    r"|只有手|不见脸|不露面"
 )
 _CAMERA_CUE = re.compile(
     r"(?i)(?:extreme close-up(?: \(only the specified detail fills the frame\))?|"
@@ -729,6 +731,7 @@ def _stage_visible(action: str) -> bool:
     can, even when one of its clauses also names a hand or a foot.
     """
     text = _FACE_HIDDEN.sub(" ", action or "")
+    text = re.sub(r"(?i)\b(?:no|without)\s+faces?\b", " ", text)
     if _STAGE_VISIBLE.search(text) or _EXPLICIT_STAGE.search(text):
         return True
     if _age_from_text(text) is not None:
@@ -758,6 +761,7 @@ def faceless_detail(action: str) -> bool:
     text = action or ""
     hidden = bool(_FACE_HIDDEN.search(text))
     source = _FACE_HIDDEN.sub(" ", _CAMERA_CUE.sub(" ", text))
+    source = re.sub(r"(?i)\b(?:no|without)\s+faces?\b", " ", source)
     if _FACE_SHOWN.search(source):
         return False
     if hidden or _BACK_VIEW.search(source):
