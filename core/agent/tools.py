@@ -128,6 +128,7 @@ from core.agent.unlettered import (
     handwritten_marks,
     surface_is_blank,
     unquoted,
+    visible_written_stationery,
     visual_text,
     without_blank_claims,
 )
@@ -542,8 +543,9 @@ _USER_ACCEPT_REFUSAL_RE = re.compile(
     r"(?i)\b(?:do not|don't|never|reject|redraw|stop)\b.{0,40}\b(?:accept|keep|approve)\b"
 )
 _HANDWRITTEN_PROP = re.compile(
-    r"(?i)\b(?:handwrit(?:ten|ing)|manuscript|cursive|letters?|envelopes?)\b"
-    r"|手写|手稿|信纸|书信|信封"
+    r"(?i)\b(?:handwrit(?:ten|ing)|manuscript|cursive|scrawled|scribbled|"
+    r"letters?|envelopes?|diary)\b"
+    r"|手写|手稿|信纸|书信|信封|笔迹|字迹|潦草|草草"
 )
 _PRINTED_PROP = re.compile(
     r"(?i)\b(?:newspapers?|tickets?|signs?|magazines?|posters?|printed|print)\b"
@@ -1122,9 +1124,13 @@ _INK_SCRIPT_RULE = (
     "unreadable decorative script, never blank paper, no readable words"
 )
 _HANDWRITTEN_MANUSCRIPT = re.compile(
-    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|manuscript|ink strokes?|"
-    r"dense\s+\w+\s+handwrit|slanting\s+\w+\s+handwrit)\b"
-    r"|手写|笔迹|字迹|信纸"
+    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|manuscript|scrawled|scribbled|"
+    r"ink strokes?|dense\s+\w+\s+handwrit|slanting\s+\w+\s+handwrit)\b"
+    r"|手写|笔迹|字迹|信纸|信封|潦草|草草"
+)
+_CONCEALED_STATIONERY = re.compile(
+    r"(?i)\b(?:folded|sealed|closed|unopened)\s+(?:letter|envelope|note|packet)s?\b"
+    r"|密封|未拆封"
 )
 
 
@@ -1174,6 +1180,8 @@ def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
         return False
     if handwritten_marks(text) and not _READABLE_LINE_DEMAND.search(text):
         return False
+    if visible_written_stationery(text) and not _READABLE_LINE_DEMAND.search(text):
+        return False
     return True
 
 
@@ -1194,8 +1202,16 @@ def _handwritten_ink_page(spec: PagePanelSpec, note: str = "") -> bool:
     text = f"{action} {setting} {source} {extra}"
     if _READABLE_LINE_DEMAND.search(text):
         return False
+    visible_pages = bool(
+        re.search(r"(?i)\b(?:scrawled|scribbled|pages?|sheets?|manuscript)\b", text)
+        or re.search(r"信纸|笔迹|字迹|手写|潦草|草草", text)
+    )
+    if _CONCEALED_STATIONERY.search(text) and not visible_pages:
+        return False
     if not (_PAPER_SURFACE.search(text) or depicts_writing(text) or _WRITTEN_PROP.search(text)):
         return False
+    if visible_written_stationery(text):
+        return True
     return bool(handwritten_marks(text) or _HANDWRITTEN_MANUSCRIPT.search(text))
 
 
@@ -1290,6 +1306,12 @@ _FACE_GARMENT_CLAUSE = re.compile(
     r"collar|pocket|sleeve)\b"
     r"|缝|补丁|围裙|衣领"
 )
+_FACE_PROP_CLAUSE = re.compile(
+    r"(?i)\b(?:travel\s+bags?|suitcases?|luggage|bags?\s+belonging\s+to|"
+    r"yellow\s+travel\s+bag|trays?|candlesticks?|books?|parcels?|packets?)\b"
+    r"|旅行袋|行李箱|行李|托盘|烛台"
+)
+_PROP_LEFTOVER = re.compile(r"(?i)^(?:sturdy|heavy|worn|scuffed|broad)$")
 _DANGLING_PLACEMENT = re.compile(
     r"(?i)^(?:sewn\s+)?(?:on\s+)?(?:the\s+)?(?:left|right)\s+side(?:\s+of)?$"
     r"|^(?:缝在)?(?:左|右)侧(?:的)?$"
@@ -1312,8 +1334,11 @@ def _trim_outfit_tail(clause: str) -> str:
 def _strip_clothing_from_face(text: str) -> str:
     """Keep facial traits; drop garment clauses that leaked into a face lock."""
     kept: list[str] = []
+    saw_prop = bool(_FACE_PROP_CLAUSE.search(text or ""))
     for clause in _split_clauses(text):
-        if _FACE_GARMENT_CLAUSE.search(clause):
+        if _FACE_GARMENT_CLAUSE.search(clause) or _FACE_PROP_CLAUSE.search(clause):
+            continue
+        if saw_prop and _PROP_LEFTOVER.search(clause.strip()):
             continue
         cleaned = _trim_outfit_tail(clause)
         cleaned = re.sub(r"(?i)^(?:on|in|with|wearing)\s+", "", cleaned).strip(" ,;")
@@ -3597,6 +3622,7 @@ def _transient_look_clause(clause: str) -> bool:
         or _SCENE_SETTING.search(text)
         or _LOCOMOTION.search(text)
         or _FACE_ACTION.search(text)
+        or _FACE_PROP_CLAUSE.search(text)
         or _cjk_action_clause(text)
     )
 
@@ -3673,7 +3699,7 @@ _BLANK_WRITING_EXPECTATION = re.compile(
 )
 _PAPER_SURFACE = re.compile(
     r"(?i)\b(?:letters?|notes?|papers?|sheets?|pages?|envelopes?|cards?)\b"
-    r"|信纸|纸页|信笺|便条|纸张"
+    r"|信纸|信封|纸页|信笺|便条|纸张"
 )
 _READABLE_LINE_DEMAND = re.compile(
     r"(?i)\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
@@ -5468,6 +5494,14 @@ _FACIAL_DETAIL = re.compile(
     r"expressions?|gaze|tears?|smile[sd]?|looks?)\b"
     r"|脸|面|眼|眉|鼻|嘴|唇|下巴|表情|神情|泪"
 )
+_HANDS_ONLY_FRAME = re.compile(
+    r"(?i)\b(?:hands only|no faces?|without faces?|prop detail|detail[- ]only|"
+    r"hands[- ]and[- ](?:tray|prop|letter)|detail shot)\b"
+    r"|只有手|不见脸|不露面"
+)
+_NEGATED_FACE = re.compile(
+    r"(?i)\b(?:no|without)\s+faces?\b|\bfaces?\s+out of frame\b|没有脸|不露面"
+)
 
 
 _FRAMING_SIZES = ("extreme_wide", "wide", "medium", "close", "extreme_close")
@@ -5576,11 +5610,22 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     return tokens
 
 
+def _hands_only_frame(text: str) -> bool:
+    """Hands, props, or an explicit no-face crop cannot demand a facial portrait."""
+    blob = text or ""
+    if _HANDS_ONLY_FRAME.search(blob) or _NEGATED_FACE.search(blob):
+        return not bool(_FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", blob)))
+    return False
+
+
 def _face_shot(spec: PagePanelSpec) -> bool:
     """A reaction or facial close-up must keep the face in frame."""
+    framed = _framing_text(spec)
+    if _hands_only_frame(framed):
+        return False
     if spec.role == "reaction":
         return True
-    return bool(_FACIAL_DETAIL.search(_framing_text(spec)))
+    return bool(_FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", framed)))
 
 
 def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
@@ -5588,7 +5633,9 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     if not _detail_frame(spec):
         return False
     text = f"{spec.action} {shot.action} {spec.setting_ref}"
-    if _FACIAL_DETAIL.search(text):
+    if _hands_only_frame(text):
+        return True
+    if _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", text)):
         return False
     return True
 
@@ -5607,7 +5654,7 @@ def _action_shows_person(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         # An empty planned cast does not inherit a narrator or a face mentioned
         # only as part of an object detail. A named person or a requested hand stays.
         return depicted
-    if _FACIAL_DETAIL.search(action) or body_part_visible(action):
+    if _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", action)) or body_part_visible(action):
         return True
     if _PERSON_IN_ACTION.search(action) or named:
         return True
@@ -5684,7 +5731,9 @@ def _object_close_crop(spec: PagePanelSpec) -> bool:
     close = "close" in tokens or bool(re.search(r"(?i)\bclose[- ]?up\b|\btop[- ]down\b", text))
     if not close:
         return False
-    if _FACIAL_DETAIL.search(text):
+    if _hands_only_frame(text):
+        return True
+    if _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", text)):
         return False
     if not _OBJECT_DETAIL.search(text):
         return False
@@ -5694,6 +5743,8 @@ def _object_close_crop(spec: PagePanelSpec) -> bool:
 
 
 def _detail_frame(spec: PagePanelSpec) -> bool:
+    if _hands_only_frame(_framing_text(spec)):
+        return True
     if _full_posture_action(spec) or _face_shot(spec):
         return False
     return (
@@ -5714,8 +5765,10 @@ def _camera_prefix_tokens(action: str) -> tuple[list[str], str]:
 def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> bool:
     if _HIDE_HEAD_NOTE_RE.search(action) or "extreme_wide" in _camera_tokens(spec.shot):
         return False
+    if _hands_only_frame(action):
+        return False
     if person.focus or _detail_frame(spec):
-        return bool(_FACIAL_DETAIL.search(person.focus or action))
+        return bool(_FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", person.focus or action)))
     return _stage_visible(action)
 
 
@@ -5745,6 +5798,7 @@ def _redraw_correction(
     script_rule: str = _SCRIPT_RULE,
     framing: str = "",
     scenery: bool = False,
+    hands_only: bool = False,
 ) -> str:
     """Use only the rejected verdict and structured checks, never generated review prose.
 
@@ -5788,7 +5842,7 @@ def _redraw_correction(
         or checks.get(f"{field}_unconfirmed")
         or checks.get(f"{field}_consistent") is False
     ]
-    if fields and identities:
+    if fields and identities and not (hands_only or _hands_only_frame(action)):
         instructions.append(
             f"match the grounded {', '.join(fields)} for each subject: " + "; ".join(identities)
         )
@@ -5814,10 +5868,10 @@ def _redraw_correction(
                 "pull the camera far back; the figure is tiny in the distant environment"
             )
         elif "close" in tokens or "extreme_close" in tokens:
-            if scenery:
+            if scenery or hands_only or _hands_only_frame(action):
                 instructions.append(
                     "tight close-up filling the frame with the specified object/detail; "
-                    "no full-body person or portrait"
+                    "hands and prop only, no faces; no full-body person or portrait"
                 )
             else:
                 instructions.append(
@@ -5863,8 +5917,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             "expansive environment dominating the scene"
         )
     scenery = _scenery_close_up(state, spec, shot)
-    object_crop = _object_detail_crop(spec, shot) or scenery
-    hands_crop = object_crop and body_part_visible(f"{shot.action} {spec.action}")
+    framed_action = f"{shot.action} {spec.action}"
+    hands_only = _hands_only_frame(framed_action) or (
+        _detail_frame(spec) and body_part_visible(framed_action) and not _face_shot(spec)
+    )
+    object_crop = _object_detail_crop(spec, shot) or scenery or hands_only
+    hands_crop = object_crop and (body_part_visible(framed_action) or hands_only)
     moment = _shot_moment(shot, spec)
     sole = len(shot.people) == 1
     if not object_crop or hands_crop:
@@ -5873,7 +5931,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
             visual = _with_bible_anchors(state, name, visual, moment=moment, sole=sole)
             visible = _face_in_frame(spec, visual, visible_action)
-            if object_crop:
+            if object_crop or hands_only:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
             else:
                 identity = (
@@ -5920,6 +5978,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         script_rule=_script_rule(state),
         framing=spec.shot,
         scenery=scenery or (object_crop and not hands_crop),
+        hands_only=hands_only or hands_crop,
     )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
@@ -8476,6 +8535,11 @@ def production_next_step(state: AgentState) -> str:
     return "finish"
 
 
+def _recoverable_subject_mismatch(reason: str) -> bool:
+    text = reason or ""
+    return "Action subjects:" in text and "staged subjects:" in text
+
+
 def _gap_disagreement_progressed(state: AgentState) -> bool:
     """True when a first repair changed a remaining gap's failure reason."""
     if not state.partial_repair_used or state.partial_repair_followup_used:
@@ -8490,6 +8554,8 @@ def _gap_disagreement_progressed(state: AgentState) -> bool:
             current = (spec.shot_decision.disagreement if spec.shot_decision else "") or ""
             previous = stored.get(spec.panel_id, "")
             if current and previous and current != previous:
+                return True
+            if _recoverable_subject_mismatch(current) or _recoverable_subject_mismatch(previous):
                 return True
     return False
 

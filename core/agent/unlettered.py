@@ -29,9 +29,18 @@ _BLANK_SURFACE = re.compile(
     r"|空白|没写字|没有字|无字|不写字"
 )
 _HANDWRITTEN_MARKS = re.compile(
-    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|brush strokes?|"
+    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|scrawled|scribbled|brush strokes?|"
     r"indecipherable (?:handwritten )?marks|written marks|shaky marks)\b"
-    r"|手写|笔迹|字迹|潦草|手写痕迹|无法辨认的[^。；;]{0,12}(?:手写|痕迹|笔迹)"
+    r"|手写|笔迹|字迹|潦草|草草|手写痕迹|无法辨认的[^。；;]{0,12}(?:手写|痕迹|笔迹)"
+)
+_CONCEALED_STATIONERY = re.compile(
+    r"(?i)\b(?:folded|sealed|closed|unopened)\s+(?:letter|envelope|note|packet)s?\b"
+    r"|密封|未拆封"
+)
+_VISIBLE_WRITTEN_STATIONERY = re.compile(
+    r"(?i)\b(?:scrawled|scribbled|handwrit(?:ing|ten)|hand-written|manuscript|diary|"
+    r"letters?|envelopes?|pages?|sheets?|notes?)\b"
+    r"|信件|信纸|信封|封信|笔迹|字迹|手写|潦草|草草"
 )
 _BLANK_PHRASE = re.compile(
     r"(?i)(?:,\s*)?(?:the\s+)?(?:page|paper|surface|sheet|note|chart)?\s*"
@@ -54,6 +63,18 @@ def handwritten_marks(text: str) -> bool:
     return bool(_HANDWRITTEN_MARKS.search(text or ""))
 
 
+def visible_written_stationery(text: str) -> bool:
+    """Visible handwritten pages, not a folded or sealed prop."""
+    blob = re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", text or "")
+    visible_pages = bool(
+        re.search(r"(?i)\b(?:scrawled|scribbled|pages?|sheets?|manuscript)\b", blob)
+        or re.search(r"信纸|笔迹|字迹|手写|潦草|草草", blob)
+    )
+    if _CONCEALED_STATIONERY.search(blob) and not visible_pages:
+        return False
+    return bool(handwritten_marks(blob) or _VISIBLE_WRITTEN_STATIONERY.search(blob))
+
+
 def surface_is_blank(
     action: str = "",
     setting: str = "",
@@ -70,7 +91,18 @@ def surface_is_blank(
     drawn = f"{action} {setting} {extra}"
     if blank_surface_claim(source) and not handwritten_marks(source):
         return True
-    if handwritten_marks(drawn) or handwritten_marks(source):
+    if (
+        blank_surface_claim(drawn)
+        and not handwritten_marks(drawn)
+        and not handwritten_marks(source)
+    ):
+        return True
+    if (
+        handwritten_marks(drawn)
+        or handwritten_marks(source)
+        or visible_written_stationery(drawn)
+        or visible_written_stationery(source)
+    ):
         return False
     return bool(flagged or blank_surface_claim(drawn) or blank_surface_claim(source))
 
