@@ -4328,6 +4328,76 @@ def _young_stage_holds(state: AgentState, name: str, planned: str) -> bool:
     return timed not in {"adult", "elder"}
 
 
+_YOUTH_PANEL_CUE = re.compile(
+    r"(?i)\b(?:thirteen(?:-year-old)?|1[0-9]-year-old|schoolgirl|schoolboy|"
+    r"young girl|young boy|little girl|little boy)\b"
+    r"|十三岁|十三歲|小姑娘|小女孩|小男孩"
+)
+
+
+def _panel_youth_blob(spec: PagePanelSpec, shot: ShotDecision) -> str:
+    return " ".join(
+        part
+        for part in (
+            spec.action,
+            spec.source_beat,
+            spec.caption,
+            shot.action,
+            shot.source_beat,
+            shot.caption,
+            " ".join(spec.characters),
+        )
+        if part
+    )
+
+
+def _panel_states_youth(spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    blob = _panel_youth_blob(spec, shot)
+    if _YOUTH_PANEL_CUE.search(blob):
+        return True
+    age = _age_from_text(blob)
+    return age is not None and stage_for_grounded_age(age) in {"child", "teen"}
+
+
+def keep_grounded_young_stage(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
+) -> bool:
+    """A grounded child/teen stage or age wins over the bible's default adult lock."""
+    if adult_only_character(state, name):
+        return False
+    if _parent_beside_child(state, spec, shot, name, person):
+        return False
+    if action_stage_override(state, spec, name, shot=shot) == "adult":
+        return False
+    timeline = _panel_timeline(spec, shot)
+    youth = timeline == "past" or _panel_states_youth(spec, shot)
+    if not youth:
+        return False
+    wanted = ""
+    if person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"}:
+        wanted = stage_for_grounded_age(person.age)
+    elif person.stage in {"child", "teen"}:
+        wanted = person.stage
+    stated = _age_from_text(_panel_youth_blob(spec, shot))
+    if not wanted and stated is not None and stage_for_grounded_age(stated) in {"child", "teen"}:
+        wanted = stage_for_grounded_age(stated)
+    planned = _planned_stages(spec, _name_index(state)).get(
+        _canonical_name(name, _name_index(state)) or name
+    )
+    if not wanted and planned in {"child", "teen"} and _panel_states_youth(spec, shot):
+        wanted = planned
+    if wanted not in {"child", "teen"}:
+        return False
+    if person.stage != wanted:
+        person.stage = wanted
+    if stated is not None and stage_for_grounded_age(stated) in {"child", "teen"}:
+        if person.age != stated:
+            person.age = stated
+    elif person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
+        person.age = None
+    return True
+
+
 def keep_planned_young_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
@@ -4398,6 +4468,8 @@ def lock_timeline_stage(
     if not young:
         return False
     if keep_planned_young_stage(state, spec, shot, name, person):
+        return True
+    if keep_grounded_young_stage(state, spec, shot, name, person):
         return True
     parent = _parent_beside_child(state, spec, shot, name, person)
     if parent:
@@ -4759,6 +4831,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 lock_timeline_stage(state, spec, shot, name, person)
                 keep_past_young_stage(state, spec, shot, name, person)
                 keep_planned_young_stage(state, spec, shot, name, person)
+                keep_grounded_young_stage(state, spec, shot, name, person)
                 keep_adult_only_stage(state, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
@@ -4770,6 +4843,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
         for name, person in shot.people.items():
             keep_past_young_stage(state, spec, shot, name, person)
             keep_planned_young_stage(state, spec, shot, name, person)
+            keep_grounded_young_stage(state, spec, shot, name, person)
             keep_adult_only_stage(state, name, person)
         spec.resolved_cast = {k: v.model_copy(deep=True) for k, v in shot.people.items()}
         shot.inputs = fingerprint(state, spec, shot)

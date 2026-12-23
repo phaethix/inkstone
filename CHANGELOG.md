@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Grounded `child`/`teen` stages stay young through the shot, and listed
+  or action-staged people stay in the cast.** A present flashback whose
+  source says `十三岁` keeps `stage: teen` and age 13 instead of falling
+  back to the bible adult lock. Child/teen `face_lock` text drops adult
+  age and `gaunt, pallid` cues. Panel `characters` and action-staged
+  extras such as a servant, widow, mother, or older man stay in
+  `shot_decision.people` / `resolved_cast`, so the only-people lock
+  matches the frame. A mother's reaching hand at the door edge does not
+  fail visible inventory.
+- **Review ignores indistinct newspaper print, pose clauses in outfits,
+  and extreme-wide wardrobe drift, and inspection defects coerce to
+  strings.** When the prompt asked for indistinct gray print columns,
+  those marks are not `readable_text`; speech bubbles and legible words
+  still redraw. Outfit locks drop `lying in` / `sitting on` / `standing by`
+  clauses. Extreme-wide shots reject wardrobe only when the garment or
+  color blatantly mismatches. Dict-shaped `inspect_panel` defects no
+  longer raise `ValidationError`.
 - **Placeholder cast rows never enter the Visual Bible, and aliases stay on
   the canonical novelist or narrator.** `unnamed`, `unknown`, `addressee`,
   `narrator`, `person`, `character` and `figure` are dropped instead of
