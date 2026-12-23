@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Gap repair can finish a progressed staging failure.** A blocking quote that
+  cites a valid sentence is snapped to that sentence's unquoted source, missing
+  life rows for a staged owner are backfilled, a framed body-part close-up binds
+  its owner, and one follow-up repair is allowed when the failure reason changes.
+- **Past `@child`/`@teen` flashbacks keep their planned stage.** A past page does
+  not silently become `timeline: present; stage: adult`, and review rejects an
+  adult or elderly drawing for a planned child or teen.
+- **Stage faces and shared-bible merges keep identity locks.** Clothing and
+  mending clauses are dropped whole, and a later chapter cannot replace an
+  established adult outfit or letter-writer role with a flashback school outfit
+  or a recipient role.
+- **Period sport paraphrases and handwritten letters stay drawable.** Chinese
+  `运动服` and English sport-jacket rewrites become unambiguous historical
+  tailoring, and an open handwritten letter asks for visible ink strokes rather
+  than blank paper.
 - **Visual Bible merges ignore possessive role mentions and incompatible people.**
   A role such as "the dead son of the narrator" is the son, not the narrator, so
   the heroine is no longer folded into the dead child. Shared-bible matching,

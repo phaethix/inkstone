@@ -1228,6 +1228,55 @@ def action_stage_override(
     return ""
 
 
+def _panel_timeline(spec: PagePanelSpec, shot: ShotDecision | None = None) -> str:
+    planned = (spec.timeline or "").strip()
+    grounded = ((shot.timeline if shot is not None else "") or "").strip()
+    # A planned or grounded past flashback stays past; locate must not rewrite it.
+    if planned == "past" or grounded == "past":
+        return "past"
+    return grounded or planned
+
+
+def _planned_page_timeline(state: AgentState, spec: PagePanelSpec) -> str:
+    pages = []
+    if state.pages is not None:
+        pages.extend(state.pages.pages)
+    if state.pending_plan is not None:
+        pages.extend(state.pending_plan.pages.pages)
+    for page in pages:
+        for panel in page.panels:
+            if panel is spec or panel.panel_id == spec.panel_id:
+                return (page.timeline or "").strip()
+    return ""
+
+
+def _locked_plan_timeline(state: AgentState, spec: PagePanelSpec) -> str:
+    """Keep a planner or page timeline; ignore a stamp copied from a failed locate."""
+    page = _planned_page_timeline(state, spec)
+    if page:
+        return page
+    panel = (spec.timeline or "").strip()
+    if not panel:
+        return ""
+    previous = spec.shot_decision
+    if previous is None or previous.complete:
+        return panel
+    if panel != (previous.timeline or "").strip():
+        return panel
+    # A citation relocation must be free to change a mislocated timeline.
+    if previous.source_ids and _citation_failure(previous.disagreement or ""):
+        return ""
+    return panel
+
+
+def _past_young_stage(state: AgentState, name: str, timeline: str) -> str:
+    """A past flashback keeps a bible child/teen stage tagged to that timeline."""
+    if timeline != "past":
+        return ""
+    timed = _stage_for_timeline(_bible_stage_map(state, name), "past")
+    return timed if timed in {"child", "teen"} else ""
+
+
 def resolve_panel_stage(
     state: AgentState,
     spec: PagePanelSpec,
@@ -1240,6 +1289,17 @@ def resolve_panel_stage(
     """Pick a life stage from the plan, panel cues, then the panel timeline."""
     index = _name_index(state)
     canonical = _canonical_name(name, index) or name
+    timeline = _panel_timeline(spec, shot)
+    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
+    past_young = _past_young_stage(state, canonical, timeline) or _past_young_stage(
+        state, name, timeline
+    )
+    # A planned @child/@teen on a past page, or a bible child@past/teen@past
+    # stage, is the authority. Adult action cues must not rewrite that flashback.
+    if timeline == "past" and planned in {"child", "teen"}:
+        return planned
+    if timeline == "past" and past_young and planned not in {"adult", "elder"}:
+        return planned or past_young
     young_age = (
         person is not None
         and person.age is not None
@@ -1247,7 +1307,6 @@ def resolve_panel_stage(
     )
     if not young_age and action_stage_override(state, spec, canonical, shot=shot) == "adult":
         return "adult"
-    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
     if planned:
         timed = _present_timeline_stage(
             state,
@@ -1330,12 +1389,26 @@ def _reconcile_bound_marks(
             state, spec, name, shot=shot, person=person, directory=directory
         )
         locked = ""
-        if planned_stage in {"child", "teen"} and resolved == planned_stage:
+        timeline = _panel_timeline(spec, shot)
+        if planned_stage in {"child", "teen"} and (resolved == planned_stage or timeline == "past"):
             locked = planned_stage
+        elif timeline == "past" and (past_young := _past_young_stage(state, name, timeline)):
+            locked = past_young
         elif not planned_stage:
             locked = single_bible_stage(state, name)
         elif resolved and resolved != planned_stage:
             locked = resolved
+        if timeline == "past" and locked in {"child", "teen"}:
+            if person.stage != locked:
+                person.stage = locked
+            if person.age is not None and stage_for_grounded_age(person.age) not in {
+                "child",
+                "teen",
+            }:
+                person.age = None
+            if person.timeline != "past":
+                person.timeline = "past"
+            continue
         if person.age is not None:
             enforce_age_stage(person)
             continue
@@ -1396,19 +1469,108 @@ def _reconcile_staging_subjects(
     return filled
 
 
+def _narrator_owner(state: AgentState | None) -> str:
+    """The sole letter-writer or narrator, used to own a first-person body close-up."""
+    if state is None:
+        return ""
+    writers = []
+    for row in state.bible.values():
+        function = (row.narrative_function or "").strip().lower()
+        role = row.role or ""
+        if function == "letter_writer" or re.search(
+            r"(?i)letter[-\s]writer|写信|narrator|叙述", role
+        ):
+            writers.append(row.name)
+    unique = list(dict.fromkeys(writers))
+    if len(unique) == 1:
+        return unique[0]
+    if len(state.characters) == 1:
+        return state.characters[0].name
+    return ""
+
+
+def _body_part_owner(
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    sentences: dict[int, str],
+    index: dict[str, str],
+    state: AgentState | None = None,
+    directory: dict | None = None,
+) -> str:
+    """Name the owner of a framed hand, face, or other body-part close-up."""
+    planned = _planned_names(spec, index)
+    if len(planned) == 1:
+        return planned[0]
+    moment = " ".join(
+        filter(
+            None,
+            (
+                spec.action,
+                shot.action,
+                shot.source_beat,
+                *(sentences.get(i, "") for i in shot.source_ids),
+            ),
+        )
+    )
+    names: list[str] = []
+    if state is not None:
+        names.extend(card.name for card in state.characters)
+        names.extend(state.bible)
+    mentioned = []
+    for name in names:
+        canonical = _canonical_name(name, index) or name
+        if (
+            canonical
+            and canonical not in mentioned
+            and _named_in_moment(canonical, moment, directory)
+        ):
+            mentioned.append(canonical)
+    if len(mentioned) == 1:
+        return mentioned[0]
+    if _first_person_span(unquoted(moment) or moment):
+        return _narrator_owner(state)
+    youth = re.search(
+        r"(?i)\b(?:teen|girl|child|boy)(?:'s|’s)\s+(?:hand|hands|fingers?|face)\b"
+        r"|少女的手|女孩的手|孩子的手",
+        moment,
+    )
+    if youth and state is not None:
+        young = []
+        for name in names:
+            mapping = _bible_stage_map(state, name)
+            if any(stage in {"child", "teen"} for stage in mapping) or _past_young_stage(
+                state, name, shot.timeline or spec.timeline or ""
+            ):
+                young.append(_canonical_name(name, index) or name)
+        unique_young = list(dict.fromkeys(young))
+        if len(unique_young) == 1:
+            return unique_young[0]
+        narrator = _narrator_owner(state)
+        if narrator:
+            return narrator
+    return ""
+
+
 def _recover_binding(
     spec: PagePanelSpec,
     shot: ShotDecision,
     sentences: dict[int, str],
     index: dict[str, str],
     neighbors: list[PagePanelSpec],
+    state: AgentState | None = None,
+    directory: dict | None = None,
 ) -> ShotBinding | None:
     """Bind a grounded panel from its planned cast when locate left binding empty."""
     if not shot.source_ids:
         return None
     own = _planned_names(spec, index)
-    # An explicit empty cast is scenery. Do not borrow a neighbor or narrator.
+    framed = f"{shot.action} {spec.action} {spec.shot}"
+    # An explicit empty cast is scenery unless a framed body part needs its owner.
     if not spec.characters:
+        if body_part_visible(framed) and (
+            owner := _body_part_owner(spec, shot, sentences, index, state, directory)
+        ):
+            return ShotBinding(subjects=[ActionSubject(name=owner)])
         return None
     planned = list(own)
     if not planned:
@@ -1614,6 +1776,99 @@ def _fill_beat_life(
                 person.name.strip(),
                 LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None, stage=""),
                 source,
+                others,
+                directory,
+            ):
+                continue
+            person.life.append(
+                LifeCitation(
+                    at=at,
+                    timeline=template.timeline if template else shot.timeline,
+                    period=(
+                        template.period if template and template.period != "unknown" else "depicted"
+                    ),
+                    age=template.age if template else age,
+                    stage=template.stage if template else stage,
+                )
+            )
+
+
+def _planned_stage_for(panel: dict, name: str) -> str:
+    stages = panel.get("planned_stages") or {}
+    stage = str(stages.get(name) or "").strip().lower()
+    if stage in _LIFE_STAGES:
+        return stage
+    for raw in panel.get("planned_characters") or []:
+        if "@" not in (raw or ""):
+            continue
+        base, _, tagged = raw.partition("@")
+        if base.strip() == name and tagged.strip().lower() in _LIFE_STAGES:
+            return tagged.strip().lower()
+    return ""
+
+
+def _backfill_required_life(
+    cast: Cast,
+    shot: ShotDecision,
+    panel: dict,
+    state: AgentState | None = None,
+    directory: dict | None = None,
+    index: dict[str, str] | None = None,
+) -> None:
+    """Fill missing life rows for a known staged owner instead of blocking the panel."""
+    source = panel.get("source") or {}
+    nearby = panel.get("nearby") or {}
+    available = source.keys() | nearby.keys()
+    others = [item.name.strip() for item in cast.people if item.name.strip()]
+    moment_ids = list(panel.get("moment_ids") or shot.source_ids)
+    for person in cast.people:
+        if person.seen not in moment_ids:
+            continue
+        name = person.name.strip()
+        have = {row.at for row in person.life}
+        belongs = {
+            at
+            for at in moment_ids
+            if _life_row_belongs(
+                name,
+                LifeCitation(at=at, timeline="unknown", period="unknown", age=None, stage=""),
+                source,
+                others,
+                directory,
+            )
+        }
+        required = belongs | set(
+            _named_lookup(panel.get("life_candidates") or {}, name, index) or []
+        )
+        required.update({person.age_at, person.explicit_stage_at, *person.support} & available)
+        missing = required - have
+        if not missing:
+            continue
+        scope = {**(panel.get("nearby") or {}), **source}
+        template = next(
+            (
+                row
+                for row in person.life
+                if row.timeline in (shot.timeline, "unknown")
+                and row.period in ("depicted", "unknown")
+                and _life_row_belongs(name, row, scope, others, directory)
+            ),
+            None,
+        )
+        # Backfill the missing citation only. Do not invent age or looks.
+        age, stage = (None, "")
+        if template is not None:
+            age, stage = template.age, template.stage
+        else:
+            stage = _planned_stage_for(panel, name)
+        for at in sorted(missing):
+            sentence = source.get(at) or nearby.get(at) or ""
+            if sentence and _DEATH_OR_STAGE_SHIFT.search(sentence):
+                continue
+            if sentence and not _life_row_belongs(
+                name,
+                LifeCitation(at=at, timeline=shot.timeline, period="depicted", age=None, stage=""),
+                {**nearby, **source},
                 others,
                 directory,
             ):
@@ -2011,9 +2266,15 @@ def _restore_planned_cast(
     if cast.people or not shot.source_ids:
         return cast
     planned = [name for name in panel.get("planned_characters") or [] if name]
+    bound = [subject.name for subject in (shot.binding.subjects if shot.binding else [])]
+    framed = " ".join(filter(None, (panel.get("planned_action"), shot.action, panel.get("shot"))))
     if not planned:
-        return cast
-    names = [subject.name for subject in (shot.binding.subjects if shot.binding else [])]
+        # A framed body-part close-up keeps the bound owner even with an empty plan cast.
+        if bound and body_part_visible(framed):
+            planned = list(bound)
+        else:
+            return cast
+    names = bound
     if not names:
         names = planned
     if not names:
@@ -2035,8 +2296,10 @@ def _restore_planned_cast(
             _known_person_marks(state, name, shot.timeline) if state is not None else (None, "")
         )
         person = _fallback_person(name, shot, age=age, stage=stage)
-        if physically_staged(person, shot, directory) or name in (
-            panel.get("planned_characters") or []
+        if (
+            physically_staged(person, shot, directory)
+            or name in (panel.get("planned_characters") or [])
+            or name in bound
         ):
             people.append(person)
     if not people:
@@ -2394,14 +2657,27 @@ async def _stage_shots(
                 )
                 for panel in panels
             )
+            cited = []
+            for panel in panels:
+                source = panel.get("unquoted_source") or {
+                    at: unquoted(text) for at, text in (panel.get("source") or {}).items()
+                }
+                if source:
+                    cited.append(
+                        f"{panel['panel_id']}: "
+                        + "; ".join(f"{at}={text}" for at, text in source.items())
+                    )
             instructions += (
                 "\nDecide from bodies physically visible in this framing. Never add a "
                 "subject just to match the previous binding. Never omit a visible owner. "
                 "For missing life entries add the cited rows rather than dropping or "
                 "changing a valid physical span. Correct invalid blocking spans using "
-                "only this same instant. Return one row for every requested panel_id. "
+                "only this same instant. Copy blocking spans from the exact unquoted "
+                "source of the cited sentence. Return one row for every requested panel_id. "
                 f"Required panel_id values: {required}. Canonical cast: {cast_line}."
             )
+            if cited:
+                instructions += " Unquoted source by sentence: " + " | ".join(cited)
         try:
             fresh = await _pass(
                 state,
@@ -2438,6 +2714,10 @@ async def _stage_shots(
             cast = _drop_absent_people(shot, cast, directory, panel)
             _prune_blocking(shot, cast, panel)
             _fill_beat_life(cast, shot, panel, state, directory)
+            # First pass still asks for omitted life rows. A retry backfills a
+            # known staged owner so a progressed gap does not dead-end.
+            if attempt:
+                _backfill_required_life(cast, shot, panel, state, directory, index)
             casts[key] = cast
             _apply_voice(shot, cast)
             panel["binding"] = shot.binding.model_dump()
@@ -2446,7 +2726,7 @@ async def _stage_shots(
                 # Report both problems on the one shared retry. Omitted life
                 # citations on the final attempt still supply no age or look.
                 blocking = _blocking_error(shot, cast, panel)
-                missing = "" if attempt else _missing_citations(panel, cast, directory, index)
+                missing = _missing_citations(panel, cast, directory, index)
                 reason = "; ".join(filter(None, (blocking, missing)))
             if reason:
                 disputed.append({**panel, "disagreement": reason})
@@ -2475,6 +2755,7 @@ async def _stage_shots(
         )
         cast = _drop_absent_people(shot, cast, directory, panel)
         _fill_beat_life(cast, shot, panel, state, directory)
+        _backfill_required_life(cast, shot, panel, state, directory, index)
         if cast is casts[key]:
             continue
         _prune_blocking(shot, cast, panel)
@@ -2555,7 +2836,10 @@ async def _recheck_visibility(state, chat, panels, decisions, casts, source_ids,
         # Never reconcile duplicates, substitutions, extra people or invalid citations.
         # An empty stage cannot erase a planned cast or a human action.
         planned = panel.get("planned_characters") or []
-        if not staged and planned:
+        framed = " ".join(
+            filter(None, (panel.get("planned_action"), shot.action, panel.get("shot")))
+        )
+        if not staged and (planned or body_part_visible(framed)):
             continue
         if len(staged) != len(cast.people) or not staged < locked:
             continue
@@ -2853,7 +3137,12 @@ def _pose_stems(text: str) -> set[str]:
 def _paraphrase_fallback(span: str, sentence: str) -> str:
     """Replace a multi-word paraphrase with the cited drawable sentence."""
     words = re.findall(r"\w+", span or "")
-    if len(words) < 4 or not sentence:
+    cjk = bool(re.search(r"[\u4e00-\u9fff]", f"{span or ''}{sentence or ''}"))
+    if not sentence:
+        return ""
+    if not cjk and len(words) < 4:
+        return ""
+    if cjk and len(_citation_stems(span)) < 2:
         return ""
     if not (_POSE_OR_ACTION.search(sentence) or drawable_blocking_span(sentence)):
         return ""
@@ -2864,12 +3153,29 @@ def _paraphrase_fallback(span: str, sentence: str) -> str:
     return _cited_blocking_fallback(sentence)
 
 
+def _cross_script_fallback(span: str, sentence: str) -> str:
+    """Snap a translated blocking quote onto the cited unquoted source sentence."""
+    text = (span or "").strip()
+    source = sentence or ""
+    if not text or not source:
+        return ""
+    span_cjk = bool(re.search(r"[\u4e00-\u9fff]", text))
+    sent_cjk = bool(re.search(r"[\u4e00-\u9fff]", source))
+    span_lat = bool(re.search(r"[A-Za-z]", text))
+    sent_lat = bool(re.search(r"[A-Za-z]", source))
+    if span_cjk == sent_cjk and span_lat == sent_lat:
+        return ""
+    if not (_POSE_OR_ACTION.search(source) or drawable_blocking_span(source)):
+        return ""
+    return _cited_blocking_fallback(source)
+
+
 def _resolved_blocking_span(span: str, sentence: str, *, primary: bool = False) -> str:
     recovered = _recovered_span(span, sentence) if sentence else ""
     if recovered:
         return recovered
     if primary and sentence:
-        return _paraphrase_fallback(span, sentence)
+        return _paraphrase_fallback(span, sentence) or _cross_script_fallback(span, sentence)
     return ""
 
 
@@ -3429,6 +3735,39 @@ def _locked_present_stage(state: AgentState, name: str, person: PanelPerson) -> 
     return "adult"
 
 
+def keep_past_young_stage(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
+) -> bool:
+    """Keep a past @child/@teen flashback from being rewritten to an adult age."""
+    timeline = _panel_timeline(spec, shot)
+    if timeline != "past":
+        return False
+    index = _name_index(state)
+    canonical = _canonical_name(name, index) or name
+    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
+    young = planned if planned in {"child", "teen"} else ""
+    if not young:
+        young = _past_young_stage(state, canonical, timeline) or _past_young_stage(
+            state, name, timeline
+        )
+    if young not in {"child", "teen"} or planned in {"adult", "elder"}:
+        return False
+    changed = False
+    if person.stage != young:
+        person.stage = young
+        changed = True
+    if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
+        person.age = None
+        changed = True
+    if person.timeline != "past":
+        person.timeline = "past"
+        changed = True
+    if shot.timeline != "past":
+        shot.timeline = "past"
+        changed = True
+    return changed
+
+
 def lock_timeline_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
@@ -3540,6 +3879,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             caption=s.caption,
             setting=s.setting_ref,
             lettering_notes=s.lettering_notes,
+            timeline=s.timeline,
         )
         for s in specs
     ]
@@ -3583,7 +3923,14 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
     for spec in specs:
         key = spec.panel_id
         m = moments[key]
-        shot = ShotDecision(grounded=True, timeline=m.timeline, caption=spec.caption or "")
+        planned_timeline = _locked_plan_timeline(state, spec)
+        if planned_timeline and not (spec.timeline or "").strip():
+            spec.timeline = planned_timeline
+        shot = ShotDecision(
+            grounded=True,
+            timeline=planned_timeline or m.timeline,
+            caption=spec.caption or "",
+        )
         if m.first in spans and m.last in spans and m.first <= m.last:
             shot.source_ids = list(range(m.first, m.last + 1))
             shot.context_ids = sorted(set(m.context) & sentences.keys())
@@ -3611,10 +3958,10 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
         else:
             binding = _canonicalize_binding(m.binding, index)
         if shot.source_ids and (binding is None or not binding.subjects):
-            binding = _recover_binding(spec, shot, sentences, index, specs) or binding
+            binding = _recover_binding(spec, shot, sentences, index, specs, state, names) or binding
         life_candidates = _admit_binding(shot, binding, sentences)
         if shot.source_ids and (shot.binding is None or not shot.binding.subjects):
-            recovered = _recover_binding(spec, shot, sentences, index, specs)
+            recovered = _recover_binding(spec, shot, sentences, index, specs, state, names)
             if recovered is not None:
                 life_candidates = _admit_binding(shot, recovered, sentences)
         if (
@@ -3648,10 +3995,16 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
         if _restore_scenery_action(spec, shot):
             framed = f"{shot.action} {spec.action} {spec.shot}"
         if not shot.binding.subjects and body_part_visible(framed):
-            shot.disagreement = "a visible body part requires its owner in the framed cast"
-            logger.warning("Incomplete panel %r: %s", key, shot.disagreement)
-            continue
+            owner = _body_part_owner(spec, shot, sentences, index, state, names)
+            if owner:
+                shot.binding = ShotBinding(subjects=[ActionSubject(name=owner)])
+                life_candidates = _admit_binding(shot, shot.binding, sentences)
+            else:
+                shot.disagreement = "a visible body part requires its owner in the framed cast"
+                logger.warning("Incomplete panel %r: %s", key, shot.disagreement)
+                continue
         ids = sorted(set(shot.source_ids + shot.context_ids).union(*life_candidates.values()))
+        panel_source = {i: sentences[i] for i in ids}
         panels.append(
             dict(
                 panel_id=key,
@@ -3665,8 +4018,10 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 moment_ids=shot.source_ids,
                 timeline=shot.timeline,
                 planned_characters=_planned_names(spec, index),
+                planned_stages=_planned_stages(spec, index),
                 planned_role=spec.role,
-                source={i: sentences[i] for i in ids},
+                source=panel_source,
+                unquoted_source={i: unquoted(text) for i, text in panel_source.items()},
                 nearby=_nearby(shot, spans, sentences, chapter_starts, set(ids)),
             )
         )
@@ -3757,7 +4112,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
             and shot.action
             and (shot.binding is None or not shot.binding.subjects)
         ):
-            recovered = _recover_binding(spec, shot, sentences, index, specs)
+            recovered = _recover_binding(spec, shot, sentences, index, specs, state, names)
             if recovered is not None and recovered.subjects:
                 _admit_binding(shot, recovered, sentences)
                 shot.disagreement = ""
@@ -3779,6 +4134,7 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                 enforce_age_stage(person)
             for name, person in shot.people.items():
                 lock_timeline_stage(state, spec, shot, name, person)
+                keep_past_young_stage(state, spec, shot, name, person)
             retain_counted_props(shot)
             _fit_multi_person_shot(spec, shot)
         spec.source_beat, spec.timeline = shot.source_beat, shot.timeline

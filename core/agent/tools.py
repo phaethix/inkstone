@@ -160,6 +160,7 @@ from core.comic.visual_bible import (
     outfit_has_modern_tokens,
     outfit_violates_era,
     repair_outfit_lock,
+    roles_incompatible,
     sanitize_face_lock_age,
     stage_for_grounded_age,
     stated_present_age,
@@ -412,9 +413,12 @@ Actions:
   For a mixed plan, render the ready panels first. Then plan_pages can retry only
   the incomplete panels once. Never discard ready panels. If partial_repair_malformed
   and not partial_repair_used, retry plan_pages once: no repair was applied.
-  If partial_repair_used and gaps remain, finish the ready draws, reviews and pending
-  redraws, then ask_user how to resolve the blocked panels. Do not repeat plan_pages:
-  even replan=true cannot replace a mixed plan and discard its ready art.
+  If that repair changes a remaining gap's failure reason, plan_pages may retry
+  those remaining gaps once more. If partial_repair_used and no follow-up remains
+  and gaps remain, finish the ready draws, reviews and pending redraws, then
+  ask_user how to resolve the blocked panels. Do not repeat plan_pages after
+  repair is exhausted: even replan=true cannot replace a mixed plan and discard
+  its ready art.
 - render_panel: draw one planned panel. Costs one image call.
   Pass panel_id when more than one panel is pending.
 - review_panel: inventory and independently inspect a rendered panel (two chat calls).
@@ -793,7 +797,7 @@ def _redraw_refusal(state: AgentState, panel_id: str, art: PanelArt) -> str:
             )
         return f"review_panel {unreviewed[0]} before redrawing {panel_id}"
     incomplete = _incomplete_other_ids(state, panel_id)
-    if incomplete and not only_remaining and not state.partial_repair_used:
+    if incomplete and not only_remaining and not _gap_repair_exhausted(state):
         shown = ", ".join(incomplete[:3])
         return (
             f"{panel_id} cannot redraw while other planned panel(s) remain incomplete "
@@ -1113,6 +1117,15 @@ _ERA_OUTFIT = (
 )
 _SCRIPT_RULE = "faint unreadable texture"
 _HORIZONTAL_SCRIPT_RULE = "faint unreadable texture"
+_INK_SCRIPT_RULE = (
+    "visible dark ink cursive handwriting lines and strokes across the stationery, "
+    "unreadable decorative script, never blank paper, no readable words"
+)
+_HANDWRITTEN_MANUSCRIPT = re.compile(
+    r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|manuscript|ink strokes?|"
+    r"dense\s+\w+\s+handwrit|slanting\s+\w+\s+handwrit)\b"
+    r"|手写|笔迹|字迹|信纸"
+)
 
 
 def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
@@ -1162,6 +1175,28 @@ def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     if handwritten_marks(text) and not _READABLE_LINE_DEMAND.search(text):
         return False
     return True
+
+
+def _handwritten_ink_page(spec: PagePanelSpec, note: str = "") -> bool:
+    """An open handwritten letter keeps visible ink strokes instead of blank paper."""
+    if _blank_paper_mode(spec, note):
+        return False
+    shot = spec.shot_decision
+    if shot and shot.grounded:
+        action = unquoted(shot.action)
+        setting = unquoted(shot.setting)
+        source = shot.source_beat or spec.source_beat or ""
+    else:
+        action = spec.action
+        setting = spec.setting_ref
+        source = spec.source_beat or ""
+    extra = " ".join(part for part in (spec.lettering_notes, note) if part)
+    text = f"{action} {setting} {source} {extra}"
+    if _READABLE_LINE_DEMAND.search(text):
+        return False
+    if not (_PAPER_SURFACE.search(text) or depicts_writing(text) or _WRITTEN_PROP.search(text)):
+        return False
+    return bool(handwritten_marks(text) or _HANDWRITTEN_MANUSCRIPT.search(text))
 
 
 def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
@@ -1250,6 +1285,17 @@ def _without_hair_phrase(text: str) -> str:
     return cleaned.strip(" ,;")
 
 
+_FACE_GARMENT_CLAUSE = re.compile(
+    r"(?i)\b(?:sewn|sewing|mended|mending|patch|apron|pinafore|dress|skirt|"
+    r"collar|pocket|sleeve)\b"
+    r"|缝|补丁|围裙|衣领"
+)
+_DANGLING_PLACEMENT = re.compile(
+    r"(?i)^(?:sewn\s+)?(?:on\s+)?(?:the\s+)?(?:left|right)\s+side(?:\s+of)?$"
+    r"|^(?:缝在)?(?:左|右)侧(?:的)?$"
+)
+
+
 def _trim_outfit_tail(clause: str) -> str:
     """Drop clothing mixed into a face, and keep the demeanor or build."""
     if not _OUTFIT_WORD_RE.search(clause):
@@ -1267,9 +1313,13 @@ def _strip_clothing_from_face(text: str) -> str:
     """Keep facial traits; drop garment clauses that leaked into a face lock."""
     kept: list[str] = []
     for clause in _split_clauses(text):
+        if _FACE_GARMENT_CLAUSE.search(clause):
+            continue
         cleaned = _trim_outfit_tail(clause)
         cleaned = re.sub(r"(?i)^(?:on|in|with|wearing)\s+", "", cleaned).strip(" ,;")
         if not cleaned or cleaned.casefold() in {"on", "in", "with", "a", "an", "the"}:
+            continue
+        if _DANGLING_PLACEMENT.search(cleaned):
             continue
         if _OUTFIT_WORD_RE.search(cleaned) and not _IDENTITY_MARKER_RE.search(cleaned):
             continue
@@ -4451,7 +4501,14 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             or subject.explicit
             or (subject.default if not person.stage else "")
         )
-        if person.age is None and intended and person.stage != intended:
+        timeline = shot.timeline or spec.timeline or person.timeline or ""
+        if planned in {"child", "teen"} and timeline == "past":
+            intended = planned
+        if (
+            intended
+            and person.stage != intended
+            and (person.age is None or (planned in {"child", "teen"} and timeline == "past"))
+        ):
             person.stage = intended
             changed = True
         elif person.age is None and not person.stage and intended:
@@ -4467,6 +4524,8 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         if grounding.enforce_age_stage(person):
             changed = True
         if grounding.lock_timeline_stage(state, spec, shot, name, person):
+            changed = True
+        if grounding.keep_past_young_stage(state, spec, shot, name, person):
             changed = True
     if changed:
         spec.resolved_cast = {
@@ -4636,7 +4695,9 @@ def _appearance(
         parts.append(f"depicted as: {person.depicted_role}")
     if person.focus:
         parts.append(f"shot focuses on this person's {person.focus}")
-    if person.age is not None:
+    if person.age is not None and not (
+        person.timeline == "past" and person.stage in {"child", "teen"}
+    ):
         grounding.enforce_age_stage(person)
     if person.stage:
         parts.append(f"stage: {person.stage}")
@@ -5211,16 +5272,30 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                 seen.add(name)
                 if "@" in (raw or ""):
                     stage = raw.rsplit("@", 1)[1]
+                    timeline = spec.timeline or page.timeline or ""
+                    past_young = grounding._past_young_stage(state, name, timeline)
+                    if (
+                        timeline == "past"
+                        and past_young
+                        and stage in {"adult", "elder", ""}
+                        and grounding.action_stage_override(state, spec, name) != "adult"
+                    ):
+                        stage = past_young
                     rewritten.append(f"{name}@{stage}" if stage else name)
                     continue
                 stages = grounding.bible_stages(state, name)
                 if not stages:
                     rewritten.append(name)
                     continue
-                stage = grounding.action_stage_override(state, spec, name) or (
-                    grounding.single_bible_stage(state, name)
-                    or grounding.resolve_panel_stage(state, spec, name)
-                )
+                timeline = spec.timeline or page.timeline or ""
+                past_young = grounding._past_young_stage(state, name, timeline)
+                if timeline == "past" and past_young:
+                    stage = past_young
+                else:
+                    stage = grounding.action_stage_override(state, spec, name) or (
+                        grounding.single_bible_stage(state, name)
+                        or grounding.resolve_panel_stage(state, spec, name)
+                    )
                 rewritten.append(f"{name}@{stage}" if stage else name)
             spec.characters = rewritten
 
@@ -5809,10 +5884,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
     drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+    ink_page = _handwritten_ink_page(spec)
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
-    elif depicts_writing(f"{drawn_action} {drawn_setting}"):
+    elif not ink_page and depicts_writing(f"{drawn_action} {drawn_setting}"):
         drawn_action = _blank_paper_wording(drawn_action)
         drawn_setting = _blank_paper_wording(drawn_setting)
     drawn_action = _one_scene_action(drawn_action)
@@ -5859,6 +5935,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             parts.append(_BLANK_RULE)
         if _PRINT_RULE not in correction:
             parts.append(_PRINT_RULE)
+    elif ink_page:
+        if _INK_SCRIPT_RULE not in correction:
+            parts.append(_INK_SCRIPT_RULE)
+        if script_rule not in correction:
+            parts.append(script_rule)
     elif written or held_prop:
         if script_rule not in correction:
             parts.append(script_rule)
@@ -5928,6 +6009,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     clean_note = _strip_outfit_phrases(clean_note, forbidden_outfits)
     writing = _depicts_writing(spec)
     blank_paper = _blank_paper_mode(spec, note)
+    ink_page = _handwritten_ink_page(spec, note)
     # A prop the panel says is blank is not a place for decorative marks.
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
@@ -5942,7 +6024,7 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if blank_paper:
         action = _blank_paper_review_text(action)
         clean_note = _blank_paper_review_text(clean_note)
-    elif writing or depicts_writing(f"{action} {spec.setting_ref}"):
+    elif not ink_page and (writing or depicts_writing(f"{action} {spec.setting_ref}")):
         action = _blank_paper_wording(action)
         clean_note = _blank_paper_wording(clean_note)
     if action:
@@ -5951,6 +6033,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         parts.append(clean_note)
     if blank_paper:
         parts.append(_PRINT_RULE)
+    elif ink_page:
+        parts.append(_INK_SCRIPT_RULE)
+        parts.append(_BLANK_RULE)
     elif cjk_writing or writing:
         parts.append(_BLANK_RULE)
     inset = _is_inset_panel(spec)
@@ -5964,6 +6049,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     suffix += ", no speech balloons, no captions, no readable text"
     if blank_paper:
         suffix += f", {_PRINT_RULE}"
+    elif ink_page:
+        suffix += f", {_INK_SCRIPT_RULE}"
     elif writing:
         suffix += f", {_BLANK_RULE}"
     if not writing and not blank_paper:
@@ -6933,6 +7020,16 @@ def _derive_bible_rows(
             # else: the source states a different present age; use the new
             # source-backed lock rather than the older card.
             row.outfit_lock = previous.outfit_lock or row.outfit_lock
+            if previous.role.strip() and (
+                established_row
+                or (
+                    _letter_writer_identity(previous.role, previous.narrative_function)
+                    and _letter_recipient_identity(character.role, function)
+                )
+            ):
+                row.role = previous.role
+                if previous.narrative_function:
+                    row.narrative_function = previous.narrative_function
             row.hair_lock = previous.hair_lock
             if present_age is not None:
                 row.hair_lock = strip_age_phrases(row.hair_lock)
@@ -7152,12 +7249,18 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
             row.stage_outfits.update(stage_outfits)
             chosen = (
                 stage_outfits.get("adult")
+                or stage_outfits.get("adult@present")
                 or stage_outfits.get("default")
-                or next(
+                or stage_outfits.get("default@present")
+                or ""
+            )
+            if not chosen and row.name not in state.established_bible_names:
+                chosen = next(
                     (
                         value
-                        for value in stage_outfits.values()
+                        for key, value in stage_outfits.items()
                         if value
+                        and not str(key).startswith(("child", "teen"))
                         and not outfit_violates_era(
                             value,
                             era=state.era,
@@ -7167,11 +7270,9 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                     ),
                     "",
                 )
-            )
             established_outfit = (
                 row.name in state.established_bible_names
                 and not _is_placeholder_lock(row.outfit_lock)
-                and not is_generic_fallback_outfit(row.outfit_lock)
                 and not outfit_violates_era(
                     row.outfit_lock,
                     era=state.era,
@@ -7398,10 +7499,12 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             grounded = next(
                 (
                     value
-                    for value in row.stage_outfits.values()
+                    for key, value in row.stage_outfits.items()
                     if value
+                    and not str(key).startswith(("child", "teen"))
                     and not is_generic_fallback_outfit(value)
                     and not _is_placeholder_lock(value)
+                    and not _young_stage_outfit(value, row)
                     and not outfit_violates_era(
                         value,
                         era=state.era,
@@ -7834,6 +7937,16 @@ def _matching_bible_key(
                 gender=gender or row_gender,
             ):
                 return key
+            # The same named person can be mis-tagged writer vs recipient later.
+            same_name = normalize_name(key) == normalize_name(name) or normalize_name(
+                row_name
+            ) == normalize_name(name)
+            functions = {
+                (row_function or "").strip().lower(),
+                (narrative_function or row_function or "").strip().lower(),
+            }
+            if same_name and functions <= {"letter_writer", "letter_reader", ""}:
+                return key
             continue
     return _matching_identity_key(
         bible,
@@ -7910,13 +8023,39 @@ def _keep_established_lock(existing: str, incoming: str) -> str:
     return incoming
 
 
-def _keep_outfit_lock(existing: str, incoming: str) -> str:
+def _young_stage_outfit(outfit: str, row: BibleCharacter | None = None) -> bool:
+    """True when an outfit is a child or teen garment, not an adult lock."""
+    text = (outfit or "").strip()
+    if re.search(
+        r"(?i)\b(?:child(?:'s|ren's)?|school(?:girl|boy| dress| uniform)?|pinafore|teen)\b"
+        r"|校服|童装|少女",
+        text,
+    ):
+        return True
+    if row is None or not text:
+        return False
+    return any(
+        str(key).startswith(("child", "teen")) and (value or "").strip() == text
+        for key, value in (row.stage_outfits or {}).items()
+    )
+
+
+def _keep_outfit_lock(
+    existing: str, incoming: str, incoming_row: BibleCharacter | None = None
+) -> str:
     """Prefer a grounded outfit over a generic fallback; otherwise keep the lock."""
+    if (
+        existing
+        and not _is_placeholder_lock(existing)
+        and _young_stage_outfit(incoming, incoming_row)
+    ):
+        return existing
     if (
         is_generic_fallback_outfit(existing)
         and incoming
         and not is_generic_fallback_outfit(incoming)
         and not _is_placeholder_lock(incoming)
+        and not _young_stage_outfit(incoming, incoming_row)
     ):
         return incoming
     return _keep_established_lock(existing, incoming)
@@ -7930,10 +8069,12 @@ def _assign_distinct_outfit_fallbacks(state: AgentState) -> None:
         grounded = next(
             (
                 value
-                for value in (row.stage_outfits or {}).values()
+                for key, value in (row.stage_outfits or {}).items()
                 if value
+                and not str(key).startswith(("child", "teen"))
                 and not is_generic_fallback_outfit(value)
                 and not _is_placeholder_lock(value)
+                and not _young_stage_outfit(value, row)
                 and not outfit_violates_era(
                     value,
                     era=state.era,
@@ -8000,6 +8141,20 @@ def _with_bible_aliases(row: BibleCharacter) -> BibleCharacter:
     return updated
 
 
+def _letter_writer_identity(role: str, function: str = "") -> bool:
+    blob = f"{role or ''} {function or ''}"
+    return (function or "").strip().lower() == "letter_writer" or bool(
+        re.search(r"(?i)letter[-\s]writer|写信人|写信", blob)
+    )
+
+
+def _letter_recipient_identity(role: str, function: str = "") -> bool:
+    blob = f"{role or ''} {function or ''}"
+    return (function or "").strip().lower() == "letter_reader" or bool(
+        re.search(r"(?i)recipient|letter[-\s]reader|收信|收件", blob)
+    )
+
+
 def _merge_bible_character(existing: BibleCharacter, incoming: BibleCharacter) -> BibleCharacter:
     """Keep established identity locks; fill only missing fields from the new row."""
     if not _rows_compatible(
@@ -8010,17 +8165,40 @@ def _merge_bible_character(existing: BibleCharacter, incoming: BibleCharacter) -
         narrative_function=incoming.narrative_function,
         gender=incoming.gender,
     ):
-        return existing.model_copy(deep=True)
+        same_name = normalize_name(existing.name) == normalize_name(incoming.name)
+        functions = {
+            (existing.narrative_function or "").strip().lower(),
+            (incoming.narrative_function or "").strip().lower(),
+        }
+        if not (
+            same_name
+            and functions <= {"letter_writer", "letter_reader", ""}
+            and not roles_incompatible(existing.role, incoming.role)
+        ):
+            return existing.model_copy(deep=True)
+        merged = existing.model_copy(deep=True)
+        merged.stage_outfits = _merge_stage_locks(merged.stage_outfits, incoming.stage_outfits)
+        merged.stage_hair = _merge_stage_locks(merged.stage_hair, incoming.stage_hair)
+        merged.stage_faces = _merge_stage_locks(merged.stage_faces, incoming.stage_faces)
+        return merged
     merged = existing.model_copy(deep=True)
     if not _locked_gender(merged.gender) and _locked_gender(incoming.gender):
         merged.gender = incoming.gender
     merged.face_lock = _keep_established_lock(merged.face_lock, incoming.face_lock)
     merged.hair_lock = _keep_established_lock(merged.hair_lock, incoming.hair_lock)
-    merged.outfit_lock = _keep_outfit_lock(merged.outfit_lock, incoming.outfit_lock)
+    merged.outfit_lock = _keep_outfit_lock(
+        merged.outfit_lock, incoming.outfit_lock, incoming_row=incoming
+    )
     merged.stage_outfits = _merge_stage_locks(merged.stage_outfits, incoming.stage_outfits)
     merged.stage_hair = _merge_stage_locks(merged.stage_hair, incoming.stage_hair)
     merged.stage_faces = _merge_stage_locks(merged.stage_faces, incoming.stage_faces)
-    if not merged.role.strip() and incoming.role.strip():
+    writer_kept = _letter_writer_identity(merged.role, merged.narrative_function)
+    recipient_incoming = _letter_recipient_identity(incoming.role, incoming.narrative_function)
+    if (
+        not (writer_kept and recipient_incoming)
+        and not merged.role.strip()
+        and incoming.role.strip()
+    ):
         merged.role = incoming.role
     if not merged.identity_line.strip() and incoming.identity_line.strip():
         merged.identity_line = incoming.identity_line
@@ -8232,10 +8410,11 @@ def seed_shared_bible(state: AgentState, parent: str | Path | None = None) -> No
             continue
         # Shared locks win over a later chapter's unseeded local row.
         state.bible[match] = _merge_bible_character(incoming, state.bible[match])
-    _sanitize_bible_looks(state)
+    shared_names = [str(name) for name in (payload.get("bible") or {})]
     state.established_bible_names = list(
-        dict.fromkeys([*state.established_bible_names, *state.bible.keys()])
+        dict.fromkeys([*state.established_bible_names, *shared_names, *state.bible.keys()])
     )
+    _sanitize_bible_looks(state)
 
 
 def _startup_next_step(state: AgentState) -> str:
@@ -8297,6 +8476,29 @@ def production_next_step(state: AgentState) -> str:
     return "finish"
 
 
+def _gap_disagreement_progressed(state: AgentState) -> bool:
+    """True when a first repair changed a remaining gap's failure reason."""
+    if not state.partial_repair_used or state.partial_repair_followup_used:
+        return False
+    stored = state.gap_repair_disagreements or {}
+    if not stored or state.pages is None:
+        return False
+    for page in state.pages.pages:
+        for spec in page.panels:
+            if grounding.panel_frozen(state, spec):
+                continue
+            current = (spec.shot_decision.disagreement if spec.shot_decision else "") or ""
+            previous = stored.get(spec.panel_id, "")
+            if current and previous and current != previous:
+                return True
+    return False
+
+
+def _gap_repair_exhausted(state: AgentState) -> bool:
+    """A mixed plan is exhausted after the allowed repair passes."""
+    return bool(state.partial_repair_used) and not _gap_disagreement_progressed(state)
+
+
 def _gap_next_step(state: AgentState) -> str:
     """A gap never becomes drawable just because its repair was spent."""
     if replacements := _unreviewed_redraws(state):
@@ -8307,15 +8509,17 @@ def _gap_next_step(state: AgentState) -> str:
         return f"review_panel {unreviewed}"
     if redraws := _pending_redraws(state):
         return f"redraw_panel {redraws[0]}"
-    if state.partial_repair_used:
+    if _gap_repair_exhausted(state):
         return "ask_user how to resolve the blocked panels"
+    if state.partial_repair_used:
+        return "plan_pages to repair the remaining gaps"
     return "plan_pages to repair the gaps once"
 
 
 def _blocked_panel_refusal(state: AgentState, spec: PagePanelSpec) -> str:
     reason = spec.shot_decision.disagreement
     detail = f" ({reason})" if reason else ""
-    exhausted = "repair exhausted; " if state.partial_repair_used else ""
+    exhausted = "repair exhausted; " if _gap_repair_exhausted(state) else ""
     return (
         f"{spec.panel_id} cannot be drawn or redrawn: source shot is incomplete{detail}; "
         f"{exhausted}next: {_gap_next_step(state)}"
@@ -8332,8 +8536,10 @@ def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
         result += f"; render_panel {next_id}"
     if gaps:
         result += "; incomplete (blocked): " + ", ".join(gaps)
-        if state.partial_repair_used:
+        if _gap_repair_exhausted(state):
             result += "; repair exhausted"
+        elif state.partial_repair_used:
+            result += "; finish ready panels before the follow-up gap repair"
         else:
             result += "; finish ready panels before the single gap repair"
         result += f"; next: {_gap_next_step(state)}"
@@ -8343,7 +8549,8 @@ def _plan_status(state: AgentState, specs: list[PagePanelSpec]) -> str:
 async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpec]) -> str:
     """A mixed plan protects ready art even when replan=true was requested."""
     gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
-    if state.partial_repair_used:
+    followup = _gap_disagreement_progressed(state)
+    if state.partial_repair_used and not followup:
         dropped = _drop_ungrounded_incomplete(state.pages) if state.pages is not None else []
         if dropped:
             known = {spec.panel_id for page in state.pages.pages for spec in page.panels}
@@ -8366,12 +8573,23 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
                 f"partial repair failed: {exc}; no repair was applied; "
                 "plan_pages can retry the gaps once"
             )
-        state.partial_repair_used = True
+        if followup:
+            state.partial_repair_followup_used = True
+        else:
+            state.partial_repair_used = True
         if state.pages is not None:
             await _resolve_ungrounded_orphans(state, state.pages, chat, prune_ungrounded=True)
             specs = [spec for page in state.pages.pages for spec in page.panels]
+            state.gap_repair_disagreements = {
+                spec.panel_id: (spec.shot_decision.disagreement if spec.shot_decision else "")
+                for spec in specs
+                if not grounding.panel_frozen(state, spec)
+            }
         return f"partial repair failed: {exc}; " + _plan_status(state, specs)
-    state.partial_repair_used = True
+    if followup:
+        state.partial_repair_followup_used = True
+    else:
+        state.partial_repair_used = True
     for spec in gaps:
         if spec.shot_decision and spec.shot_decision.grounded:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -8379,6 +8597,10 @@ async def _repair_partial_plan(state: AgentState, chat, specs: list[PagePanelSpe
         await _resolve_ungrounded_orphans(state, state.pages, chat, prune_ungrounded=True)
         specs = [spec for page in state.pages.pages for spec in page.panels]
         gaps = [s for s in specs if not grounding.panel_frozen(state, s)]
+    state.gap_repair_disagreements = {
+        spec.panel_id: (spec.shot_decision.disagreement if spec.shot_decision else "")
+        for spec in gaps
+    }
     for spec in gaps:
         if art := state.panel(spec.panel_id):
             art.consistent = None
@@ -8401,7 +8623,7 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         if published and all(grounding.current(state, s) for s in published):
             if 0 < sum(map(_incomplete, published)) < len(published):
                 return await _repair_partial_plan(state, chat, published)
-            if state.partial_repair_used and not replan:
+            if _gap_repair_exhausted(state) and not replan:
                 return _plan_status(state, published)
     if not state.characters and not state.settings:
         return "extract the cast before planning pages"
@@ -8495,6 +8717,8 @@ def _keep_existing_plans(state: AgentState, pages: ComicPagePlanSet) -> None:
     state.pages = pages
     state.partial_repair_used = False
     state.partial_repair_malformed = False
+    state.partial_repair_followup_used = False
+    state.gap_repair_disagreements = {}
     state.panels = [art for art in state.panels if art.panel_id in known]
     for art in state.panels:
         if not art.redraw_requested:
@@ -8591,8 +8815,42 @@ async def _render(
     return message + "; it is unreviewed until review_panel runs on it"
 
 
+def _expected_panel_stage(
+    state: AgentState, spec: PagePanelSpec | None, name: str, person: PanelPerson
+) -> str:
+    """Planned @child/@teen on a past page outranks a wrongly resolved adult stage."""
+    if spec is None:
+        return person.stage or ""
+    timeline = grounding._panel_timeline(spec, spec.shot_decision)
+    planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name) or ""
+    if timeline == "past" and planned in {"child", "teen"}:
+        return planned
+    past_young = grounding._past_young_stage(state, name, timeline)
+    if timeline == "past" and past_young and planned not in {"adult", "elder"}:
+        return planned or past_young
+    return person.stage or ""
+
+
+def _planned_stage_conflict(expected: str, observation: VisiblePerson) -> bool:
+    if expected not in {"child", "teen"}:
+        return False
+    stage = (observation.apparent_stage or "").casefold().strip()
+    if stage in {"adult", "elder"}:
+        return True
+    raw_age = observation.apparent_age
+    ages: list[int] = []
+    if isinstance(raw_age, int):
+        ages = [raw_age]
+    elif isinstance(raw_age, str):
+        ages = [int(token) for token in re.findall(r"\d{1,3}", raw_age)]
+    return bool(ages) and min(ages) >= 20
+
+
 def _inventory_confirms_stages(
-    shot: ShotDecision, visible: list[VisiblePerson], state: AgentState
+    shot: ShotDecision,
+    visible: list[VisiblePerson],
+    state: AgentState,
+    spec: PagePanelSpec | None = None,
 ) -> bool:
     """True when every named subject is inventoried at the grounded stage."""
     seen: dict[str, VisiblePerson] = {}
@@ -8607,13 +8865,22 @@ def _inventory_confirms_stages(
     for name, person in shot.people.items():
         observation = seen[name]
         peers = [other for other_name, other in shot.people.items() if other_name != name]
+        expected = _expected_panel_stage(state, spec, name, person)
+        judged = (
+            person
+            if not expected or expected == person.stage
+            else person.model_copy(update={"stage": expected})
+        )
         if appearance_conflict(
-            person, observation, faceless=faceless_detail(shot.action or ""), peers=peers
+            judged, observation, faceless=faceless_detail(shot.action or ""), peers=peers
         ):
             return False
+        if _planned_stage_conflict(expected, observation):
+            return False
         stage = (observation.apparent_stage or "").casefold().strip()
-        if person.stage and stage not in {person.stage}:
-            if not tween_stages_compatible(person, stage, peers):
+        wanted = expected or person.stage
+        if wanted and stage not in {wanted}:
+            if not tween_stages_compatible(judged, stage, peers):
                 return False
     return True
 
@@ -8651,7 +8918,7 @@ async def _compare_art(
     if atmosphere_only:
         report.extra_person = False
     dropped_stage_claims = False
-    if _inventory_confirms_stages(camera, report.visible_people, state):
+    if _inventory_confirms_stages(camera, report.visible_people, state, spec):
         kept_defects = [defect for defect in inspection.defects if not stage_claim_defect(defect)]
         dropped_stage_claims = kept_defects != inspection.defects
         inspection.defects = kept_defects
@@ -8791,7 +9058,7 @@ async def _compare_art(
         defects.add("handwriting_script")
         issues.append("wrong handwriting script")
     known_life = any(person.stage or person.age is not None for person in camera.people.values())
-    if report.age_consistent is None and known_life:
+    if known_life:
         for visible in report.visible_people:
             key = _inventory_name(visible.name, camera, state)
             if key is None and len(camera.people) == 1:
@@ -8799,13 +9066,21 @@ async def _compare_art(
             if key is None or key not in camera.people:
                 continue
             peers = [other for other_name, other in camera.people.items() if other_name != key]
+            expected = _expected_panel_stage(state, spec, key, camera.people[key])
+            judged = (
+                camera.people[key]
+                if not expected or expected == camera.people[key].stage
+                else camera.people[key].model_copy(update={"stage": expected})
+            )
             conflict = appearance_conflict(
-                camera.people[key],
+                judged,
                 visible,
                 faceless=faceless_detail(camera.action or ""),
                 peers=peers,
             )
-            if conflict:
+            if not conflict and _planned_stage_conflict(expected, visible):
+                conflict = "stage"
+            if conflict and (report.age_consistent is None or expected in {"child", "teen"}):
                 report.age_consistent = False
                 if conflict == "stage":
                     report.stage_consistent = False
@@ -9885,7 +10160,7 @@ def _chapter_is_read(state: AgentState) -> bool:
 
 def _gap_decision_open(state: AgentState) -> bool:
     """True when exhausted gap repair is waiting on a human decision."""
-    if state.pages is None or not state.partial_repair_used:
+    if state.pages is None or not _gap_repair_exhausted(state):
         return False
     blocked, _reason = _blocked_redraws(state)
     if not blocked:
@@ -9981,7 +10256,7 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
     ]
     redraw = _pending_redraws(state)
     blocked_only = bool(blocked) and not drawable and not unreviewed and not redraw
-    needs_decision = blocked_only and state.partial_repair_used
+    needs_decision = blocked_only and _gap_repair_exhausted(state)
     about_gap = bool(blocked) and (
         bool(_ASK_GAP_RE.search(q))
         or any(re.search(rf"(?<!\w){re.escape(key)}(?!\w)", q, re.I) for key in blocked)

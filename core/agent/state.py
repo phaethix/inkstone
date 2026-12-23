@@ -371,6 +371,8 @@ class AgentState(BaseModel):
     pending_plan: PendingPlan | None = None
     partial_repair_used: bool = False
     partial_repair_malformed: bool = False
+    partial_repair_followup_used: bool = False
+    gap_repair_disagreements: dict[str, str] = Field(default_factory=dict)
     panels: list[PanelArt] = Field(default_factory=list)
     # Panels the user explicitly accepted after a blocked redraw pause.
     user_accepted_panels: list[str] = Field(default_factory=list)
@@ -676,6 +678,7 @@ class AgentState(BaseModel):
             "plan_awaiting_grounding": self.pending_plan is not None,
             "partial_repair_used": self.partial_repair_used,
             "partial_repair_malformed": self.partial_repair_malformed,
+            "partial_repair_followup_used": self.partial_repair_followup_used,
             "alias_pending": [
                 {"alias": item.alias, "canonical": item.canonical, "reason": item.reason}
                 for item in self.pending_alias_candidates()
