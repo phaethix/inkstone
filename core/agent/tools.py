@@ -1154,8 +1154,73 @@ def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
     return surface_is_blank(action, setting, source, flagged=flagged, extra=extra)
 
 
+def _shot_has_paper_prop(spec: PagePanelSpec, note: str = "") -> bool:
+    """Blank-paper boilerplate belongs only on a shot that actually shows paper."""
+    shot = spec.shot_decision
+    if shot and shot.grounded:
+        parts = (unquoted(shot.action), unquoted(shot.setting), spec.action, spec.setting_ref, note)
+    else:
+        parts = (spec.action, spec.setting_ref, spec.lettering_notes, note)
+    return bool(_PAPER_PROP.search(" ".join(part for part in parts if part)))
+
+
+def _strip_raw_cjk(text: str) -> str:
+    """Drop verbatim Chinese source clauses that T2I models draw as speech bubbles."""
+    if not text or not _CJK_RUN.search(text):
+        return text or ""
+    cleaned = _CJK_RUN.sub(" ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*([,;:])\s*", r"\1 ", cleaned)
+    cleaned = re.sub(r"(?:[,;:]\s*){2,}", "; ", cleaned)
+    return cleaned.strip(" ,;:.-")
+
+
+def _cjk_blocking(text: str) -> bool:
+    return bool(re.search(r":\s*[^;]*[\u3400-\u9fff]", text or ""))
+
+
+def _mostly_cjk(text: str) -> bool:
+    blob = text or ""
+    cjk = len(_CJK_RUN.findall(blob))
+    latin = len(re.findall(r"[A-Za-z]", blob))
+    return cjk > 0 and latin == 0
+
+
+def _without_spoken_dark_marks(text: str) -> str:
+    """Keep ink-stroke wording on paper; never leave marks floating by a mouth."""
+    blob = text or ""
+    if not re.search(r"(?i)indecipherable dark marks", blob):
+        return blob
+    paper = bool(
+        _PAPER_SURFACE.search(blob) or _WRITTEN_PROP.search(blob) or _PAPER_PROP.search(blob)
+    )
+    near_mouth = bool(re.search(r"(?i)\b(?:mouth|lips?|speak(?:s|ing)?|says?)\b", blob))
+    if paper and not near_mouth:
+        return blob
+    cleaned = _SPOKEN_DARK_MARKS.sub(" ", blob)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;:.-")
+
+
+def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False) -> str:
+    """Keep English or grounded visual action; drop raw Chinese blocking/source clauses."""
+    cleaned = _without_spoken_dark_marks(text or "")
+    fallback_clean = _without_spoken_dark_marks(fallback or "")
+    if _cjk_blocking(cleaned):
+        english_fallback = fallback_clean and not _CJK_RUN.search(fallback_clean)
+        if english_fallback and not _cjk_blocking(fallback_clean):
+            return fallback_clean
+        return _strip_raw_cjk(cleaned)
+    if setting and _mostly_cjk(cleaned):
+        if fallback_clean and not _mostly_cjk(fallback_clean):
+            return fallback_clean
+        return _strip_raw_cjk(cleaned)
+    return cleaned
+
+
 def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     """One blank-paper decision for both the draw prompt and the review input."""
+    if not _shot_has_paper_prop(spec, note):
+        return False
     if _requires_blank_paper(spec, note):
         return True
     shot = spec.shot_decision
@@ -1433,6 +1498,10 @@ def _stage_from_names(names: list[str]) -> str:
         stage = name.rsplit("@", 1)[1].strip().lower()
         if stage in {"child", "teen", "adult", "elder"}:
             return stage
+        if stage.isdigit():
+            age = int(stage)
+            if 0 < age < 120:
+                return stage_for_grounded_age(age)
     return ""
 
 
@@ -3701,6 +3770,17 @@ _PAPER_SURFACE = re.compile(
     r"(?i)\b(?:letters?|notes?|papers?|sheets?|pages?|envelopes?|cards?)\b"
     r"|信纸|信封|纸页|信笺|便条|纸张"
 )
+_PAPER_PROP = re.compile(
+    r"(?i)\b(?:letters?|notes?|papers?|sheets?|pages?|envelopes?|cards?|"
+    r"documents?|newspapers?|permits?|blueprints?|manuscripts?|charts?|"
+    r"books?|packets?)\b"
+    r"|信纸|信封|纸页|信笺|便条|纸张|报纸|文件|证件"
+)
+_CJK_RUN = re.compile(r"[\u3400-\u9fff]+")
+_SPOKEN_DARK_MARKS = re.compile(
+    r"(?i)(?:[,;]\s*)?(?:a few\s+)?indecipherable dark marks"
+    r"(?:\s+floating)?(?:\s+near\s+(?:his|her|their|the)\s+(?:mouth|lips?))?"
+)
 _READABLE_LINE_DEMAND = re.compile(
     r"(?i)\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
     r"|\b(?:scrawled|uneven|handwritten|hand-written)\s+(?:heading|title|handwriting|lines?)\b"
@@ -4312,7 +4392,13 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         return False
     roles = {name: grounding.depicted_role(name, action) for name in planned}
     has_subject = any(role == "subject" for role in roles.values())
-    if not has_subject and not _CAST_ACTION.search(action):
+    visible_planned = any(
+        roles.get(name) == "subject"
+        or any(_label_in_action(label, action) for label in _planned_labels(state, name))
+        or _function_role_in_action(state, name, action)
+        for name in planned
+    )
+    if not has_subject and not _CAST_ACTION.search(action) and not visible_planned:
         return False
     present = {grounding._canonical_name(name, index) or name for name in shot.people}
     missing = []
@@ -4324,13 +4410,14 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     added = []
     for name in missing:
         role = roles.get(name) or grounding.depicted_role(name, action)
-        if role == "offscreen" or (has_subject and role != "subject"):
-            continue
-        if (
+        visible = (
             role == "subject"
             or any(_label_in_action(label, action) for label in _planned_labels(state, name))
             or _function_role_in_action(state, name, action)
-        ):
+        )
+        if role == "offscreen" or (has_subject and role != "subject" and not visible):
+            continue
+        if visible:
             added.append(name)
     if not added:
         known = []
@@ -4429,6 +4516,14 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             grounding.enforce_age_stage(person) for person in spec.shot_decision.people.values()
         ):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        kept_young = False
+        for name, person in spec.shot_decision.people.items():
+            if grounding.keep_past_young_stage(state, spec, spec.shot_decision, name, person):
+                kept_young = True
+            if grounding.keep_planned_young_stage(state, spec, spec.shot_decision, name, person):
+                kept_young = True
+        if kept_young:
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -4502,6 +4597,8 @@ def _age_cue(person: PanelPerson) -> str:
 def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """Fill empty stage, age and bible anchors so prompts and review stay aligned."""
     changed = False
+    index = grounding._name_index(state)
+    planned_ages = grounding._planned_ages(spec, index)
     for name, person in shot.people.items():
         subject = _subject(state, name, spec.characters)
         named = " ".join(
@@ -4512,10 +4609,21 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         supported = infer_stage_from_text(named) or ""
         if person.age is not None:
             supported = supported or grounding.stage_for_grounded_age(person.age)
-        planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
+        planned = grounding._planned_stages(spec, index).get(name)
+        planned_age = planned_ages.get(name)
         resolved = grounding.resolve_panel_stage(state, spec, name, shot=shot, person=person)
         locked = ""
-        if planned in {"child", "teen"} and resolved == planned:
+        timeline = shot.timeline or spec.timeline or person.timeline or ""
+        adult_override = grounding.action_stage_override(state, spec, name, shot=shot) == "adult"
+        if (
+            planned in {"child", "teen"}
+            and not adult_override
+            and (
+                resolved == planned
+                or timeline == "past"
+                or grounding._young_stage_holds(state, name, planned)
+            )
+        ):
             locked = planned
         elif not planned:
             locked = grounding.single_bible_stage(state, name)
@@ -4527,20 +4635,51 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             or subject.explicit
             or (subject.default if not person.stage else "")
         )
-        timeline = shot.timeline or spec.timeline or person.timeline or ""
-        if planned in {"child", "teen"} and timeline == "past":
+        if (
+            planned in {"child", "teen"}
+            and not adult_override
+            and (timeline == "past" or grounding._young_stage_holds(state, name, planned))
+        ):
             intended = planned
+        young_hold = (
+            intended in {"child", "teen"}
+            and not adult_override
+            and (timeline == "past" or grounding._young_stage_holds(state, name, intended))
+        )
         if (
             intended
             and person.stage != intended
-            and (person.age is None or (planned in {"child", "teen"} and timeline == "past"))
+            and (
+                person.age is None
+                or young_hold
+                or (planned in {"child", "teen"} and timeline == "past")
+            )
         ):
             person.stage = intended
             changed = True
         elif person.age is None and not person.stage and intended:
             person.stage = intended
             changed = True
-        if person.age is None and (shot.timeline or spec.timeline or "present") == "present":
+        if planned_age is not None and person.age != planned_age:
+            person.age = planned_age
+            person.stage = grounding.stage_for_grounded_age(planned_age)
+            changed = True
+        grounded_stage = (
+            grounding.stage_for_grounded_age(person.age) if person.age is not None else ""
+        )
+        if young_hold and grounded_stage not in {"", "child", "teen"}:
+            person.age = None
+            changed = True
+        if person.gender not in {"male", "female"}:
+            inferred = infer_gender(name=name, role=person.label or name, face_lock=person.face)
+            if inferred in {"male", "female"}:
+                person.gender = inferred
+                changed = True
+        if (
+            person.age is None
+            and (shot.timeline or spec.timeline or "present") == "present"
+            and not young_hold
+        ):
             row = bible_row(state, name)
             card = next((item for item in state.characters if item.name == name), None)
             age = _source_age(state, name, row, card, _named_ages(state))
@@ -4553,10 +4692,59 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             changed = True
         if grounding.keep_past_young_stage(state, spec, shot, name, person):
             changed = True
+        if grounding.keep_planned_young_stage(state, spec, shot, name, person):
+            changed = True
+        if _align_stage_outfit(state, name, person):
+            changed = True
+        if _drop_conflicting_present_age(person, planned_age=planned_age):
+            changed = True
     if changed:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
+    return changed
+
+
+def _align_stage_outfit(state: AgentState, name: str, person: PanelPerson) -> bool:
+    """Use the active stage outfit instead of a conflicting default outfit_lock."""
+    row = bible_row(state, name)
+    if row is None:
+        return False
+    timed = _timed_lock(
+        row.stage_outfits or {},
+        "",
+        person,
+        shared=person.stage not in YOUNG,
+    )
+    if not timed:
+        return False
+    current = (person.outfit or "").strip()
+    if current == timed:
+        return False
+    if not current or current == (row.outfit_lock or "").strip():
+        person.outfit = timed
+        return True
+    return False
+
+
+def _drop_conflicting_present_age(person: PanelPerson, *, planned_age: int | None = None) -> bool:
+    """Past or younger staging must not keep a present-frame age such as 41."""
+    younger = planned_age is not None and planned_age < 30
+    if person.timeline != "past" and not younger:
+        return False
+    changed = False
+    if person.face:
+        stripped = strip_age_phrases(person.face)
+        if stripped != person.face:
+            person.face = stripped
+            changed = True
+    if planned_age is not None and person.age != planned_age:
+        person.age = planned_age
+        person.stage = grounding.stage_for_grounded_age(planned_age)
+        changed = True
+    elif person.age is not None and person.age >= 35 and person.timeline == "past":
+        person.age = planned_age
+        changed = True
     return changed
 
 
@@ -4598,7 +4786,7 @@ def _with_bible_anchors(
         for field in ("face", "hair", "outfit"):
             if grounding._narrative_look(getattr(filled, field)):
                 setattr(filled, field, "")
-        return filled
+        return _unprofiled_identity_cues(name, filled)
     shared = filled.stage not in YOUNG
     for field, mapping, fallback in (
         ("face", row.stage_faces, row.face_lock),
@@ -4648,6 +4836,55 @@ def _with_bible_anchors(
     if filled.stage in {"adult", "elder"} and _young_stage_look(state, name, filled.outfit):
         filled.outfit = default_outfit_for_era(state.era, state.style_guide)
     filled.outfit = _prefer_shot_garment(state, name, filled, moment, sole=sole)
+    _drop_conflicting_present_age(filled)
+    return filled
+
+
+def _unprofiled_extra(name: str) -> bool:
+    blob = name or ""
+    return bool(
+        re.search(r"同学|女仆|男仆|女孩|男孩|少女|少年", blob)
+        or re.search(r"(?i)\b(?:girl|boy|classmate|maid)\b", blob)
+    )
+
+
+def _unprofiled_identity_cues(name: str, person: PanelPerson) -> PanelPerson:
+    """Give an unprofiled extra explicit gender and youth cues."""
+    filled = person.model_copy(deep=True)
+    if filled.gender not in {"male", "female"}:
+        inferred = infer_gender(name=name, role=filled.label or name, face_lock=filled.face)
+        if inferred in {"male", "female"}:
+            filled.gender = inferred
+    if not _unprofiled_extra(name):
+        return filled
+    stage = filled.stage or ""
+    if stage not in YOUNG:
+        return filled
+    female = filled.gender == "female"
+    classmate = "同学" in (name or "") or "classmate" in (name or "").casefold()
+    if stage == "teen":
+        if classmate and female:
+            youth = "13-year-old schoolgirl, petite youth build"
+        elif classmate:
+            youth = "13-year-old schoolboy, petite youth build"
+        elif female:
+            youth = "13-year-old girl, petite youth build"
+        else:
+            youth = "13-year-old boy, petite youth build"
+        garment = "simple period dress" if female else "simple period clothes"
+    else:
+        youth = "small child, petite youth build"
+        garment = "simple child's period clothes"
+    if not filled.face:
+        filled.face = youth
+    elif youth.split(",", 1)[0] not in filled.face:
+        filled.face = f"{youth}, {filled.face}"
+    if not filled.outfit:
+        filled.outfit = garment
+    if filled.age is None and stage == "teen":
+        filled.age = 13
+    elif filled.age is None and stage == "child":
+        filled.age = 8
     return filled
 
 
@@ -4724,7 +4961,10 @@ def _appearance(
     if person.age is not None and not (
         person.timeline == "past" and person.stage in {"child", "teen"}
     ):
-        grounding.enforce_age_stage(person)
+        young_stage = person.stage in {"child", "teen"}
+        adult_age = grounding.stage_for_grounded_age(person.age) not in {"child", "teen"}
+        if not (young_stage and adult_age):
+            grounding.enforce_age_stage(person)
     if person.stage:
         parts.append(f"stage: {person.stage}")
     if distant:
@@ -5902,7 +6142,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     _sync_shot_framing(state, spec)
     shot = camera_view(spec.shot_decision or shot)
     tags, neutral = drawing_references(state, shot)
-    visible_action = neutral(shot.action)
+    visible_action = _drawable_scene_text(neutral(shot.action), spec.action)
     parts = [style]
     identities = []
     if not state.era:
@@ -5927,9 +6167,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     sole = len(shot.people) == 1
     if not object_crop or hands_crop:
         for name, person in shot.people.items():
-            gender = f"; gender: {person.gender}" if person.gender in {"male", "female"} else ""
             visual = person.model_copy(update={"depicted_role": "", "focus": neutral(person.focus)})
             visual = _with_bible_anchors(state, name, visual, moment=moment, sole=sole)
+            gender = f"; gender: {visual.gender}" if visual.gender in {"male", "female"} else ""
             visible = _face_in_frame(spec, visual, visible_action)
             if object_crop or hands_only:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
@@ -5950,9 +6190,15 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         drawn_action = _blank_paper_wording(drawn_action)
         drawn_setting = _blank_paper_wording(drawn_setting)
     drawn_action = _one_scene_action(drawn_action)
+    drawn_action = _drawable_scene_text(drawn_action, spec.action)
+    drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
-    setting = visual_text(neutral(drawn_setting))
-    action = visual_text(neutral(_camera_action(spec, camera_shot)))
+    setting = _drawable_scene_text(
+        visual_text(neutral(drawn_setting)), spec.setting_ref, setting=True
+    )
+    action = _drawable_scene_text(
+        visual_text(neutral(_camera_action(spec, camera_shot))), spec.action
+    )
     if object_crop and not hands_crop:
         parts.append("no people, no figures in frame; scenery only")
     else:
@@ -6176,7 +6422,16 @@ def _look_lock_issues(
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         if european and _WRONG_CULTURE_GARMENT.search(observed_outfit):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
-        stated_outfit = person.outfit or (row.outfit_lock if row else "")
+        anchored = _with_bible_anchors(
+            state,
+            name,
+            person,
+            moment=_shot_moment(shot),
+            sole=len(shot.people) == 1,
+        )
+        stated_outfit = anchored.outfit or person.outfit or ""
+        if not stated_outfit and row and not (row.stage_outfits or {}):
+            stated_outfit = row.outfit_lock
         if (
             stated_outfit
             and observed_outfit
@@ -8894,6 +9149,12 @@ def _expected_panel_stage(
     past_young = grounding._past_young_stage(state, name, timeline)
     if timeline == "past" and past_young and planned not in {"adult", "elder"}:
         return planned or past_young
+    if (
+        planned in {"child", "teen"}
+        and grounding._young_stage_holds(state, name, planned)
+        and grounding.action_stage_override(state, spec, name, shot=spec.shot_decision) != "adult"
+    ):
+        return planned
     return person.stage or ""
 
 
