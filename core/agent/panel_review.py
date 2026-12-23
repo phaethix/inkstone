@@ -592,9 +592,23 @@ def _peer_people(peers) -> list[PanelPerson]:
     return [person for person in peers if isinstance(person, PanelPerson)]
 
 
+def _stated_tween_age(person: PanelPerson) -> int | None:
+    """Grounded age, or an age baked into the panel label when grounding omitted it."""
+    if person.age is not None:
+        return person.age
+    for blob in (person.label, person.identity, person.depicted_role):
+        age = _age_from_text(blob or "")
+        if age is not None:
+            return age
+    return None
+
+
 def _peer_tween(peers) -> bool:
     """True when a co-appearing person is grounded as a tween."""
-    return any(peer.age is not None and peer.age in _TWEEN_AGES for peer in _peer_people(peers))
+    return any(
+        (age := _stated_tween_age(peer)) is not None and age in _TWEEN_AGES
+        for peer in _peer_people(peers)
+    )
 
 
 def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool:
@@ -602,9 +616,10 @@ def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool
     observed = (stage or "").casefold().strip()
     if person.stage not in YOUNG or observed not in YOUNG:
         return False
-    if person.age is not None and person.age in _TWEEN_AGES:
+    age = _stated_tween_age(person)
+    if age is not None and age in _TWEEN_AGES:
         return True
-    return person.age is None and person.stage == "child" and _peer_tween(peers)
+    return age is None and person.stage == "child" and _peer_tween(peers)
 
 
 def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -> bool:
@@ -617,9 +632,10 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -
     if stated == "adult":
         return observed.isdisjoint({"adult", "elder"})
     if stated in YOUNG and observed and observed <= YOUNG:
-        if person.age is not None and person.age in _TWEEN_AGES:
+        age = _stated_tween_age(person)
+        if age is not None and age in _TWEEN_AGES:
             return False
-        if person.age is None and stated == "child" and _peer_tween(peers):
+        if age is None and stated == "child" and _peer_tween(peers):
             return False
     return stated not in observed
 
@@ -854,12 +870,18 @@ def subject_issues(
             if len(named) == 1:
                 name = next(iter(named))
                 expected = cast[name].stage
+                peers = [other for other_name, other in cast.items() if other_name != name]
                 if expected and stage != expected:
-                    issues.append(f"{name}: visible stage contradicts the depicted subject")
+                    if tween_stages_compatible(cast[name], stage, peers):
+                        confirmed.add(name)
+                    else:
+                        issues.append(f"{name}: visible stage contradicts the depicted subject")
                 else:
                     confirmed.add(name)
-            elif len(cast) == 1 and next(iter(cast.values())).stage not in {stage, ""}:
-                issues.append("visible subject contradicts the depicted stage")
+            elif len(cast) == 1:
+                person = next(iter(cast.values()))
+                if person.stage not in {stage, ""} and not tween_stages_compatible(person, stage):
+                    issues.append("visible subject contradicts the depicted stage")
     missing = [name for name in cast if name not in confirmed]
     return issues, missing
 
