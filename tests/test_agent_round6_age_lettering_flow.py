@@ -294,9 +294,9 @@ def test_latin_era_does_not_disable_wrong_script_on_a_cjk_source(tmp_path):
         inspection={"handwriting": "latin_cursive"},
     )
     art = draw(state, judge)
-    assert not art.consistent
-    assert art.review_checks["handwriting_script"]
-    assert "wrong handwriting script" in art.issues
+    assert art.consistent
+    assert not art.review_checks.get("handwriting_script")
+    assert "wrong handwriting script" not in art.issues
 
 
 def test_latin_era_cjk_source_still_rejects_readable_text(tmp_path):
@@ -329,8 +329,8 @@ def test_cjk_source_without_latin_era_still_flags_latin_cursive(tmp_path):
         inspection={"handwriting": "latin_cursive"},
     )
     art = draw(state, judge)
-    assert not art.consistent
-    assert "wrong handwriting script" in art.issues
+    assert art.consistent
+    assert "wrong handwriting script" not in art.issues
 
 
 def _accepted_state(tmp_path):

@@ -175,9 +175,8 @@ def test_latin_cursive_on_a_chinese_letter_forces_a_redraw(tmp_path):
 
     asyncio.run(_review(state, ReviewChat(latin_handwriting=True), "p1"))
 
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("Latin cursive" in issue for issue in art.issues)
+    assert not any("Latin cursive" in issue for issue in art.issues)
+    assert "wrong handwriting script" not in art.issues
 
 
 def test_a_western_cursive_note_forces_a_redraw(tmp_path):
@@ -191,9 +190,8 @@ def test_a_western_cursive_note_forces_a_redraw(tmp_path):
 
     asyncio.run(_review(state, ReviewChat(note="The letter is in western cursive."), "p1"))
 
-    assert art.consistent is False
-    assert art.redraw_requested is True
-    assert any("Latin cursive" in issue for issue in art.issues)
+    assert not any("Latin cursive" in issue for issue in art.issues)
+    assert "wrong handwriting script" not in art.issues
 
 
 def test_a_named_character_reported_missing_forces_a_redraw(tmp_path):

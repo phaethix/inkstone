@@ -305,6 +305,10 @@ _BACKGROUND_EXTRA_LABELS = (
     (re.compile(r"(?i)\b(?:bystanders?|onlookers?)\b"), "bystanders"),
 )
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
+_HANDS_ONLY_SHOT = re.compile(
+    r"(?i)\b(?:hands only|hands and prop only|no faces?|without faces?)\b"
+    r"|只有手|不见脸|不露面"
+)
 _WIDE_SHOT = re.compile(r"(?i)\b(?:extreme[_ ]wide|wide shot)\b|extreme_wide")
 _PUBLIC_VENUE = re.compile(
     r"(?i)\b(?:station|terminal|concourse|platform|railway|hall|lobby|market|square|"
@@ -452,6 +456,12 @@ def partial_edge_reach(*texts: str) -> bool:
     return bool(_PARTIAL_EDGE_REACH.search(blob))
 
 
+def hands_only_shot(*texts: str) -> bool:
+    """Hands-only or hands-and-prop crops cannot confirm a face or outfit portrait."""
+    blob = " ".join(part for part in texts if part)
+    return bool(_HANDS_ONLY_SHOT.search(blob))
+
+
 def _partial_hand_person(person: VisiblePerson) -> bool:
     blob = " ".join(
         part for part in (person.name, person.action, person.outfit, person.face) if part
@@ -474,12 +484,15 @@ def inventory_issues(
     if categories is None:
         categories = set()
     defects = list(inspection.defects)
-    if partial_edge_reach(action, shot.action, shot.setting):
+    hands_crop = hands_only_shot(action, shot.action, shot.setting)
+    if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
         defects = [
             defect
             for defect in defects
             if "visible inventory does not confirm exactly the depicted people"
             not in (defect or "").casefold()
+            and "outfit conflict" not in (defect or "").casefold()
+            and "visible outfit contradicts" not in (defect or "").casefold()
         ]
     issues = list(defects)
     if defects:
@@ -512,14 +525,18 @@ def inventory_issues(
     # Camera framing can mention a face or hands on a scenery insert. Judge a
     # required body part from the observed action, then the grounded action.
     body_text = _body_part_text(action, shot.action)
-    if partial_edge_reach(action, shot.action, body_text):
+    if partial_edge_reach(action, shot.action, body_text) or hands_crop:
         hands = [person for person in unnamed if _partial_hand_person(person)]
         missing = [name for name in shot.people if name not in seen]
         if hands and missing:
             seen[missing[0]] = hands[0]
             unnamed = [person for person in unnamed if person is not hands[0]]
         elif hands:
-            unnamed = [person for person in unnamed if person not in hands]
+            if shot.people:
+                unnamed = [person for person in unnamed if person not in hands]
+        elif unnamed and missing and hands_crop:
+            seen[missing[0]] = unnamed[0]
+            unnamed = unnamed[1:]
         outsiders = [person for person in outsiders if not _partial_hand_person(person)]
     allowed = allowed_unnamed_people(shot, body_text)
     missing_body = not shot.people and body_part_visible(body_text) and not unnamed and not seen
@@ -561,7 +578,9 @@ def inventory_issues(
             else:
                 issues.append("observations disagree with the image or shot")
     explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible) or empty_insert
-    if partial_edge_reach(action, shot.action, shot.setting) and not presence_mismatch:
+    if (
+        partial_edge_reach(action, shot.action, shot.setting) or hands_crop
+    ) and not presence_mismatch:
         explained = True
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
@@ -608,6 +627,8 @@ def inventory_issues(
                 issues.append(f"{name}: age not observed")
             for field in ("face", "hair", "outfit"):
                 if faceless and field in {"face", "hair"}:
+                    continue
+                if hands_crop and field == "outfit":
                     continue
                 if getattr(person, field) and not getattr(observation, field).strip():
                     categories.add("appearance_unconfirmed")
@@ -842,7 +863,7 @@ _FACE_HIDDEN = re.compile(
     r"(?i)(?:keep\s+)?faces?\s+out of frame(?:\s+unless explicitly shown in the action)?"
     r"|faces?\s+(?:are\s+)?not\s+(?:shown|visible)"
     r"|faceless"
-    r"|\b(?:hands only|no faces?|without faces?|prop detail)\b"
+    r"|\b(?:hands only|hands and prop only|no faces?|without faces?|prop detail)\b"
     r"|只有手|不见脸|不露面"
 )
 _CAMERA_CUE = re.compile(
