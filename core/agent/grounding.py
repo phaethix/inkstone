@@ -79,7 +79,23 @@ _POSE_OR_ACTION = re.compile(
 )
 _JOINT_PRESENCE = re.compile(
     r"(?i)\b(?:we|us|together|alongside|across from|facing each other)\b"
-    r"|我们|咱们|一起|一同|共同|对坐|相对而坐|两人|二人|彼此"
+    r"|\b(?:two|both)\s+(?:\d{1,2}-year-old\s+)?(?:school)?girls\b"
+    r"|我们|咱们|我们俩|我跟一个|一起|一同|共同|对坐|相对而坐|两人|二人|两位|彼此"
+)
+_TWO_PERSON_ACTION = re.compile(
+    r"(?i)\b(?:two|both)\s+(?:\d{1,2}-year-old\s+)?(?:school)?girls\b"
+    r"|我们俩|我跟一个女同学|跟一个女同学|两人|二人"
+)
+_CLASSMATE_NAME = re.compile(r"同学|classmate", re.I)
+_CLASSMATE_ACTOR = re.compile(r"(?i)\b(?:the\s+)?(?:schoolgirl\s+)?classmate\b|女同学")
+_LETTER_PAGE_ACTION = re.compile(
+    r"(?i)\b(?:page of the letter|letter page|the letter fills the frame)\b"
+    r"|\b(?:letter page|page of the letter)\b.{0,40}\b(?:fills the frame|close-?up|first line)\b"
+    r"|信纸|信页|信占满"
+)
+_OTHER_SCENE_NARRATION = re.compile(
+    r"(?i)床边|儿童床|四十个小时|硬椅子|白衬衫|四支蜡烛|"
+    r"beside the bed|deathbed|hard chair|forty hours|sits on a hard chair"
 )
 _STAGE_OR_BUILD = re.compile(
     r"(?i)\b(?:immature|slight|thin|young|grown|child|teen|adult|elder)\b"
@@ -113,8 +129,9 @@ _AGE_ONLY = re.compile(
 )
 _ELDER_CUE = re.compile(
     r"(?i)\b(?:older|elderly|gray(?:-|\s)?white hair|grey(?:-|\s)?white hair|"
-    r"white hair|gray hair|grey hair|silver hair)\b"
-    r"|年长|苍老|花白|灰白|白发"
+    r"white hair|gray hair|grey hair|silver hair|"
+    r"in (?:his|her) (?:60s|70s|80s)|60s[-–]70s|70s[-–]80s)\b"
+    r"|年长|苍老|花白|灰白|白发|六十|七十"
 )
 _VISIBLE_CLAUSE = re.compile(r"[,;，；。]")
 _FIRST_PERSON = re.compile(r"(?<![A-Za-z])I(?:\b|')|我")
@@ -786,9 +803,15 @@ def _matched_panel_id(panel_id, panels, expected, expected_keys, row_count) -> s
 _NOVELIST_CAST_ALIASES = (
     "作家",
     "小说家",
+    "男作家",
+    "年轻作家",
+    "年轻男作家",
+    "年轻小说家",
     "novelist",
     "writer",
     "the writer",
+    "young novelist",
+    "young writer",
     "the man",
     "addressee",
     "recipient",
@@ -839,7 +862,7 @@ def _narrator_bible_name(state: AgentState) -> str:
         function = (row.narrative_function or "").strip()
         name = (row.name or "").strip()
         role = (row.role or "").strip()
-        if function == "child" or re.search(r"儿子|女儿|\bson\b|\bdaughter\b", f"{name} {role}"):
+        if function == "child" or re.search(r"儿子|女儿|\bson\b|\bdaughter\b", name):
             continue
         if name == "陌生女人" or function == "letter_writer":
             preferred.append(row.name)
@@ -919,6 +942,13 @@ def _name_index(state: AgentState) -> dict[str, str]:
             add(alias, narrator)
         add(narrator, narrator)
         add("陌生女人@十三岁", narrator)
+    # A row's own name always wins over another row's alias.
+    for card in state.characters:
+        if card.name and not is_placeholder_character_name(card.name):
+            index[normalize_name(card.name)] = card.name
+    for row in state.bible.values():
+        if row.name and not is_placeholder_character_name(row.name):
+            index[normalize_name(row.name)] = row.name
     return index
 
 
@@ -933,7 +963,13 @@ def _canonical_name(name: str, index: dict[str, str]) -> str:
             return mapped
     if is_placeholder_character_name(base):
         return ""
-    return _strip_gloss(base) or base
+    leftover = _strip_gloss(base) or base
+    if leftover and _is_literary_identity(leftover, ""):
+        literary_keys = {normalize_name(alias) for alias in _NOVELIST_CAST_ALIASES}
+        literary_values = {index[key] for key in literary_keys if key in index}
+        if len(literary_values) == 1:
+            return next(iter(literary_values))
+    return leftover
 
 
 def _canonical_stage_tag(stage: str) -> str:
@@ -1986,16 +2022,40 @@ def _recover_binding(
             planned.extend(name for name in _planned_names(neighbor, index) if name not in planned)
     moment = " ".join(sentences[i] for i in shot.source_ids if i in sentences)
     pronoun = _first_person_span(unquoted(moment) or moment)
-    narrator = planned[0] if len(planned) == 1 else ""
+    framed = f"{shot.action} {spec.action} {moment}"
+    narrator_row = _narrator_bible_name(state) if state is not None else ""
+    sole = planned[0] if len(planned) == 1 else ""
+    narrator = ""
+    if pronoun:
+        if narrator_row and not classmate_actor(f"{spec.action} {shot.action}"):
+            narrator = narrator_row
+        elif sole and not classmate_name(sole):
+            narrator = sole
+        elif narrator_row:
+            narrator = narrator_row
     if pronoun and narrator:
         at = next(
             (i for i in shot.source_ids if pronoun in sentences.get(i, "")), shot.source_ids[0]
         )
+        subjects = [ActionSubject(name=narrator, reference="narrator")]
+        if _joint_presence(framed):
+            classmate = next((name for name in planned if classmate_name(name)), "")
+            if not classmate and state is not None:
+                classmate = next(
+                    (
+                        card.name
+                        for card in state.characters
+                        if classmate_name(card.name) and card.name != narrator
+                    ),
+                    "",
+                )
+            if classmate and classmate != narrator:
+                subjects.append(ActionSubject(name=classmate))
         return ShotBinding(
             narrator=narrator,
             narrator_at=at,
             narrator_span=pronoun,
-            subjects=[ActionSubject(name=narrator, reference="narrator")],
+            subjects=subjects,
         )
     if own:
         return ShotBinding(subjects=[ActionSubject(name=name) for name in own])
@@ -2186,6 +2246,86 @@ def reconcile_pure_staging_only_shot(
             key: person.model_copy(deep=True) for key, person in shot.people.items()
         }
     return bool(kept_any and shot.complete)
+
+
+def repair_incomplete_bound_shot(
+    state: AgentState,
+    spec: PagePanelSpec,
+    sentences: dict[int, str] | None = None,
+) -> bool:
+    """Fill an empty bound cast and repair out-of-moment blocking so the panel can draw."""
+    del sentences
+    shot = spec.shot_decision
+    if shot is None or not shot.grounded:
+        return False
+    if shot.disagreement and not _outside_moment_only(shot.disagreement):
+        return False
+    changed = False
+    index = _name_index(state)
+    bound = [
+        _canonical_name(subject.name, index) or subject.name
+        for subject in (shot.binding.subjects if shot.binding else [])
+        if subject.name
+    ]
+    planned = _planned_names(spec, index)
+    narrator = _narrator_bible_name(state)
+    action = f"{spec.action or ''} {shot.action or ''}"
+    blob = " ".join(filter(None, (spec.action, shot.action, spec.source_beat, shot.source_beat)))
+    names = list(dict.fromkeys([*bound, *planned]))
+    first_person = bool(_FIRST_PERSON.search(blob))
+    two_person = _joint_presence(action)
+    if narrator and first_person and not classmate_actor(action) and narrator not in names:
+        names.append(narrator)
+    if two_person:
+        if narrator and narrator not in names:
+            names.append(narrator)
+        classmate = next(
+            (
+                name
+                for name in [
+                    *planned,
+                    *bound,
+                    *[card.name for card in state.characters],
+                    *list(state.bible),
+                ]
+                if classmate_name(name) and name != narrator
+            ),
+            "",
+        )
+        if classmate and classmate not in names:
+            names.append(classmate)
+    if not shot.people and names and shot.source_ids:
+        for name in names:
+            canonical = _canonical_name(name, index) or name
+            if not canonical or canonical in shot.people:
+                continue
+            age, stage = _known_person_marks(state, canonical, shot.timeline)
+            person = _fallback_person(canonical, shot, age=age, stage=stage)
+            shot.people[canonical] = PanelPerson(
+                timeline=shot.timeline or spec.timeline or "present",
+                label=canonical,
+                stage=person.stage,
+                age=person.age,
+            )
+        if shot.binding is None or not shot.binding.subjects:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=name) for name in shot.people])
+        changed = True
+    if not shot.action:
+        shot.action = spec.action or shot.source_beat
+        changed = True
+    recoverable = not shot.disagreement or _outside_moment_only(shot.disagreement)
+    if shot.people and shot.action and recoverable and (shot.source_ids or shot.source_beat):
+        if shot.disagreement:
+            shot.disagreement = ""
+            changed = True
+        if not shot.complete:
+            shot.complete = True
+            changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return bool(shot.complete and (changed or bool(shot.people)))
 
 
 def _disagreement(shot: ShotDecision, cast: Cast) -> str:
@@ -2524,7 +2664,39 @@ def _named_in_moment(name: str, moment: str, directory: dict | None) -> bool:
 
 
 def _joint_presence(moment: str) -> bool:
-    return bool(_JOINT_PRESENCE.search(moment or ""))
+    return bool(_JOINT_PRESENCE.search(moment or "") or _TWO_PERSON_ACTION.search(moment or ""))
+
+
+def classmate_name(name: str) -> bool:
+    return bool(_CLASSMATE_NAME.search(name or ""))
+
+
+def classmate_actor(action: str) -> bool:
+    text = action or ""
+    return bool(_CLASSMATE_ACTOR.search(text)) and not _joint_presence(text)
+
+
+def letter_page_action(text: str) -> bool:
+    return bool(_LETTER_PAGE_ACTION.search(text or ""))
+
+
+def other_scene_narration(text: str) -> bool:
+    return bool(_OTHER_SCENE_NARRATION.search(text or ""))
+
+
+def keep_planned_visible_action(planned: str, rewritten: str) -> bool:
+    """Quoted letter narration is not the present-frame action of a letter-page shot."""
+    planned_text = (planned or "").strip()
+    rewritten_text = (rewritten or "").strip()
+    if not planned_text or not rewritten_text or planned_text == rewritten_text:
+        return False
+    if letter_page_action(planned_text) and (
+        other_scene_narration(rewritten_text) or not letter_page_action(rewritten_text)
+    ):
+        return True
+    if other_scene_narration(rewritten_text) and not other_scene_narration(planned_text):
+        return True
+    return False
 
 
 def _document_or_voice_only(name: str, moment: str, directory: dict | None) -> bool:
@@ -2755,10 +2927,17 @@ def _restore_planned_cast(
         return cast
     planned = [name for name in panel.get("planned_characters") or [] if name]
     bound = [subject.name for subject in (shot.binding.subjects if shot.binding else [])]
-    framed = " ".join(filter(None, (panel.get("planned_action"), shot.action, panel.get("shot"))))
     if not planned:
-        # A framed body-part close-up keeps the bound owner even with an empty plan cast.
-        if bound and body_part_visible(framed):
+        # A bound owner stays even with an empty plan cast; a body-part crop is
+        # one such case, and a first-person or named binding is another.
+        action = _action_text(shot, panel)
+        depicts_person = bool(
+            body_part_visible(action)
+            or _POSE_OR_ACTION.search(action)
+            or _FIRST_PERSON.search(action)
+            or any(depicted_role(name, action, directory) == "subject" for name in bound)
+        )
+        if bound and depicts_person:
             planned = list(bound)
         else:
             return cast
@@ -3709,6 +3888,22 @@ def _resolved_blocking_span(span: str, sentence: str, *, primary: bool = False) 
     return ""
 
 
+def _cite_blocking_in_moment(fact: BlockingSpan, shot: ShotDecision, panel: dict) -> None:
+    """Move an out-of-moment blocking citation onto the depicted source span."""
+    if not shot.source_ids or fact.at in shot.source_ids:
+        return
+    source = panel.get("source") or {}
+    for at in shot.source_ids:
+        sentence = source.get(at) or ""
+        recovered = _resolved_blocking_span(fact.span, sentence, primary=True)
+        clause = recovered or _visible_action_clause(sentence)
+        if clause:
+            fact.at = at
+            fact.span = clause
+            return
+    fact.at = shot.source_ids[0]
+
+
 def _expand_blocking_fact(fact: BlockingSpan, shot: ShotDecision, panel: dict) -> None:
     """Replace a non-visual citation with a visible action from the same beat."""
     source = panel.get("source") or {}
@@ -3977,11 +4172,16 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
             predicates_have_cjk = True
         parts.append(f"{person.name.strip()}: {', '.join(predicates)}")
     planned = (panel.get("planned_action") or "").strip()
+    rewritten = "; ".join(filter(None, parts))
+    if planned and keep_planned_visible_action(planned, rewritten):
+        shot.action = planned
+        retain_counted_props(shot)
+        return
     if predicates_have_cjk and planned and not re.search(r"[\u3400-\u9fff]", planned):
         shot.action = planned
         retain_counted_props(shot)
         return
-    shot.action = "; ".join(filter(None, parts))
+    shot.action = rewritten
     bound = [person.name.strip() for person in visible if person.name.strip()]
     if (
         planned
