@@ -39,6 +39,32 @@ class PixelInspection(BaseModel):
     readable_text: list[str]
     handwriting: Literal["latin_cursive", "abstract", "cjk"] | None = None
 
+    @field_validator("defects", mode="before")
+    @classmethod
+    def _defect_lines(cls, value):
+        if value is None or value == "":
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            return [text] if text else []
+        if not isinstance(value, list):
+            value = [value]
+        cleaned: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                text = item.strip()
+            elif isinstance(item, dict):
+                text = str(item.get("description") or item.get("message") or "").strip()
+                if not text:
+                    text = " ".join(
+                        str(part).strip() for part in item.values() if str(part).strip()
+                    )
+            else:
+                text = str(item).strip()
+            if text:
+                cleaned.append(text)
+        return cleaned
+
     @field_validator("readable_text", mode="before")
     @classmethod
     def _readable_lines(cls, value):
@@ -406,7 +432,33 @@ def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
         allowed = max(allowed, 6)
     if not shot.people and body_part_visible(text):
         allowed = max(allowed, 1)
+    if partial_edge_reach(text, shot.action):
+        allowed = max(allowed, 1)
     return allowed
+
+
+_PARTIAL_EDGE_REACH = re.compile(
+    r"(?i)\b(?:mother|father|parent|widow)(?:'s)?\s+(?:hand|arm|hands)\b"
+    r"|\b(?:hand|arm|hands)\b.{0,40}\b(?:reach(?:es|ing)?|from the door|"
+    r"frame edge|off[- ]?screen)\b"
+    r"|\b(?:reach(?:es|ing)?)\b.{0,40}\b(?:hand|arm|from the door)\b"
+    r"|母亲的手|从门"
+)
+
+
+def partial_edge_reach(*texts: str) -> bool:
+    """A reaching hand at the frame edge is a partial body, not a second full figure."""
+    blob = " ".join(part for part in texts if part)
+    return bool(_PARTIAL_EDGE_REACH.search(blob))
+
+
+def _partial_hand_person(person: VisiblePerson) -> bool:
+    blob = " ".join(
+        part for part in (person.name, person.action, person.outfit, person.face) if part
+    )
+    if person.name.strip().casefold() in _UNKNOWN_PERSON:
+        return True
+    return bool(re.search(r"(?i)\b(?:hand|arm|hands|reach)", blob))
 
 
 def inventory_issues(
@@ -421,8 +473,16 @@ def inventory_issues(
     """Record the cause at each failed check, never infer it from defect prose."""
     if categories is None:
         categories = set()
-    issues = list(inspection.defects)
-    if inspection.defects:
+    defects = list(inspection.defects)
+    if partial_edge_reach(action, shot.action, shot.setting):
+        defects = [
+            defect
+            for defect in defects
+            if "visible inventory does not confirm exactly the depicted people"
+            not in (defect or "").casefold()
+        ]
+    issues = list(defects)
+    if defects:
         categories.add("inspection_defects_present")
     framed = [person for person in visible if not is_reflection(person)]
     public_wide = wide_public_shot(shot, action or shot.action, shot.setting)
@@ -452,6 +512,15 @@ def inventory_issues(
     # Camera framing can mention a face or hands on a scenery insert. Judge a
     # required body part from the observed action, then the grounded action.
     body_text = _body_part_text(action, shot.action)
+    if partial_edge_reach(action, shot.action, body_text):
+        hands = [person for person in unnamed if _partial_hand_person(person)]
+        missing = [name for name in shot.people if name not in seen]
+        if hands and missing:
+            seen[missing[0]] = hands[0]
+            unnamed = [person for person in unnamed if person is not hands[0]]
+        elif hands:
+            unnamed = [person for person in unnamed if person not in hands]
+        outsiders = [person for person in outsiders if not _partial_hand_person(person)]
     allowed = allowed_unnamed_people(shot, body_text)
     missing_body = not shot.people and body_part_visible(body_text) and not unnamed and not seen
     empty_insert = not shot.people and not framed and not missing_body
@@ -492,6 +561,8 @@ def inventory_issues(
             else:
                 issues.append("observations disagree with the image or shot")
     explained = bool(unnamed) or bool(atmosphere) or len(framed) != len(visible) or empty_insert
+    if partial_edge_reach(action, shot.action, shot.setting) and not presence_mismatch:
+        explained = True
     if presence_mismatch or (not inspection.people_match and not explained):
         categories.add("cast_mismatch")
         issues.append("visible inventory does not confirm exactly the depicted people")

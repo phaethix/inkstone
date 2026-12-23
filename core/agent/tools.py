@@ -68,6 +68,7 @@ from core.agent.panel_review import (
     keep_review_defect,
     numeric_age_reject_is_spurious,
     observed_people,
+    partial_edge_reach,
     prompt_conflicts,
     review_call,
     review_issue_is_nitpick,
@@ -4131,6 +4132,11 @@ def _held_prop_clause(clause: str) -> bool:
     )
 
 
+def _outfit_transient_clause(clause: str) -> bool:
+    """Held props and pose/location clauses are not a permanent outfit."""
+    return _held_prop_clause(clause) or bool(_SCENE_SETTING.search(clause or ""))
+
+
 def _transient_look_clause(clause: str) -> bool:
     """A held object or scene action, not a permanent face or hair trait."""
     text = clause or ""
@@ -4152,7 +4158,7 @@ def strip_transient_look(field: str, value: str) -> str:
     if field in {"face", "hair"}:
         drop = _transient_look_clause
     elif field == "outfit":
-        drop = _held_prop_clause
+        drop = _outfit_transient_clause
     else:
         return text
     kept = [clause for clause in _split_clauses(text) if not drop(clause)]
@@ -4198,7 +4204,9 @@ def sanitize_stage_look(stage: str, field: str, value: str) -> str:
             continue
         if stage == "adult" and _STAGE_METAPHOR.search(clause):
             continue
-        if stage in {"child", "teen"} and _ELDER_METAPHOR.search(clause):
+        if stage in {"child", "teen"} and (
+            _ELDER_METAPHOR.search(clause) or _ADULT_FACE_ON_YOUNG.search(clause)
+        ):
             continue
         kept.append(clause)
     if ";" in (value or ""):
@@ -4960,6 +4968,106 @@ def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     return True
 
 
+_ADULT_ROLE_EXTRAS = {
+    "older man",
+    "old man",
+    "stepfather",
+    "mother",
+    "father",
+    "widow",
+    "servant",
+    "maid",
+    "butler",
+}
+
+
+def _retain_listed_characters(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Never drop a character the panel plan already listed, unless they are offscreen."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    action = shot.action or spec.action
+    index = grounding._name_index(state)
+    present = {grounding._canonical_name(name, index) or name for name in shot.people}
+    added = False
+    for raw in spec.characters:
+        name = (
+            grounding._canonical_name((raw or "").split("@", 1)[0], index)
+            or (raw or "").split("@", 1)[0]
+        )
+        if not name or name in present:
+            continue
+        if grounding.depicted_role(name, action) == "offscreen":
+            continue
+        depicted = " ".join(
+            part for part in (action, spec.action, shot.source_beat, spec.source_beat) if part
+        )
+        visible = (
+            grounding.depicted_role(name, action) == "subject"
+            or mentions(depicted, name)
+            or _function_role_in_action(state, name, depicted)
+            or any(_label_in_action(label, depicted) for label in _planned_labels(state, name))
+        )
+        if not visible:
+            continue
+        shot.people[name] = _restored_person(state, spec, shot, name)
+        present.add(name)
+        added = True
+        if shot.binding is None:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=name)])
+        elif all(subject.name != name for subject in shot.binding.subjects):
+            shot.binding.subjects.append(ActionSubject(name=name))
+    if added:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return added
+
+
+def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Bind a servant, mother, widow, or older man the action stages in frame."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    action = shot.action or spec.action
+    setting = shot.setting or spec.setting_ref or ""
+    listed = [*shot.people, *spec.characters]
+    extra_names, extra_tokens = _action_extra_people(state, listed, action, setting)
+    added = False
+    for name in extra_names:
+        if name in shot.people:
+            continue
+        shot.people[name] = _restored_person(state, spec, shot, name)
+        added = True
+        if shot.binding is None:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=name)])
+        elif all(subject.name != name for subject in shot.binding.subjects):
+            shot.binding.subjects.append(ActionSubject(name=name))
+    for token in extra_tokens:
+        label = token.strip()
+        if not label or label in shot.people or label in {"crowd", "couple", "人群", "夫妇"}:
+            continue
+        gender = (
+            "male"
+            if label in {"older man", "old man", "stepfather", "father"}
+            else "female"
+            if label in {"mother", "widow"}
+            else ""
+        )
+        shot.people[label] = PanelPerson(
+            timeline=shot.timeline or spec.timeline or "present",
+            label=label,
+            gender=gender,
+            stage="adult",
+        )
+        added = True
+    if added:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return added
+
+
 def _restored_person(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str
 ) -> PanelPerson:
@@ -5029,6 +5137,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prune_undepicted_people(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _retain_listed_characters(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _bind_action_extras(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _inherit_panel_marks(state, spec, spec.shot_decision):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if any(
@@ -5040,6 +5152,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             if grounding.keep_past_young_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
             if grounding.keep_planned_young_stage(state, spec, spec.shot_decision, name, person):
+                kept_young = True
+            if grounding.keep_grounded_young_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
             if grounding.keep_adult_only_stage(state, name, person):
                 kept_young = True
@@ -5157,6 +5271,11 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             or (subject.default if not person.stage else "")
         )
         if (
+            name.casefold() in _ADULT_ROLE_EXTRAS
+            or (person.label or "").casefold() in _ADULT_ROLE_EXTRAS
+        ):
+            intended = person.stage if person.stage in {"adult", "elder"} else "adult"
+        if (
             planned in {"child", "teen"}
             and not adult_override
             and (timeline == "past" or grounding._young_stage_holds(state, name, planned))
@@ -5165,8 +5284,17 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         young_hold = (
             intended in {"child", "teen"}
             and not adult_override
-            and (timeline == "past" or grounding._young_stage_holds(state, name, intended))
+            and (
+                timeline == "past"
+                or grounding._young_stage_holds(state, name, intended)
+                or grounding._panel_states_youth(spec, shot)
+            )
         )
+        if (
+            person.stage in {"child", "teen"}
+            or (person.age is not None and grounding.stage_for_grounded_age(person.age) in YOUNG)
+        ) and grounding._panel_states_youth(spec, shot):
+            young_hold = young_hold or not adult_override
         if (
             intended
             and person.stage != intended
@@ -5215,12 +5343,19 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             changed = True
         if grounding.keep_planned_young_stage(state, spec, shot, name, person):
             changed = True
+        if grounding.keep_grounded_young_stage(state, spec, shot, name, person):
+            changed = True
         if grounding.keep_adult_only_stage(state, name, person):
             changed = True
         if _align_stage_outfit(state, name, person):
             changed = True
         if _drop_conflicting_present_age(person, planned_age=planned_age):
             changed = True
+        if person.stage in YOUNG and person.face:
+            stripped = _strip_adult_face_for_young_stage(person.stage, person.face)
+            if stripped != person.face:
+                person.face = stripped
+                changed = True
     if changed:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -5250,14 +5385,40 @@ def _align_stage_outfit(state: AgentState, name: str, person: PanelPerson) -> bo
     return False
 
 
+_ADULT_FACE_ON_YOUNG = re.compile(
+    r"(?i)\b(?:about|around|roughly|approximately)?\s*\d{2,3}\s*[-\s]?\s*years?[-\s]old\b"
+    r"|\b(?:about|around|roughly|approximately)\s+\d{2,3}(?:\s+years?\s+old)?\b"
+    r"|\b(?:mature|middle-aged|gaunt|pallid)\b"
+)
+
+
+def _strip_adult_face_for_young_stage(stage: str, face: str) -> str:
+    """A child or teen must not inherit an adult age or gaunt present-day face."""
+    if (stage or "").split("@", 1)[0] not in YOUNG:
+        return face or ""
+    cleaned = strip_age_phrases(face or "")
+    cleaned = _ADULT_FACE_ON_YOUNG.sub("", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,;，；])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*[,，]\s*(?=[,，]|$)", "", cleaned)
+    return cleaned.strip(" ,;，；")
+
+
 def _drop_conflicting_present_age(person: PanelPerson, *, planned_age: int | None = None) -> bool:
     """Past or younger staging must not keep a present-frame age such as 41."""
     younger = planned_age is not None and planned_age < 30
-    if person.timeline != "past" and not younger:
+    young_stage = person.stage in YOUNG or (
+        person.age is not None and grounding.stage_for_grounded_age(person.age) in YOUNG
+    )
+    if person.timeline != "past" and not younger and not young_stage:
         return False
     changed = False
     if person.face:
-        stripped = strip_age_phrases(person.face)
+        stripped = (
+            _strip_adult_face_for_young_stage(person.stage or "teen", person.face)
+            if young_stage
+            else strip_age_phrases(person.face)
+        )
         if stripped != person.face:
             person.face = stripped
             changed = True
@@ -5330,6 +5491,7 @@ def _with_bible_anchors(
             if value and not grounding._narrative_look(value):
                 if field == "face":
                     value = strip_age_phrases(value)
+                    value = _strip_adult_face_for_young_stage(filled.stage, value)
                 value = sanitize_stage_look(filled.stage, field, value)
                 setattr(filled, field, value)
             elif narrative:
@@ -5809,10 +5971,11 @@ def _scene_action(spec: PagePanelSpec) -> str:
 
 _EXTRA_PERSON_RE = re.compile(
     r"(?i)\b(servant|maid|butler|waiter|waitress|driver|coachman|clerk|"
-    r"shopkeeper|guard|soldier|doctor|nurse|mother|father|count|countess|"
+    r"shopkeeper|guard|soldier|doctor|nurse|mother|father|stepfather|"
+    r"older man|old man|count|countess|"
     r"factory owner|accountant|widow|neighbor|neighbour|guest|porter|couple|"
     r"crowd|child|son|daughter|boy|girl)\b|仆人|女仆|男仆|管家|侍者|司机|"
-    r"店员|门房|医生|护士|母亲|父亲|伯爵|工厂主|会计|寡妇|邻居|客人|人群|"
+    r"店员|门房|医生|护士|母亲|父亲|继父|伯爵|工厂主|会计|寡妇|邻居|客人|人群|"
     r"孩子|儿子|女儿|男孩|女孩"
 )
 _PERSON_FAMILIES: dict[str, tuple[str, ...]] = {
@@ -5831,6 +5994,9 @@ _PERSON_FAMILIES: dict[str, tuple[str, ...]] = {
     "nurse": ("nurse", "护士"),
     "mother": ("parent", "mother", "母", "妈"),
     "father": ("parent", "father", "父"),
+    "stepfather": ("stepfather", "older man", "old man", "继父", "上了年纪"),
+    "older man": ("stepfather", "older man", "old man", "继父", "上了年纪", "商人"),
+    "old man": ("stepfather", "older man", "old man", "继父", "上了年纪"),
     "count": ("count", "伯爵"),
     "countess": ("countess", "伯爵"),
     "factory owner": ("factory", "工厂"),
@@ -5901,7 +6067,6 @@ def _action_extra_people(
             continue
         if mentions(text, name):
             extra_names.append(name)
-    known_characters = {character.name: character for character in state.characters}
     for match in _EXTRA_PERSON_RE.finditer(scene_text):
         token = match.group(0).casefold()
         if young_role(token) or token in extra_tokens:
@@ -5910,14 +6075,11 @@ def _action_extra_people(
         if any(_family(role, token) for name, role in people if name.casefold() in listed_keys):
             continue
         if len(listed) == 1 and token in {"mother", "father", "widow"}:
-            gender = _row_gender(
-                listed[0],
-                bible_row(state, listed[0]),
-                known_characters.get(listed[0].split("@", 1)[0]),
+            listed_name = listed[0].split("@", 1)[0]
+            listed_role = " ".join(
+                role for name, role in people if name.casefold() == listed_name.casefold()
             )
-            if (token in {"mother", "widow"} and gender == "female") or (
-                token == "father" and gender == "male"
-            ):
+            if _family(listed_role, token) or _family(listed_name, token):
                 continue
         known = next(
             (
@@ -5932,6 +6094,12 @@ def _action_extra_people(
         if known is not None:
             if not _already_listed(known):
                 extra_names.append(known)
+        elif any(
+            _family(role, token)
+            for name, role in people
+            if name in extra_names or name.casefold() in listed_keys
+        ):
+            continue
         else:
             extra_tokens.append(token)
     return extra_names, extra_tokens
@@ -6077,6 +6245,129 @@ def _apply_decorative_cursive_exemption(
     ]
     if report.note and (
         _cursive_only_readable_complaint(report.note) or _decorative_cursive_text(report.note)
+    ):
+        report.note = ""
+    return True
+
+
+_NEWSPAPER_PRINT_RE = re.compile(
+    r"(?i)\b(?:indistinct|blurred|blurry|unreadable|illegible|gray|grey)\b"
+    r".{0,48}\b(?:print(?:ed)?(?:\s+columns?)?|newspaper|columns?)\b"
+    r"|\b(?:newspaper|print(?:ed)?\s+columns?)\b"
+    r".{0,48}\b(?:indistinct|blurred|blurry|unreadable|illegible|gray|grey)\b"
+)
+
+
+def _newspaper_print_text(text: str) -> bool:
+    """Indistinct newspaper print columns are texture, not readable words."""
+    blob = (text or "").strip()
+    if not blob or not _NEWSPAPER_PRINT_RE.search(blob):
+        return False
+    if _BLOCKING_READABLE_RE.search(blob):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", blob)
+    if any(
+        _READABLE_LATIN_RE.search(item)
+        or _READABLE_CJK_RE.search(item)
+        or re.search(r"\d{2,}", item)
+        for item in quoted
+        if not _NEWSPAPER_PRINT_RE.search(item)
+    ):
+        return False
+    remainder = _NEWSPAPER_PRINT_RE.sub(" ", blob)
+    remainder = re.sub(
+        r"(?i)\b(?:visible|on|the|a|an|of|and|with|columns?|print|newspaper|gray|grey|"
+        r"indistinct|blurred|blurry|unreadable|illegible)\b",
+        " ",
+        remainder,
+    )
+    remainder = re.sub(r"[^A-Za-z0-9\u3400-\u9fff]+", "", remainder)
+    return not remainder
+
+
+def _newspaper_print_complaint(text: str) -> bool:
+    """True when a readable-text complaint only describes indistinct newspaper print."""
+    blob = (text or "").strip()
+    if not blob:
+        return False
+    if _BLOCKING_READABLE_RE.search(blob):
+        return False
+    if _newspaper_print_text(blob) or _NEWSPAPER_PRINT_RE.search(blob):
+        return not re.search(r"\b[A-Z]{2,}\b", blob)
+    return blob.casefold() in {
+        "readable text",
+        "readable_text",
+        "true",
+        "readable text in unlettered art",
+    }
+
+
+def _prompt_requests_newspaper_print(spec: PagePanelSpec, prompt: str = "") -> bool:
+    blob = " ".join(
+        part
+        for part in (
+            prompt,
+            spec.action,
+            spec.setting_ref,
+            spec.shot_decision.action if spec.shot_decision else "",
+            spec.shot_decision.setting if spec.shot_decision else "",
+        )
+        if part
+    )
+    return bool(
+        _newspaper_print_page(spec)
+        or _NEWSPAPER_RULE in (prompt or "")
+        or _NEWSPAPER_PRINT_RE.search(blob)
+    )
+
+
+def _apply_newspaper_print_exemption(
+    spec: PagePanelSpec,
+    prompt: str,
+    report: PanelReview,
+    inspection,
+) -> bool:
+    """Drop an indistinct-newspaper readable_text complaint when the prompt asked for it."""
+    if not _prompt_requests_newspaper_print(spec, prompt):
+        return False
+    complaints = [
+        part
+        for part in (
+            *inspection.readable_text,
+            *report.readable_text,
+            report.note,
+            *report.issues,
+            *inspection.defects,
+        )
+        if part
+    ]
+    text_complaints = [
+        part
+        for part in complaints
+        if _newspaper_print_complaint(part)
+        or _newspaper_print_text(part)
+        or re.search(r"(?i)readable|legible|text|print|newspaper", part)
+    ]
+    if not text_complaints:
+        return False
+    if not all(
+        _newspaper_print_complaint(part) or _newspaper_print_text(part) for part in text_complaints
+    ):
+        return False
+    inspection.readable_text = []
+    report.readable_text = []
+    inspection.defects = [
+        defect
+        for defect in inspection.defects
+        if not (_newspaper_print_complaint(defect) or _newspaper_print_text(defect))
+    ]
+    report.issues = [
+        issue
+        for issue in report.issues
+        if not (_newspaper_print_complaint(issue) or _newspaper_print_text(issue))
+    ]
+    if report.note and (
+        _newspaper_print_complaint(report.note) or _newspaper_print_text(report.note)
     ):
         report.note = ""
     return True
@@ -7121,8 +7412,63 @@ def _hair_color_keys(text: str) -> set[str]:
     return found
 
 
+_EXTREME_WIDE = re.compile(r"(?i)\bextreme[_ ]wide\b")
+_OUTER_GARMENT = re.compile(r"(?i)\b(?:jackets?|coats?|suits?|blazers?)\b")
+_DRESS_GARMENT = re.compile(r"(?i)\b(?:gowns?|dresses|dress|skirts?|evening)\b")
+_LOUD_COLOR = re.compile(r"(?i)\b(?:bright\s+)?(?:red|pink|yellow|orange|green|purple|gold)\b")
+_QUIET_COLOR = re.compile(r"(?i)\b(?:navy|blue|black|dark|white|gray|grey|brown|beige)\b")
+
+
+def _extreme_wide_shot(
+    state: AgentState, shot: ShotDecision, spec: PagePanelSpec | None = None
+) -> bool:
+    if spec is not None and (
+        spec.shot == "extreme_wide" or "extreme_wide" in _effective_camera_tokens(spec)
+    ):
+        return True
+    blob = f"{shot.action} {shot.setting}"
+    if _EXTREME_WIDE.search(blob):
+        return True
+    if state.pages is None:
+        return False
+    for page in state.pages.pages:
+        for panel in page.panels:
+            if panel.shot_decision is shot or (
+                panel.shot_decision is not None
+                and shot.inputs
+                and panel.shot_decision.inputs == shot.inputs
+            ):
+                if panel.shot == "extreme_wide" or "extreme_wide" in _effective_camera_tokens(
+                    panel
+                ):
+                    return True
+    return False
+
+
+def _extreme_wide_outfit_blatant(stated: str, observed: str) -> bool:
+    """Fine wardrobe drift is invisible on a small distant figure; a gown or loud color is not."""
+    stated_blob = stated or ""
+    observed_blob = observed or ""
+    if _OUTER_GARMENT.search(stated_blob) and _DRESS_GARMENT.search(observed_blob):
+        return True
+    if _DRESS_GARMENT.search(stated_blob) and _OUTER_GARMENT.search(observed_blob):
+        return True
+    if _LOUD_COLOR.search(observed_blob) and not _LOUD_COLOR.search(stated_blob):
+        return True
+    if (
+        _QUIET_COLOR.search(stated_blob)
+        and _LOUD_COLOR.search(observed_blob)
+        and not _QUIET_COLOR.search(observed_blob)
+    ):
+        return True
+    return False
+
+
 def _look_lock_issues(
-    state: AgentState, shot: ShotDecision, visible: list[VisiblePerson]
+    state: AgentState,
+    shot: ShotDecision,
+    visible: list[VisiblePerson],
+    spec: PagePanelSpec | None = None,
 ) -> list[str]:
     """Reject hair-color drift and anachronistic or wrong-culture wardrobe."""
     issues: list[str] = []
@@ -7180,6 +7526,10 @@ def _look_lock_issues(
                 observed_outfit, person.model_copy(update={"outfit": stated_outfit})
             )
             and not _period_jacket_matches_sport_rewrite(stated_outfit, observed_outfit)
+            and not (
+                _extreme_wide_shot(state, shot, spec)
+                and not _extreme_wide_outfit_blatant(stated_outfit, observed_outfit)
+            )
         ):
             issues.append(f"{name}: visible outfit contradicts the stated outfit")
     return list(dict.fromkeys(issues))
@@ -10272,6 +10622,7 @@ async def _compare_art(
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
     _apply_decorative_cursive_exemption(spec, art.prompt, report, inspection)
+    _apply_newspaper_print_exemption(spec, art.prompt, report, inspection)
     public_wide = wide_public_shot(camera, camera.action, camera.setting)
     extras = [
         person
@@ -10320,6 +10671,19 @@ async def _compare_art(
             action_background_extras(camera.action, camera.setting) and atmosphere_defect(defect)
         )
         and not (printed_prop and not inspection.readable_text and _legible_text_demand(defect))
+        and not (
+            partial_edge_reach(camera.action, spec.action, camera.setting)
+            and "visible inventory does not confirm exactly the depicted people"
+            in (defect or "").casefold()
+        )
+        and not (
+            _extreme_wide_shot(state, camera, spec)
+            and "visible outfit contradicts" in (defect or "").casefold()
+            and not _extreme_wide_outfit_blatant(
+                next((person.outfit for person in camera.people.values() if person.outfit), ""),
+                next((person.outfit for person in report.visible_people if person.outfit), ""),
+            )
+        )
         and keep_review_defect(
             defect,
             {
@@ -10365,6 +10729,10 @@ async def _compare_art(
         inspection.cast_supported = True
         inspection.people_match = True
     if dropped_stage_claims and not inspection.defects:
+        inspection.cast_supported = True
+        inspection.people_match = True
+        inspection.observations_match = True
+    if partial_edge_reach(camera.action, spec.action, camera.setting) and not inspection.defects:
         inspection.cast_supported = True
         inspection.people_match = True
         inspection.observations_match = True
@@ -10420,6 +10788,12 @@ async def _compare_art(
             if part
             and not _cursive_only_readable_complaint(part)
             and not _decorative_cursive_text(part)
+        )
+    if _apply_newspaper_print_exemption(spec, art.prompt, report, inspection):
+        prose = "; ".join(
+            part
+            for part in (report.note, *report.issues, *inspection.defects)
+            if part and not _newspaper_print_complaint(part)
         )
     if inspection.readable_text or has_unplanned_text(prose, report.readable_text, set()):
         defects.add("readable_text")
@@ -10493,7 +10867,24 @@ async def _compare_art(
     if report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
-    issues.extend(_look_lock_issues(state, camera, report.visible_people))
+    issues.extend(_look_lock_issues(state, camera, report.visible_people, spec=spec))
+    if _extreme_wide_shot(state, camera, spec):
+        stated = next((person.outfit for person in camera.people.values() if person.outfit), "")
+        observed = next(
+            (person.outfit for person in report.visible_people if person.outfit),
+            "",
+        )
+        if not _extreme_wide_outfit_blatant(stated, observed):
+            issues[:] = [
+                issue for issue in issues if "visible outfit contradicts" not in issue.casefold()
+            ]
+            if report.note and "visible outfit contradicts" in report.note.casefold():
+                report.note = ""
+            report.issues = [
+                issue
+                for issue in report.issues
+                if "visible outfit contradicts" not in issue.casefold()
+            ]
     if report.age_consistent is False and numeric_age_reject_is_spurious(
         camera, report.visible_people, state=state
     ):
