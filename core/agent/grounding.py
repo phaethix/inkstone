@@ -1367,14 +1367,20 @@ def _resolve_generic_binding(
         descriptor = _generic_descriptor(name)
         gender = _character_gender(state, name)
         young = bool(name) and _row_is_young(state, name)
-        if not descriptor and cue == "woman" and young and gender != "male":
-            descriptor = "woman"
-        if not descriptor and cue == "man" and young and gender != "female":
-            descriptor = "man"
-        if not descriptor and cue == "girl" and not young and gender == "female":
-            descriptor = "girl"
-        if not descriptor and cue == "boy" and not young and gender == "male":
-            descriptor = "boy"
+        # A staged or planned canonical name is a distinct person, not a
+        # generic stand-in for whoever the action calls "the girl".
+        canonical_named = (
+            bool(name) and not descriptor and (name in (staged or []) or name in planned)
+        )
+        if not canonical_named:
+            if not descriptor and cue == "woman" and young and gender != "male":
+                descriptor = "woman"
+            if not descriptor and cue == "man" and young and gender != "female":
+                descriptor = "man"
+            if not descriptor and cue == "girl" and not young and gender == "female":
+                descriptor = "girl"
+            if not descriptor and cue == "boy" and not young and gender == "male":
+                descriptor = "boy"
         owner = (
             _preferred_generic_owner(descriptor, state, staged=staged, planned=planned)
             if descriptor
@@ -1928,6 +1934,86 @@ def _apply_voice(shot: ShotDecision, cast: Cast) -> None:
         _drop_reference(binding, "addressee")
     dropped = prior - {binding.narrator_at, binding.addressee_at}
     shot.context_ids = [i for i in shot.context_ids if i not in dropped]
+
+
+_STAGING_ONLY_RE = re.compile(r"staging only:\s*(\[[^\]]*\])")
+
+
+def _staging_only_names(reason: str) -> list[str]:
+    match = _STAGING_ONLY_RE.search(reason or "")
+    if not match:
+        return []
+    try:
+        names = json.loads(match.group(1).replace("'", '"'))
+    except json.JSONDecodeError:
+        names = re.findall(r"[^\[\]',\s]+", match.group(1))
+    return [str(name).strip() for name in names if str(name).strip()]
+
+
+def _pure_staging_only(reason: str) -> bool:
+    text = reason or ""
+    if "staging only:" not in text:
+        return False
+    if "binding only:" in text and "binding only: []" not in text:
+        return False
+    extras = _staging_only_names(text)
+    return bool(extras) and extras != []
+
+
+def reconcile_pure_staging_only(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Finish a staging-only gap by keeping a present extra or pruning a ghost."""
+    shot = spec.shot_decision
+    if shot is None or shot.complete:
+        return False
+    return reconcile_pure_staging_only_shot(state, spec, shot)
+
+
+def reconcile_pure_staging_only_shot(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision
+) -> bool:
+    """Bind or drop staged extras that the action line left unnamed."""
+    if shot.complete or not _pure_staging_only(shot.disagreement or ""):
+        return False
+    extras = _staging_only_names(shot.disagreement or "")
+    if not extras:
+        return False
+    planned = set(_planned_names(spec, _name_index(state)))
+    planned.update(name.split("@", 1)[0] for name in (spec.characters or []) if name)
+    if shot.binding is None:
+        shot.binding = ShotBinding(subjects=[])
+    bound = {subject.name for subject in shot.binding.subjects}
+    kept_any = False
+    for name in extras:
+        present = name in shot.people
+        required = name in planned
+        if present and required:
+            if name not in bound:
+                shot.binding.subjects.append(ActionSubject(name=name))
+                bound.add(name)
+            phrase = f"{name} stays in the background"
+            if phrase.casefold() not in (shot.action or "").casefold():
+                shot.action = "; ".join(filter(None, (shot.action, phrase)))
+            kept_any = True
+            continue
+        shot.people.pop(name, None)
+        spec.characters = [
+            item for item in (spec.characters or []) if item.split("@", 1)[0] != name
+        ]
+        shot.binding.subjects = [
+            subject for subject in shot.binding.subjects if subject.name != name
+        ]
+        kept_any = True
+    expected = {subject.name for subject in shot.binding.subjects}
+    actual = set(shot.people)
+    if expected != actual:
+        return False
+    shot.disagreement = ""
+    shot.complete = bool(shot.people and (shot.source_ids or shot.action))
+    if shot.complete:
+        spec.resolved_cast = {
+            key: person.model_copy(deep=True) for key, person in shot.people.items()
+        }
+    return bool(kept_any and shot.complete)
 
 
 def _disagreement(shot: ShotDecision, cast: Cast) -> str:
@@ -4450,6 +4536,8 @@ async def _ground_batch(state: AgentState, specs: list[PagePanelSpec], chat) -> 
                         age=person.age,
                     )
                 shot.complete = bool(shot.people)
+        if not shot.complete:
+            reconcile_pure_staging_only_shot(state, spec, shot)
         if shot.complete:
             _reconcile_bound_marks(state, spec, shot, index, names)
             for person in shot.people.values():

@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Chinese action and setting stay drawable English.** `_strip_raw_cjk` no
+  longer deletes grounded Chinese blocking into empty punctuation. Prompt
+  assembly prefers the panel's English visual action or setting, translates
+  leftover CJK into concise English prose, strips residual Chinese and
+  malformed `@stage` tags such as `person A@child`, and never replaces a
+  non-empty English field with a punctuation-only string.
+- **Blank-paper and handwritten-ink clauses are mutually exclusive.** Open
+  letters, envelopes, and manuscript pages ask only for visible dark-ink
+  cursive strokes; newspapers ask only for indistinct gray print columns;
+  blank stationery asks only for unmarked paper; shots with no paper prop
+  emit neither clause.
+- **Staging-only cast gaps no longer deadlock.** A planned extra who is
+  physically staged, such as a sleeping mother beside the girl, is bound
+  with a brief background phrase or pruned when the beat does not need them
+  in frame, so gap repair does not stall on `nothing changed`.
+- **Visual bible, review, and plan hygiene.** A canonical row name is never
+  kept as another row's alias, age stripping leaves ranges such as
+  `13-to-18-year-old` intact, review `issues` coerce non-string items to
+  strings, and `plan_pages` drops a degenerate default `panel` placeholder
+  with empty cast and shot.
 - **Present `@child` stays a child when the bible has no adult stage.** An
   explicit `@child`/`@teen` tag is not rewritten to `stage: adult` just because
   the panel timeline is present, a child-only row such as `写信女人的儿子` keeps

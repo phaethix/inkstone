@@ -127,7 +127,14 @@ def drawing_references(
 
     def neutral(text: str) -> str:
         if not identifiers:
-            return text
+            rewritten = text or ""
+            rewritten = re.sub(
+                r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b",
+                r"\1",
+                rewritten,
+                flags=re.I,
+            )
+            return re.sub(r"@(?:child|teen|adult|elder)\b", "", rewritten, flags=re.I)
         pieces = []
         last = 0
         for match in identifiers.finditer(text):
@@ -149,6 +156,13 @@ def drawing_references(
             pieces.append(tag)
             last = match.end()
         pieces.append(text[last:])
-        return "".join(pieces)
+        rewritten = "".join(pieces)
+        rewritten = re.sub(
+            r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b",
+            r"\1",
+            rewritten,
+            flags=re.I,
+        )
+        return re.sub(r"@(?:child|teen|adult|elder)\b", "", rewritten, flags=re.I)
 
     return tags, neutral

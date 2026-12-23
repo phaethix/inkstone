@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import re
 
 import pytest
 from PIL import Image
@@ -242,7 +243,15 @@ def test_plan_grounds_before_cast_and_never_reselects_on_resume(tmp_path, monkey
     prompt = tools.panel_prompt(loaded, panel, "Remove 领航员; keep 芮岚 instead.")
     assert "芮岚" not in prompt and "Remove" not in prompt and "领航员" not in prompt
     assert "person A, person B" in prompt
-    assert action.replace("沐禾", "person A").replace("领航员", "person B") in prompt
+    drawn = action.replace("沐禾", "person A").replace("领航员", "person B")
+    if re.search(r"[\u3400-\u9fff]", drawn):
+        assert drawn not in prompt
+        assert any(
+            token in prompt.casefold()
+            for token in ("cliff", "thermal", "leap", "rise", "flyer", "navigator", "air")
+        )
+    else:
+        assert drawn in prompt
     assert "橙色滑翔连体服" in prompt
     assert panel.shot_decision == shot and panel.resolved_cast == shot.people
     assert chat.calls == ["locate_shots", "stage_shots", "describe_shots", "verify_looks"]
