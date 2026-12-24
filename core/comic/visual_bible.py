@@ -1072,7 +1072,12 @@ def repair_outfit_lock(
     # A held prop is not a garment. "holding an old acoustic guitar" used to
     # survive as the outfit lock, so the portrait and the page had no clothes
     # to keep stable and borrowed the shared palette instead.
-    if not text or _VACUOUS_OUTFIT_RE.search(text) or _outfit_is_held_prop(text):
+    if (
+        not text
+        or _VACUOUS_OUTFIT_RE.search(text)
+        or _outfit_is_held_prop(text)
+        or outfit_is_hair_description(text)
+    ):
         if canonical_name:
             return deterministic_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
@@ -2463,6 +2468,20 @@ _VACUOUS_OUTFIT_RE = re.compile(
     r"\bsame as above\b|\bas above\b|\bsee above\b|\bditto\b|\bunspecified\b|"
     r"同上|如上"
 )
+
+
+def outfit_is_hair_description(outfit: str) -> bool:
+    """True when an outfit lock is only a hair phrase, not clothing."""
+    text = (outfit or "").strip()
+    if not text or not _HAIR_MARKER_RE.search(text):
+        return False
+    return not re.search(
+        r"(?i)\b(?:shirt|blouse|jacket|coat|dress|skirt|tunic|vest|cardigan|"
+        r"trousers|pants|suit|gown|uniform|clothes|clothing|outfit|robe|"
+        r"apron|shawl|cloak|waistcoat|necktie|tie)\b"
+        r"|衣|裙|裤|衫|服|外套|西装",
+        text,
+    )
 
 
 def _outfit_is_held_prop(outfit: str) -> bool:
