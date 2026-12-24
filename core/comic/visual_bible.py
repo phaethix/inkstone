@@ -1395,6 +1395,197 @@ def _role_is_narrator_identity(role: str) -> bool:
     return bool(re.search(r"(?i)narrator|叙述者|letter.?writer|写信", blob))
 
 
+_NARRATOR_VARIANT_NAMES = frozenset(
+    {
+        "陌生女人",
+        "陌生女人（叙述者）",
+        "叙述者",
+        "瘦小的女儿",
+        "尚未长成的瘦小的女儿",
+        "十三岁的我",
+        "narrator",
+        "letter writer",
+        "letter_writer",
+        "the unknown woman",
+    }
+)
+_NARRATOR_KEEP_ORDER = (
+    "陌生女人",
+    "叙述者",
+    "十三岁的我",
+    "瘦小的女儿",
+    "尚未长成的瘦小的女儿",
+)
+_SINGLETON_NARRATOR_FUNCTIONS = frozenset({"letter_writer", "narrator"})
+_PRONOUN_ALIAS_NAMES = frozenset(
+    {
+        "我",
+        "你",
+        "他",
+        "她",
+        "它",
+        "我们",
+        "你们",
+        "他们",
+        "她们",
+        "它们",
+        "咱们",
+        "i",
+        "me",
+        "you",
+        "he",
+        "him",
+        "she",
+        "her",
+        "it",
+        "we",
+        "us",
+        "they",
+        "them",
+    }
+)
+_OCCUPATION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("novelist", ("小说家", "作家", "novelist", "writer", "letter_reader", "letter reader")),
+    ("servant", ("仆人", "男仆", "管家", "butler", "servant", "老约翰", "john")),
+    ("manager", ("歌剧院经理", "opera manager", "theatre manager", "theater manager", "经理")),
+    ("mover", ("搬工人", "搬运工人", "搬运夫", "movers", "mover", "moving men")),
+    ("merchant", ("商人", "merchant")),
+    ("landlord", ("房东", "landlord")),
+    ("doctor", ("医生", "大夫", "doctor")),
+)
+
+
+def _alias_key(name: str) -> str:
+    return re.sub(
+        r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（）\[\]【】<>《》/\\|]+", "", name or ""
+    ).casefold()
+
+
+def is_pronoun_character_alias(name: str) -> bool:
+    """True for a bare pronoun that must never be stored as a character alias."""
+    return _alias_key(name) in _PRONOUN_ALIAS_NAMES
+
+
+def narrator_variant_name(name: str) -> bool:
+    """True for a listed narrator / letter-writer name variant."""
+    raw = (name or "").split("@", 1)[0].strip()
+    if not raw:
+        return False
+    stem = identity_stem(raw) or raw
+    if stem in _NARRATOR_VARIANT_NAMES or raw in _NARRATOR_VARIANT_NAMES:
+        return True
+    folded = stem.casefold()
+    if "叙述者" in stem or re.search(r"(?i)letter.?writer", folded):
+        return "同学" not in stem and "classmate" not in folded
+    return bool(re.fullmatch(r"尚未长成的?瘦小的女儿", stem))
+
+
+def classmate_identity(name: str = "", role: str = "") -> bool:
+    return bool(re.search(r"同学|classmate", f"{name} {role}", re.I))
+
+
+def singleton_narrator_identity(
+    *,
+    name: str = "",
+    role: str = "",
+    narrative_function: str = "",
+    aliases: Iterable[str] | None = None,
+) -> bool:
+    """True when this row is the singleton narrator / letter-writer."""
+    if classmate_identity(name, role):
+        return False
+    if re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇|妈妈", f"{name} {role}"):
+        return False
+    function = (narrative_function or "").strip()
+    if function in {"parent", "letter_reader", "servant"}:
+        return False
+    if function in _SINGLETON_NARRATOR_FUNCTIONS:
+        return True
+    if narrator_variant_name(name):
+        return True
+    if function == "protagonist" and (
+        narrator_variant_name(name) or _role_is_narrator_identity(role)
+    ):
+        return True
+    blob = " ".join(part for part in (name, role) if part)
+    return bool(re.search(r"(?i)letter.?writer|陌生女人|叙述者", blob)) and not classmate_identity(
+        name, role
+    )
+
+
+def occupation_group(text: str) -> str:
+    """Return the occupation family named in ``text``, if any."""
+    blob = (text or "").casefold()
+    if not blob:
+        return ""
+    for group, markers in _OCCUPATION_GROUPS:
+        if any(marker.casefold() in blob for marker in markers):
+            return group
+    return ""
+
+
+def occupational_alias_conflict(
+    alias: str,
+    *,
+    owner_name: str = "",
+    owner_role: str = "",
+    owner_function: str = "",
+    owner_aliases: Iterable[str] | None = None,
+) -> bool:
+    """True when ``alias`` names a different occupation than the owner."""
+    alias_group = occupation_group(alias)
+    if not alias_group:
+        return False
+    owner_blob = " ".join(
+        part for part in (owner_name, owner_role, owner_function, *(owner_aliases or ())) if part
+    )
+    owner_group = occupation_group(owner_blob)
+    if owner_group:
+        return owner_group != alias_group
+    # A bare occupational noun is not an alias of a person whose name/role
+    # never claims that occupation.
+    return True
+
+
+def blocked_bible_alias(
+    alias: str,
+    *,
+    owner_name: str = "",
+    owner_role: str = "",
+    owner_function: str = "",
+    owner_aliases: Iterable[str] | None = None,
+) -> bool:
+    """Pronouns and conflicting occupational nouns are never stored aliases."""
+    cleaned = (alias or "").strip()
+    if not cleaned:
+        return True
+    if _alias_key(cleaned) == _alias_key(owner_name):
+        return False
+    if is_pronoun_character_alias(cleaned):
+        # A later chapter may name the lead ``我`` / ``你``; that pronoun is the
+        # row's own identity stem, not a stolen alias of a different person.
+        owner_stem = identity_stem(owner_name)
+        return _alias_key(cleaned) not in {_alias_key(owner_name), _alias_key(owner_stem)}
+    return occupational_alias_conflict(
+        cleaned,
+        owner_name=owner_name,
+        owner_role=owner_role,
+        owner_function=owner_function,
+        owner_aliases=owner_aliases,
+    )
+
+
+def narrator_keep_rank(name: str, function: str = "", alias_count: int = 0) -> tuple:
+    """Lower rank wins when collapsing narrator clones onto one canonical row."""
+    stem = identity_stem(name) or (name or "")
+    try:
+        order = _NARRATOR_KEEP_ORDER.index(stem)
+    except ValueError:
+        order = len(_NARRATOR_KEEP_ORDER)
+    function_rank = 0 if (function or "").strip() == "letter_writer" else 1
+    return (order, function_rank, -alias_count, len(stem), stem)
+
+
 def genders_conflict(a: str, b: str) -> bool:
     """True when both genders are known and disagree as male vs female."""
     left = (a or "unknown").strip()
@@ -1621,7 +1812,18 @@ def _merge_bible_canon(bible: VisualBible, keep_key: str, drop_key: str) -> None
     merged = _upsert_canon(keep, drop)
     extras = [drop_key, drop.canonical_name, *drop.aliases]
     for alias in extras:
-        if alias and alias not in merged.aliases and alias != merged.canonical_name:
+        if (
+            alias
+            and alias not in merged.aliases
+            and alias != merged.canonical_name
+            and not blocked_bible_alias(
+                alias,
+                owner_name=merged.canonical_name,
+                owner_role=merged.role,
+                owner_function=merged.narrative_function,
+                owner_aliases=merged.aliases,
+            )
+        ):
             merged.aliases.append(alias)
     bible.characters[keep_key] = merged
     del bible.characters[drop_key]
@@ -1725,6 +1927,48 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
             ):
                 continue
             _merge_bible_canon(bible, keep, drop)
+            _fold_character_row(state, drop, keep)
+            mutated = True
+
+    narrator_keys = [
+        key
+        for key, canon in bible.characters.items()
+        if singleton_narrator_identity(
+            name=canon.canonical_name or key,
+            role=canon.role,
+            narrative_function=canon.narrative_function,
+            aliases=canon.aliases,
+        )
+        and (canon.gender or "unknown") in {"female", "unknown", ""}
+        and not classmate_identity(canon.canonical_name or key, canon.role)
+    ]
+    if len(narrator_keys) >= 2:
+        keep = min(
+            narrator_keys,
+            key=lambda key: narrator_keep_rank(
+                bible.characters[key].canonical_name or key,
+                bible.characters[key].narrative_function,
+                len(bible.characters[key].aliases),
+            ),
+        )
+        for drop in list(narrator_keys):
+            if drop == keep or drop not in bible.characters or keep not in bible.characters:
+                continue
+            keep_canon = bible.characters[keep]
+            drop_canon = bible.characters[drop]
+            if genders_conflict(keep_canon.gender, drop_canon.gender):
+                continue
+            kept_role = keep_canon.role
+            kept_function = keep_canon.narrative_function
+            kept_face = keep_canon.face_lock
+            _merge_bible_canon(bible, keep, drop)
+            merged = bible.characters[keep]
+            if kept_role:
+                merged.role = kept_role
+            if kept_function:
+                merged.narrative_function = kept_function
+            if kept_face:
+                merged.face_lock = kept_face
             _fold_character_row(state, drop, keep)
             mutated = True
 
@@ -2247,6 +2491,12 @@ def _drop_incompatible_aliases(
     for alias in aliases:
         if is_illegal_character_name(alias):
             continue
+        if blocked_bible_alias(
+            alias,
+            owner_name=owner_key or owner_resolved,
+            owner_role=owner_role,
+        ):
+            continue
         other_asset = state.characters.get(alias)
         owner_gender = _gender_for_character(state, owner_key) if owner_key else "unknown"
         owner_function = _narrative_function_for_character(state, owner_key) if owner_key else ""
@@ -2526,6 +2776,14 @@ def _upsert_canon(existing: CharacterCanon, incoming: CharacterCanon) -> Charact
 
     for alias in incoming.aliases:
         if alias not in merged.aliases and alias != merged.canonical_name:
+            if blocked_bible_alias(
+                alias,
+                owner_name=merged.canonical_name,
+                owner_role=merged.role,
+                owner_function=merged.narrative_function,
+                owner_aliases=merged.aliases,
+            ):
+                continue
             if identities_compatible(
                 gender_a=merged.gender,
                 gender_b=infer_gender(name=alias),

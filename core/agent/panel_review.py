@@ -167,7 +167,11 @@ does not require an unseen face. Missing evidence is not a match. List real defe
 only. The grounded action and setting are the authority for required props, counts
 and placements. Do not reject the image for omitting a prop that the action and
 setting do not state. Report a clothing conflict only when the image shows a
-different garment than the stated outfit. Wear the stated outfit; extra layers
+different garment than the stated outfit. A school uniform with a patched
+pinafore skirt matches a school-style top, white collar, and patched pinafore;
+do not flag that as a contradiction. Flag a contradiction only when the garment
+category or primary visual markers genuinely conflict, such as a modern hoodie
+against a 1900s suit. Wear the stated outfit; extra layers
 from a general era wardrobe are a defect when an outfit is stated.
 Transcribe only strings a viewer can actually read as words; lettering comes later.
 Readable characters, including headlines and numbers, are defects. Dense tiny

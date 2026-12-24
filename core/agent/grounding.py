@@ -36,6 +36,9 @@ from core.comic.visual_bible import (
     infer_gender,
     infer_stage_from_text,
     is_placeholder_character_name,
+    narrator_keep_rank,
+    narrator_variant_name,
+    singleton_narrator_identity,
     stage_for_grounded_age,
     strip_possessive_mentions,
 )
@@ -856,6 +859,9 @@ _NARRATOR_CAST_ALIASES = (
     "陌生女人（叙述者）",
     "叙述者",
     "女孩",
+    "瘦小的女儿",
+    "尚未长成的瘦小的女儿",
+    "十三岁的我",
     "letter writer",
     "letter_writer",
     "the woman",
@@ -939,16 +945,27 @@ def _movers_bible_name(state: AgentState) -> str:
 
 
 def _narrator_bible_name(state: AgentState) -> str:
-    """The unique female narrator / letter-writer bible row, if there is one."""
+    """The canonical female narrator / letter-writer bible row, if there is one."""
     preferred: list[str] = []
     fallback: list[str] = []
     for row in state.bible.values():
         function = (row.narrative_function or "").strip()
         name = (row.name or "").strip()
         role = (row.role or "").strip()
-        if function == "child" or re.search(r"儿子|女儿|\bson\b|\bdaughter\b", name):
+        if classmate_name(name):
             continue
-        if name == "陌生女人" or function == "letter_writer":
+        variant = narrator_variant_name(name)
+        if not variant and (
+            function == "child" or re.search(r"儿子|女儿|\bson\b|\bdaughter\b", name)
+        ):
+            if not singleton_narrator_identity(
+                name=name,
+                role=role,
+                narrative_function=function,
+                aliases=row.aliases,
+            ):
+                continue
+        if name == "陌生女人" or function == "letter_writer" or variant:
             preferred.append(row.name)
             continue
         if function == "narrator" or re.search(
@@ -958,6 +975,7 @@ def _narrator_bible_name(state: AgentState) -> str:
             continue
         if any(
             alias.strip() in {"陌生女人", "narrator"}
+            or narrator_variant_name(alias)
             or re.search(r"(?i)letter.?writer|陌生女人", alias)
             for alias in row.aliases
         ):
@@ -970,7 +988,18 @@ def _narrator_bible_name(state: AgentState) -> str:
         or infer_gender(name=name) == "female"
     ]
     chosen = females or pool
-    return chosen[0] if len(chosen) == 1 else ""
+    if not chosen:
+        return ""
+    if len(chosen) == 1:
+        return chosen[0]
+    return min(
+        chosen,
+        key=lambda name: narrator_keep_rank(
+            name,
+            (state.bible.get(name).narrative_function if state.bible.get(name) else ""),
+            len(state.bible.get(name).aliases) if state.bible.get(name) else 0,
+        ),
+    )
 
 
 def _name_index(state: AgentState) -> dict[str, str]:
@@ -1053,6 +1082,49 @@ def _name_index(state: AgentState) -> dict[str, str]:
     for row in state.bible.values():
         if row.name and not is_placeholder_character_name(row.name):
             index[normalize_name(row.name)] = row.name
+    narrator = _narrator_bible_name(state)
+    if narrator:
+        owned = {
+            normalize_name(row.name)
+            for row in state.bible.values()
+            if row.name and normalize_name(row.name) != normalize_name(narrator)
+        }
+        owned.update(
+            normalize_name(card.name)
+            for card in state.characters
+            if card.name and normalize_name(card.name) != normalize_name(narrator)
+        )
+        for alias in _NARRATOR_CAST_ALIASES:
+            if classmate_name(alias):
+                continue
+            key = normalize_name(alias)
+            if key in owned and not narrator_variant_name(alias):
+                continue
+            index[key] = narrator
+        for row in state.bible.values():
+            if classmate_name(row.name):
+                continue
+            function = (row.narrative_function or "").strip()
+            if (
+                row.name == narrator
+                or narrator_variant_name(row.name)
+                or (
+                    function in {"letter_writer", "narrator"}
+                    and singleton_narrator_identity(
+                        name=row.name,
+                        role=row.role,
+                        narrative_function=row.narrative_function,
+                        aliases=row.aliases,
+                    )
+                )
+            ):
+                index[normalize_name(row.name)] = narrator
+        for card in state.characters:
+            if classmate_name(card.name):
+                continue
+            if card.name == narrator or narrator_variant_name(card.name):
+                index[normalize_name(card.name)] = narrator
+        index[normalize_name(narrator)] = narrator
     return index
 
 
@@ -1179,7 +1251,17 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
             canonical = name
         if canonical in people:
             existing = people[canonical]
-            if (
+            planned_young = _planned_stages(spec, index).get(canonical) in {"child", "teen"}
+            past_panel = (shot.timeline or spec.timeline or "") == "past"
+            if past_panel and planned_young:
+                young = existing if existing.stage in {"child", "teen"} else person
+                if young.stage not in {"child", "teen"}:
+                    young = existing if existing.stage in {"child", "teen"} else person
+                kept = young.model_copy(deep=True)
+                kept.label = canonical
+                kept.stage = _planned_stages(spec, index).get(canonical) or kept.stage
+                people[canonical] = kept
+            elif (
                 adult_only_character(state, canonical)
                 and (
                     existing.stage in {"child", "teen"}
@@ -1200,9 +1282,20 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
             if not person.label or _canonical_name(person.label, index) == canonical:
                 person.label = canonical
             changed = True
-        if adult_only_character(state, canonical) and (
-            person.stage in {"child", "teen"}
-            or (person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"})
+        planned_young = _planned_stages(spec, index).get(canonical) in {"child", "teen"}
+        past_young = (shot.timeline or spec.timeline or person.timeline or "") == "past" and (
+            planned_young or person.stage in {"child", "teen"}
+        )
+        if (
+            adult_only_character(state, canonical)
+            and not past_young
+            and (
+                person.stage in {"child", "teen"}
+                or (
+                    person.age is not None
+                    and stage_for_grounded_age(person.age) in {"child", "teen"}
+                )
+            )
         ):
             person = person.model_copy(deep=True)
             person.stage = "adult"
@@ -5089,7 +5182,10 @@ def keep_past_young_stage(
         young = _past_young_stage(state, canonical, timeline) or _past_young_stage(
             state, name, timeline
         )
-    if action_stage_override(state, spec, canonical, shot=shot) == "adult":
+    if action_stage_override(state, spec, canonical, shot=shot) == "adult" and planned not in {
+        "child",
+        "teen",
+    }:
         return False
     if young not in {"child", "teen"} or planned in {"adult", "elder"}:
         return False
