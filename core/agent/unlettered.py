@@ -91,11 +91,8 @@ def surface_is_blank(
     drawn = f"{action} {setting} {extra}"
     if blank_surface_claim(source) and not handwritten_marks(source):
         return True
-    if (
-        blank_surface_claim(drawn)
-        and not handwritten_marks(drawn)
-        and not handwritten_marks(source)
-    ):
+    # An explicit blank/unmarked action wins over source wording such as 字迹.
+    if blank_surface_claim(drawn) and not handwritten_marks(drawn):
         return True
     if (
         handwritten_marks(drawn)
