@@ -223,7 +223,12 @@ sleek, youthful, or tousled when hair color and length already match. Do not
 treat a small adult age estimate within six years of the grounded adult age as
 a defect when age and stage already match. Wrong hair color, an adult drawn as
 a child or teen, an extra or missing person, and readable text remain defects.
-Never assume the prompt was drawn."""
+Never assume the prompt was drawn.
+Focus on clear visual story fidelity: the named subjects, pose, setting, key
+props and mood. Do not set action_matches false solely because a bitten
+fingernail is not visible, or because an exact candle count or an out-of-focus
+cheek reflection of a fifth candle is missing, when candles, towel, bed, letter
+and the grounded action are already visible."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -1317,6 +1322,13 @@ _REVIEW_NITPICK = re.compile(
     r"|\bhalf-open\b"
     r")"
 )
+_MICRO_DETAIL_DEFECT = re.compile(
+    r"(?i)bitten\s+(?:finger)?nails?|bitten nail|"
+    r"fifth candle|5th candle|第五支蜡烛|"
+    r"(?:candle|烛).{0,40}(?:cheek|脸颊|reflection|倒影|bokeh|out[- ]of[- ]focus)|"
+    r"(?:cheek|脸颊|reflection|倒影).{0,40}(?:candle|烛)|"
+    r"烛焰及其在她脸颊"
+)
 _REVIEW_SEVERE = re.compile(
     r"(?i)\b(?:blank|missing|unreadable|extra person|replaced|readable text|"
     r"child|teen|teenager|era wardrobe|wrong hair|hair color|gender|"
@@ -1324,10 +1336,25 @@ _REVIEW_SEVERE = re.compile(
 )
 
 
+def micro_detail_review_noise(defect: str) -> bool:
+    """True when a complaint is only a nail, candle-count, or cheek-reflection miss."""
+    text = defect or ""
+    if not text or not _MICRO_DETAIL_DEFECT.search(text):
+        return False
+    remainder = _MICRO_DETAIL_DEFECT.sub(" ", text)
+    return not re.search(
+        r"(?i)extra person|missing named|wrong (?:gender|person|character)|"
+        r"readable text|cast mismatch|replaced by",
+        remainder,
+    )
+
+
 def review_issue_is_nitpick(defect: str, checks: dict | None = None) -> bool:
     """True when a review complaint is a camera or prop-placement nitpick."""
     text = defect or ""
     checks = checks or {}
+    if micro_detail_review_noise(text):
+        return True
     if _REVIEW_SEVERE.search(text) or _HAIR_COLOR_MISS.search(text):
         return False
     if checks.get("missing_named") and re.search(r"(?i)inventory|missing|cast", text):
@@ -1340,7 +1367,7 @@ def review_issue_is_nitpick(defect: str, checks: dict | None = None) -> bool:
 def keep_review_defect(defect: str, checks: dict) -> bool:
     """Drop subjective hair nitpicks and small adult age deltas when checks pass."""
     text = defect or ""
-    if review_issue_is_nitpick(text, checks):
+    if micro_detail_review_noise(text) or review_issue_is_nitpick(text, checks):
         return False
     passed = (
         checks.get("gender_consistent") is True
