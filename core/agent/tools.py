@@ -176,6 +176,7 @@ from core.comic.visual_bible import (
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_violates_era,
+    repair_look_prose,
     repair_outfit_lock,
     roles_incompatible,
     sanitize_face_lock_age,
@@ -1449,6 +1450,8 @@ _CJK_VISUAL_PHRASES = (
     ("卧室", "bedroom"),
     ("门口", "doorway"),
     ("报纸", "newspaper"),
+    ("点上一支雪茄", "lights a cigar"),
+    ("雪茄", "cigar"),
     ("儿童", "child"),
     ("昏暗", "dim"),
 )
@@ -1717,6 +1720,8 @@ def _cjk_visual_keywords(text: str, *, setting: bool = False) -> str:
         bits.append("a letter and envelope" if setting else "holds the letter and envelope")
     if re.search(r"报纸", blob):
         bits.append("looks at the newspaper")
+    if re.search(r"雪茄", blob):
+        bits.append("holds a lit cigar")
     if re.search(r"儿童床|床", blob):
         bits.append("beside the bed")
     if re.search(r"躺", blob):
@@ -1878,6 +1883,120 @@ def _decorative_ink_marks(text: str) -> bool:
     return bool(pages and (handwritten_marks(blob) or _HANDWRITTEN_MANUSCRIPT.search(blob)))
 
 
+_PROP_FOCUS_RE = re.compile(
+    r"(?i)\b(?:letters?|papers?|envelopes?|bells?|doorbells?|hands?)\b"
+    r"|信纸|信页|信封|门铃|手"
+)
+_HANDS_PROP_CLOSEUP_RULE = "hands and prop close-up only; no face or full figure required"
+_WRITTEN_LETTER_INK_RULE = (
+    "abstract illegible dark ink lines suggesting handwriting; "
+    "zero readable letters, words, or recognizable characters"
+)
+_LEGIBLE_QUOTE_RE = re.compile(
+    r"""(?ix)
+    (?:the\s+)?(?:first|opening|top)\s+line\s+
+    (?:is\s+)?(?:legible|readable)?\s*:?\s*
+    ["“「][^"”」]+["”」]
+    |
+    \blegible\s*:?\s*["“「][^"”」]+["”」]
+    |
+    ["“「][^"”」]{4,}["”」]
+    """
+)
+
+
+def _shot_focus_blob(spec: PagePanelSpec, shot: ShotDecision | None = None) -> str:
+    decision = shot or spec.shot_decision
+    focuses = []
+    people = {}
+    if decision is not None:
+        people = decision.people or {}
+    elif spec.resolved_cast:
+        people = spec.resolved_cast
+    for person in people.values():
+        if person.focus:
+            focuses.append(person.focus)
+    return " ".join(
+        filter(
+            None,
+            (
+                spec.shot,
+                spec.action,
+                spec.setting_ref,
+                decision.action if decision is not None else "",
+                *focuses,
+            ),
+        )
+    )
+
+
+def _extreme_close_shot(spec: PagePanelSpec) -> bool:
+    tokens = _effective_camera_tokens(spec)
+    return "extreme_close" in tokens or "extreme_close" in (spec.shot or "")
+
+
+def _prop_focus_extreme_close(spec: PagePanelSpec, shot: ShotDecision | None = None) -> bool:
+    """Extreme-close prop or hands-on-prop framing keeps the holder in the crop."""
+    if not _extreme_close_shot(spec):
+        return False
+    blob = _shot_focus_blob(spec, shot)
+    if _cast_wants_face_focus(shot, blob):
+        return False
+    return bool(_PROP_FOCUS_RE.search(blob) or _hands_only_frame(blob))
+
+
+def _written_letter_shot(spec: PagePanelSpec, note: str = "") -> bool:
+    """An opened written letter or inked manuscript page, not a blank envelope."""
+    if _explicit_blank_surface(spec, note):
+        return False
+    blob = _shot_focus_blob(spec)
+    extra = " ".join(part for part in (spec.source_beat, note) if part)
+    text = f"{blob} {extra}"
+    blank_surface = re.search(r"(?i)\b(?:blank|unmarked)\s+(?:envelope|paper|page)\b|空白", text)
+    written_page = re.search(
+        r"(?i)\b(?:opened|open)\s+letter\b|\bletter\s+page\b|信纸|信页|"
+        r"unreadable handwritten ink lines",
+        text,
+    )
+    if blank_surface and not written_page:
+        return False
+    return bool(written_page)
+
+
+def _sanitize_legible_letter_action(text: str) -> str:
+    """Replace quoted readable lettering with unreadable handwritten ink lines."""
+    blob = text or ""
+    if not blob:
+        return blob
+    if not re.search(r"""["“「][^"”」]{4,}["”」]""", blob):
+        return blob
+    if not re.search(r"(?i)\bletter\b|\bpaper\b|\bpage\b|信纸|信页|信封", blob):
+        return blob
+    if not re.search(r"(?i)\blegible\b|\breadable\b|第一行|first line|opening line", blob):
+        return blob
+    cleaned = _LEGIBLE_QUOTE_RE.sub(" unreadable handwritten ink lines ", blob)
+    cleaned = re.sub(r"(?i)\b(?:legible|readable)\b", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;:.")
+    if "unreadable handwritten ink lines" not in cleaned.casefold():
+        cleaned = f"{cleaned} unreadable handwritten ink lines".strip()
+    return cleaned
+
+
+def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    changed = False
+    planned = _sanitize_legible_letter_action(spec.action or "")
+    if planned != (spec.action or ""):
+        spec.action = planned
+        changed = True
+    if shot is not None:
+        current = _sanitize_legible_letter_action(shot.action or "")
+        if current != (shot.action or ""):
+            shot.action = current
+            changed = True
+    return changed
+
+
 def _letter_page_closeup(spec: PagePanelSpec) -> bool:
     """A letter-page close-up keeps decorative unreadable ink, not a later quoted scene."""
     shot = spec.shot_decision
@@ -1954,7 +2073,7 @@ def _handwritten_ink_candidate(spec: PagePanelSpec, note: str = "") -> bool:
     """Open handwritten pages, letters, or envelopes keep visible ink strokes."""
     if _explicit_blank_surface(spec, note):
         return False
-    if _letter_page_closeup(spec):
+    if _letter_page_closeup(spec) or _written_letter_shot(spec, note):
         return True
     if not _shot_has_paper_prop(spec, note) and not _PAPER_SURFACE.search(
         _paper_scene_text(spec, note)
@@ -1994,6 +2113,8 @@ def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     if _WRITTEN_INK_PAGE.search(_paper_scene_text(spec, note)) and not re.search(
         r"(?i)\b(?:blank|unmarked)\b|空白", _paper_scene_text(spec, note)
     ):
+        return False
+    if _written_letter_shot(spec, note):
         return False
     if _handwritten_ink_candidate(spec, note):
         return False
@@ -2087,6 +2208,19 @@ def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") ->
             "",
             text,
         )
+        if _written_letter_shot(spec, note):
+            text = text.replace(_UNREADABLE_PAPER_CLOSEUP, "")
+            text = text.replace(_BLANK_CREAM_PAPER_CLOSEUP, "")
+            text = re.sub(
+                r"(?i)blank or faint unreadable ink texture only[^.]*",
+                "",
+                text,
+            )
+            text = re.sub(
+                r"(?i)blank cream paper with faint out-of-focus ink texture only[^.]*",
+                "",
+                text,
+            )
     elif blank:
         text = text.replace(_INK_SCRIPT_RULE, "")
         text = text.replace(_ABSTRACT_INK_RULE, "")
@@ -2248,8 +2382,8 @@ def _strip_clothing_from_face(text: str) -> str:
         if saw_prop and _PROP_LEFTOVER.search(clause.strip()):
             continue
         cleaned = _trim_outfit_tail(clause)
-        cleaned = re.sub(r"(?i)^(?:on|in|with|wearing)\s+", "", cleaned).strip(" ,;")
-        if not cleaned or cleaned.casefold() in {"on", "in", "with", "a", "an", "the"}:
+        cleaned = re.sub(r"(?i)^(?:on|in|with|wearing|and)\s+", "", cleaned).strip(" ,;")
+        if not cleaned or cleaned.casefold() in {"on", "in", "with", "and", "a", "an", "the"}:
             continue
         if _DANGLING_PLACEMENT.search(cleaned):
             continue
@@ -2257,8 +2391,8 @@ def _strip_clothing_from_face(text: str) -> str:
             continue
         kept.append(cleaned)
     if ";" in (text or ""):
-        return "; ".join(kept)
-    return ", ".join(kept)
+        return repair_look_prose("; ".join(kept))
+    return repair_look_prose(", ".join(kept))
 
 
 _STYLE_FACE_RE = re.compile(
@@ -6855,12 +6989,54 @@ def _honor_planned_cast_stages(state: AgentState, spec: PagePanelSpec) -> bool:
     return changed
 
 
+_KEY_PROP_RESTORE = (
+    (re.compile(r"(?i)\bcigars?\b|雪茄"), "a lit cigar"),
+    (re.compile(r"(?i)\bletters?\b|信纸|信页"), "the letter"),
+    (re.compile(r"(?i)\benvelopes?\b|信封"), "the envelope"),
+    (re.compile(r"(?i)\bnewspapers?\b|报纸"), "the newspaper"),
+    (re.compile(r"(?i)\bcandles?\b|蜡烛"), "the candle"),
+    (re.compile(r"(?i)\bvases?\b|花瓶"), "the vase"),
+)
+
+
+def _keep_stated_key_props(action: str, spec: PagePanelSpec) -> str:
+    """Keep every key prop named in the planned action or grounded shot action."""
+    shot = spec.shot_decision
+    sources = " ".join(
+        part
+        for part in (
+            spec.action,
+            shot.action if shot is not None else "",
+        )
+        if part
+    )
+    drawn = action or ""
+    missing = []
+    for pattern, phrase in _KEY_PROP_RESTORE:
+        if pattern.search(sources) and not pattern.search(drawn):
+            missing.append(phrase)
+    if not missing:
+        return drawn
+    return f"{drawn.rstrip(' .')}; {', '.join(missing)}".strip(" ;")
+
+
+def _restore_stated_key_props(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    kept = _keep_stated_key_props(shot.action or "", spec)
+    if kept == (shot.action or ""):
+        return False
+    shot.action = kept
+    return True
+
+
 def _restore_named_props(spec: PagePanelSpec) -> bool:
     """Keep a named vase/letter/envelope/candle when a rewrite left an orphan pronoun."""
     shot = spec.shot_decision
     if shot is None:
         return False
-    evidence = spec.action or ""
+    evidence = " ".join(part for part in (spec.action, shot.action) if part)
     current = shot.action or ""
     props = [match.group(0).strip() for match in _NAMED_PROP.finditer(evidence)]
     if not props:
@@ -6870,7 +7046,17 @@ def _restore_named_props(spec: PagePanelSpec) -> bool:
         for prop in dict.fromkeys(props)
         if not any(
             noun in current.casefold()
-            for noun in ("vase", "花瓶", "envelope", "信封", "letter", "candle", "蜡烛")
+            for noun in (
+                "vase",
+                "花瓶",
+                "envelope",
+                "信封",
+                "letter",
+                "candle",
+                "蜡烛",
+                "cigar",
+                "雪茄",
+            )
             if noun in prop.casefold()
         )
     ]
@@ -6884,7 +7070,8 @@ def _restore_named_props(spec: PagePanelSpec) -> bool:
             count=1,
         )
         return True
-    shot.action = f"{current.rstrip(' .')}, beside the {prop}".strip(" ,")
+    restored = "a lit cigar" if re.search(r"(?i)cigar|雪茄", prop) else prop
+    shot.action = f"{current.rstrip(' .')}, beside the {restored}".strip(" ,")
     return True
 
 
@@ -8005,6 +8192,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             raise ValueError(f"{spec.panel_id}: incomplete source shot; replan before use")
         if grounding.dedupe_panel_identities(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _sanitize_panel_letter_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_planned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if grounding.dedupe_panel_identities(state, spec):
@@ -8043,7 +8232,11 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _collapse_singular_present_mother(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _sanitize_panel_letter_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_named_props(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_stated_key_props(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prune_context_cast_pollution(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -8156,10 +8349,13 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_unrenderable_micro_details(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_ungrounded_undepicted_cast(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if spec.characters and _sync_resolved_cast_into_plan(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _align_plan_chars_with_resolved_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -8548,6 +8744,179 @@ def _review_person(
             sole=len(shot.people) == 1,
         )
     return person
+
+
+def _resolve_shot_appearance(
+    state: AgentState, shot: ShotDecision | None, spec: PagePanelSpec | None = None
+) -> ShotDecision | None:
+    """Copy a shot with the same resolved hair/outfit/face/stage/age the prompt uses."""
+    if shot is None:
+        return None
+    if not shot.people:
+        return shot
+    _sync_bible_hair_locks(state)
+    moment = _shot_moment(shot, spec)
+    sole = len(shot.people) == 1
+    people = {
+        name: _with_bible_anchors(state, name, person, moment=moment, sole=sole)
+        for name, person in shot.people.items()
+    }
+    return shot.model_copy(update={"people": people})
+
+
+_HAIR_LONG_RE = re.compile(r"(?i)\blong\b|长发|长头发")
+_HAIR_SHORT_RE = re.compile(r"(?i)\bshort\b|短发")
+_ADULT_HAIR_STAGE_RE = re.compile(r"^(?:adult|default|elder)(?:@|$)", re.I)
+
+
+def _source_grew_hair_not_long(source: str) -> bool:
+    blob = source or ""
+    return "长了一头" in blob and "长发" not in blob and "长头发" not in blob
+
+
+def _rewrite_mistranslated_long_hair(hair: str) -> str:
+    cleaned = re.sub(r"(?i)\blong\b", "short", hair or "")
+    return repair_look_prose(cleaned)
+
+
+def _row_hair_evidence(row: BibleCharacter) -> str:
+    quotes = (row.stage_evidence or {}).get("hair") or {}
+    if isinstance(quotes, dict):
+        return " ".join(str(value) for value in quotes.values() if value)
+    return str(quotes or "")
+
+
+def _sync_row_hair_locks(row: BibleCharacter, source: str) -> None:
+    male = (row.gender or "") == "male"
+    evidence = _row_hair_evidence(row)
+    grew_not_long = _source_grew_hair_not_long(evidence) or (
+        _source_grew_hair_not_long(source)
+        and "长发" not in evidence
+        and "长头发" not in evidence
+        and (row.narrative_function or "") in {"letter_reader", "writer", ""}
+        and male
+    )
+    if male and grew_not_long:
+        if row.hair_lock and _HAIR_LONG_RE.search(row.hair_lock):
+            row.hair_lock = _rewrite_mistranslated_long_hair(row.hair_lock)
+        row.stage_hair = {
+            key: (
+                _rewrite_mistranslated_long_hair(value)
+                if value and _HAIR_LONG_RE.search(value)
+                else value
+            )
+            for key, value in (row.stage_hair or {}).items()
+        }
+    lock = row.hair_lock or ""
+    lock_short = bool(_HAIR_SHORT_RE.search(lock))
+    lock_long = bool(_HAIR_LONG_RE.search(lock))
+    synced = dict(row.stage_hair or {})
+    for key, value in list(synced.items()):
+        if not value or not _ADULT_HAIR_STAGE_RE.search(str(key)):
+            continue
+        stage_long = bool(_HAIR_LONG_RE.search(value))
+        stage_short = bool(_HAIR_SHORT_RE.search(value))
+        if lock_short and stage_long:
+            synced[key] = _rewrite_mistranslated_long_hair(value)
+        elif lock_long and stage_short:
+            synced[key] = re.sub(r"(?i)\bshort\b", "long", value)
+        elif lock and (stage_long or stage_short) and lock_short != stage_short:
+            synced[key] = lock
+    row.stage_hair = {key: value for key, value in synced.items() if value}
+
+
+def _sync_bible_hair_locks(state: AgentState) -> None:
+    source = ""
+    try:
+        source = state.read_text() or state.source_text or ""
+    except Exception:  # noqa: BLE001 — source may be unavailable in unit fixtures
+        source = state.source_text or ""
+    for row in state.bible.values():
+        _sync_row_hair_locks(row, source)
+
+
+_GENERIC_CAST_LABELS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "her",
+    "his",
+    "she",
+    "him",
+    "man",
+    "woman",
+    "person",
+}
+
+
+def _cast_person_depicted(state: AgentState, spec: PagePanelSpec, name: str, action: str) -> bool:
+    if (
+        grounding.depicted_role(name, action) == "offscreen"
+        or grounding._explicitly_absent(name, action)
+        or _person_labels_absent(state, name, action)
+    ):
+        return False
+    if mentions(action, name) or grounding.depicted_role(name, action) == "subject":
+        return True
+    for label in _planned_labels(state, name):
+        token = (label or "").strip()
+        if not token or token.casefold() in _GENERIC_CAST_LABELS:
+            continue
+        if token.isascii() and len(token) < 4:
+            continue
+        if _label_in_action(token, action):
+            return True
+    if _function_role_in_action(state, name, action):
+        return True
+    if _generic_actor_shows_person(state, spec, name, action):
+        return True
+    narrator = grounding._narrator_bible_name(state)
+    if name == narrator and _narrator_depicted_in_action(state, spec, action):
+        return True
+    return False
+
+
+def _person_has_evidence(state: AgentState, spec: PagePanelSpec, name: str) -> bool:
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    if name in (shot.person_evidence or {}):
+        return True
+    index = grounding._name_index(state)
+    canonical = grounding._canonical_name(name, index) or name
+    if canonical in (shot.person_evidence or {}):
+        return True
+    for key in shot.person_evidence or {}:
+        bound = grounding._canonical_name(key, index) or key
+        if bound == canonical or bound == name:
+            return True
+    return False
+
+
+def _drop_ungrounded_undepicted_cast(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop extras with no person_evidence and no depiction when another person is kept."""
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) < 2 or not shot.person_evidence:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    kept = {
+        name
+        for name in shot.people
+        if _person_has_evidence(state, spec, name)
+        or _cast_person_depicted(state, spec, name, action)
+        or _grounded_evidence_keeps(state, spec, name)
+    }
+    if not kept:
+        return False
+    dropped = [name for name in list(shot.people) if name not in kept]
+    if not dropped:
+        return False
+    for name in dropped:
+        _drop_shot_person(spec, name)
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    return True
 
 
 def _with_bible_anchors(
@@ -9621,6 +9990,25 @@ def _stationery_script_complaint(text: str) -> bool:
     return _cursive_only_readable_complaint(blob)
 
 
+def _visible_hands_hold_prop(report: PanelReview, inspection: PixelInspection) -> bool:
+    blob = " ".join(
+        part
+        for part in (
+            report.visible_action,
+            report.note,
+            *(person.action for person in report.visible_people),
+            *(person.name for person in report.visible_people),
+            *inspection.defects,
+        )
+        if part
+    )
+    hands = bool(re.search(r"(?i)\bhands?\b|手", blob))
+    prop = bool(
+        _PROP_FOCUS_RE.search(blob) or re.search(r"(?i)\b(?:letter|envelope|paper|page)\b", blob)
+    )
+    return hands and prop
+
+
 def _hands_only_panel(spec: PagePanelSpec | None, *texts: str) -> bool:
     parts = list(texts)
     if spec is not None:
@@ -9637,6 +10025,8 @@ def _hands_only_panel(spec: PagePanelSpec | None, *texts: str) -> bool:
         )
     blob = " ".join(part for part in parts if part)
     if spec is not None and _explicit_extreme_close_action(spec) and _hands_only_frame(blob):
+        return True
+    if spec is not None and _prop_focus_extreme_close(spec):
         return True
     return hands_only_shot(*parts) or _inset_hand_only(blob) or _hand_detail_closeup(blob)
 
@@ -9741,6 +10131,12 @@ def _hands_only_review_noise(text: str) -> bool:
         return True
     if re.search(
         r"\b(?:no face|missing (?:named|face)|not visible|unknown)\b",
+        blob,
+    ):
+        return True
+    if re.search(
+        r"(?i)no person is visible|named adult person beside the letter|"
+        r"depicted cast is not supported",
         blob,
     ):
         return True
@@ -10277,9 +10673,9 @@ _EXPLICIT_EXTREME_CLOSE = re.compile(
     r"|\b(?:the )?(?:mother'?s |her |his )?faces? (?:is|are) not visible\b"
 )
 _NAMED_PROP = re.compile(
-    r"(?i)\b(?:(?:blue|crystal|white|lit)\s+)*(?:crystal\s+)?(?:vases?|envelopes?|candles?)\b"
+    r"(?i)\b(?:(?:blue|crystal|white|lit)\s+)*(?:crystal\s+)?(?:vases?|envelopes?|candles?|cigars?)\b"
     r"|\bletters?\b(?!\s+writer)"
-    r"|蓝色的?水晶花瓶|花瓶|信封|蜡烛"
+    r"|蓝色的?水晶花瓶|花瓶|信封|蜡烛|雪茄"
 )
 _ORPHAN_PROP_PRONOUN = re.compile(
     r"(?i)\b(?:near|beside|by|on|onto|with|toward|towards|to|at)\s+(?:it|them|this|that)\b"
@@ -10538,6 +10934,8 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     text = f"{spec.action} {shot.action} {spec.setting_ref}"
     if _hands_only_frame(text):
         return True
+    if _prop_focus_extreme_close(spec, shot):
+        return True
     if _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", text)):
         return False
     return True
@@ -10557,6 +10955,8 @@ def _action_shows_person(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         # An empty planned cast does not inherit a narrator or a face mentioned
         # only as part of an object detail. A named person or a requested hand stays.
         return depicted
+    if _prop_focus_extreme_close(spec, shot):
+        return True
     if _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", action)) or body_part_visible(action):
         return True
     if _PERSON_IN_ACTION.search(action) or named:
@@ -10569,6 +10969,8 @@ def _action_shows_person(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
 
 def _scenery_close_up(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """Object, detail, or empty-cast close-ups with no depicted person."""
+    if _prop_focus_extreme_close(spec, shot) and (spec.characters or shot.people):
+        return False
     if _action_shows_person(state, spec, shot):
         return False
     tokens = _effective_camera_tokens(spec)
@@ -10600,6 +11002,8 @@ def _prune_undepicted_people(state: AgentState, spec: PagePanelSpec) -> bool:
     """Drop off-screen people when the drawable action shows no person."""
     shot = spec.shot_decision
     if shot is None or not shot.people:
+        return False
+    if _prop_focus_extreme_close(spec, shot):
         return False
     if _action_shows_person(state, spec, shot):
         return False
@@ -11005,6 +11409,9 @@ def _neutralize_paper_closeup_text(text: str) -> str:
     cleaned = text or ""
     if not cleaned:
         return cleaned
+    sanitized = _sanitize_legible_letter_action(cleaned)
+    quoted_ink = sanitized != cleaned
+    cleaned = sanitized or cleaned
     demanded = bool(
         re.search(
             r"(?i)\b(?:salutation|legible|top line of the first page|handwritten chinese)\b",
@@ -11013,6 +11420,8 @@ def _neutralize_paper_closeup_text(text: str) -> str:
     )
     cleaned = _HANDWRITING_LINE_RE.sub(" ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;:.")
+    if quoted_ink:
+        return cleaned
     if demanded and _BLANK_CREAM_PAPER_CLOSEUP not in cleaned:
         cleaned = f"{cleaned} {_BLANK_CREAM_PAPER_CLOSEUP}".strip()
     return cleaned
@@ -11064,18 +11473,20 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         framed_action = _strip_wide_closeup_rules(framed_action) or framed_action
     face_focus = _cast_wants_face_focus(shot, framed_action)
     wide = _wide_or_establishing(spec)
+    hands_on_prop = _prop_focus_extreme_close(spec, shot) and bool(shot.people or spec.characters)
     hands_only = (
         (not wide)
         and (not face_focus)
         and (
-            _hands_only_frame(framed_action)
+            hands_on_prop
+            or _hands_only_frame(framed_action)
             or _inset_hand_only(framed_action)
             or _hand_detail_closeup(framed_action)
             or (_detail_frame(spec) and body_part_visible(framed_action) and not _face_shot(spec))
         )
     )
     object_crop = _object_detail_crop(spec, shot) or scenery or hands_only
-    hands_crop = object_crop and (body_part_visible(framed_action) or hands_only)
+    hands_crop = object_crop and (body_part_visible(framed_action) or hands_only or hands_on_prop)
     moment = _shot_moment(shot, spec)
     sole = len(shot.people) == 1
     if not object_crop or hands_crop:
@@ -11164,6 +11575,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             spec.action or action,
         )
     action = _preserve_action_clause(action, spec.action or action)
+    action = _keep_stated_key_props(action, spec)
+    drawn_action = _keep_stated_key_props(drawn_action, spec)
     empty_cast = not shot.people
     action = _scenery_safe_scene_text(action, empty_cast=empty_cast)
     setting = _scenery_safe_scene_text(setting, empty_cast=empty_cast)
@@ -11180,7 +11593,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             f"{drawn_action} {action}",
         )
     )
-    if object_crop and not hands_crop and not person_pose:
+    if hands_on_prop:
+        parts.append(_HANDS_PROP_CLOSEUP_RULE)
+        if shot.people:
+            parts.append(_people_constraint(shot, tags, action))
+    elif object_crop and not hands_crop and not person_pose:
         parts.append("no people, no figures in frame; scenery only")
     else:
         parts.append(_people_constraint(shot, tags, action))
@@ -11259,9 +11676,17 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(deathbed)
     if _tight_close_shot(spec) and _UNDIVIDED_FRAME not in parts:
         parts.append(_UNDIVIDED_FRAME)
-    if _paper_closeup_shot(spec) and _UNREADABLE_PAPER_CLOSEUP not in parts:
+    written_letter = _written_letter_shot(spec)
+    if _paper_closeup_shot(spec) and written_letter:
+        if _WRITTEN_LETTER_INK_RULE not in parts:
+            parts.append(_WRITTEN_LETTER_INK_RULE)
+    elif _paper_closeup_shot(spec) and _UNREADABLE_PAPER_CLOSEUP not in parts:
         parts.append(_UNREADABLE_PAPER_CLOSEUP)
-    if _paper_closeup_shot(spec) and _BLANK_CREAM_PAPER_CLOSEUP not in " ".join(parts):
+    if (
+        _paper_closeup_shot(spec)
+        and not written_letter
+        and _BLANK_CREAM_PAPER_CLOSEUP not in " ".join(parts)
+    ):
         if re.search(
             r"(?i)\b(?:salutation|legible|top line of the first page|handwritten chinese)\b",
             f"{spec.action or ''} {shot.action or ''}",
@@ -13268,7 +13693,7 @@ def _clean_bible_lock(field: str, value: str, style_guide: str = "") -> str:
         return ""
     cleaned = strip_transient_look(field, text)
     english = _english_identity_look(cleaned)
-    return english or cleaned
+    return repair_look_prose(english or cleaned)
 
 
 def _sanitize_bible_looks(state: AgentState) -> None:
@@ -13484,6 +13909,14 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             )
             if grounded:
                 row.outfit_lock = grounded
+        row.face_lock = repair_look_prose(row.face_lock)
+        row.stage_faces = {
+            key: repair_look_prose(value) for key, value in (row.stage_faces or {}).items() if value
+        }
+        _sync_row_hair_locks(
+            row,
+            (state.read_text() if hasattr(state, "read_text") else "") or state.source_text or "",
+        )
     _collapse_singleton_narrator_rows(state)
     _collapse_alias_owned_rows(state)
     _drop_canonical_row_aliases(state)
@@ -15322,8 +15755,25 @@ async def _compare_art(
     camera.action = drawn_action
     camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
+    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
+        blank = False
     camera.blank_paper = blank
-    inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
+    inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
+    inspect_camera.blank_paper = blank
+    inspection = await inspect_panel(
+        chat, image, inspect_camera, inventory, state=state, reserve=reserve
+    )
+    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if "marks on a required blank surface" not in (defect or "").casefold()
+        ]
+        report.issues = [
+            issue
+            for issue in report.issues
+            if "marks on a required blank surface" not in (issue or "").casefold()
+        ]
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
     clock_context = (
@@ -15580,6 +16030,15 @@ async def _compare_art(
         inspection.cast_supported = True
         inspection.people_match = True
         inspection.observations_match = True
+    hands_hold_prop = _visible_hands_hold_prop(report, inspection)
+    if (hands_crop or _prop_focus_extreme_close(spec)) and hands_hold_prop:
+        inspection.defects = [
+            defect for defect in inspection.defects if not _hands_only_review_noise(defect)
+        ]
+        report.issues = [issue for issue in report.issues if not _hands_only_review_noise(issue)]
+        inspection.cast_supported = True
+        inspection.people_match = True
+        report.missing_named = False
     if hands_crop and not inspection.defects:
         inspection.cast_supported = True
         inspection.people_match = True
@@ -15716,10 +16175,32 @@ async def _compare_art(
         report.latin_handwriting = False
     if stationery and not inspection.readable_text:
         report.latin_handwriting = False
-    if inspection.handwriting is not None:
-        if camera.blank_paper:
-            defects.add("blank_surface_marks")
-            issues.append("marks on a required blank surface")
+    written_ink_page = _written_letter_shot(spec) or _handwritten_ink_page(spec)
+    if written_ink_page:
+        issues[:] = [
+            issue
+            for issue in issues
+            if "marks on a required blank surface" not in (issue or "").casefold()
+        ]
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if "marks on a required blank surface" not in (defect or "").casefold()
+        ]
+        if not inspection.readable_text and not report.readable_text:
+            issues[:] = [
+                issue
+                for issue in issues
+                if "readable text in unlettered art" not in (issue or "").casefold()
+            ]
+            report.issues = [
+                issue
+                for issue in report.issues
+                if "readable text in unlettered art" not in (issue or "").casefold()
+            ]
+    elif inspection.handwriting is not None and camera.blank_paper:
+        defects.add("blank_surface_marks")
+        issues.append("marks on a required blank surface")
     if (
         report.latin_handwriting
         and _cjk_source(state)

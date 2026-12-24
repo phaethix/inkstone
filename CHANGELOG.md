@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Prompt and review share one resolved hair/outfit, letter close-ups stop
+  contradicting themselves, redraws keep stated props, and unevidenced extras
+  drop.** The image prompt, reviewer, and inspector all read the same resolved
+  per-panel hair, outfit, face, stage, and age after `stage_hair` is synced
+  with `hair_lock`. Male early-1900s hair is not stored as `long` when the
+  Chinese source says `长了一头` without `长发`/`长头发`. An `extreme_close`
+  prop or hands shot asks for hands and the prop, not scenery-only, and review
+  does not fail cast for a missing face when hands hold the prop. A written
+  letter keeps abstract illegible ink, quoted `legible` lines are rewritten
+  before drawing, and review never treats that page as a required blank
+  surface. Redraw corrections keep every key prop named in `action` /
+  `sd.action`, including a lit cigar. A planned extra with no
+  `person_evidence` and no depiction in the action is dropped. Bible look
+  sanitizing repairs leftover punctuation instead of leaving broken fragments
+  such as `-to-` or `He is,`.
 - **Grounded person-evidence cast stays in the shot, bereaved mothers stay
   adult, written letters keep illegible ink, and dangling bible placeholders
   are stripped.** A character with grounded `person_evidence` who is visibly
