@@ -4945,9 +4945,10 @@ def youth_stage_from_cues(
         if band in {"child", "teen"}:
             return band
     teen_cue = bool(_TEEN_YOUTH_CUE.search(blob))
+    # 女儿/daughter is a relationship word, not a child-age cue. The canonical
+    # narrator name 瘦小的女儿 must not downgrade a planned @teen to child.
     child_cue = bool(
-        _CHILD_YOUTH_CUE.search(blob)
-        or re.search(r"(?i)\b(?:boy|son|daughter)\b|儿子|女儿|男孩", blob)
+        _CHILD_YOUTH_CUE.search(blob) or re.search(r"(?i)\b(?:boy|son)\b|儿子|男孩", blob)
     )
     if teen_cue:
         return "teen"
@@ -4977,9 +4978,20 @@ def keep_youth_cues_stage(
     if adult_stage_locked(state, name, person, spec):
         return False
     wanted = youth_stage_from_cues(state, spec, name, person, shot=shot)
+    index = _name_index(state)
+    canonical = _canonical_name(name, index) or name
+    planned = _planned_stages(spec, index).get(canonical) or _planned_stages(spec, index).get(name)
+    timeline = _panel_timeline(spec, shot)
+    if person.age is not None:
+        band = stage_for_grounded_age(person.age)
+        if band not in {"child", "teen"}:
+            return False
+        wanted = band
+    elif timeline == "past" and planned == "teen":
+        wanted = "teen"
+    elif timeline == "past" and planned == "child":
+        wanted = "teen" if _tween_teen_holds(spec, person, wanted) else "child"
     if wanted not in {"child", "teen"}:
-        return False
-    if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
         return False
     changed = False
     if person.stage != wanted:
@@ -5186,6 +5198,34 @@ def keep_grounded_young_stage(
     return True
 
 
+_TWEEN_TEEN_HOLD = re.compile(
+    r"(?i)\b(?:thirteen|fourteen|fifteen|13|14|15)(?:-year-old)?\b"
+    r"|\b(?:teen|schoolgirl)\b|女孩|十三岁|13\s*[–-]\s*15"
+)
+
+
+def _tween_teen_holds(spec: PagePanelSpec, person: PanelPerson, youth_wanted: str = "") -> bool:
+    """A resolved teen may stay teen when a 13–15 cue supports that tween stage."""
+    if person.stage != "teen":
+        return False
+    if person.age is not None:
+        return 11 <= person.age <= 15
+    if youth_wanted == "teen":
+        return True
+    blob = " ".join(
+        part
+        for part in (
+            spec.action,
+            spec.source_beat,
+            spec.shot_decision.action if spec.shot_decision is not None else "",
+            person.label,
+            person.face,
+        )
+        if part
+    )
+    return bool(_TWEEN_TEEN_HOLD.search(blob))
+
+
 def keep_planned_young_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
@@ -5202,7 +5242,8 @@ def keep_planned_young_stage(
     if not _young_stage_holds(state, canonical, planned):
         return False
     changed = False
-    if person.stage != planned:
+    tween_keep = planned == "child" and _tween_teen_holds(spec, person)
+    if person.stage != planned and not tween_keep:
         person.stage = planned
         changed = True
     if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:
@@ -5234,7 +5275,8 @@ def keep_past_young_stage(
     if young not in {"child", "teen"} or planned in {"adult", "elder"}:
         return False
     changed = False
-    if person.stage != young:
+    tween_keep = young == "child" and _tween_teen_holds(spec, person)
+    if person.stage != young and not tween_keep:
         person.stage = young
         changed = True
     if person.age is not None and stage_for_grounded_age(person.age) not in {"child", "teen"}:

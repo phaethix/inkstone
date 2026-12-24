@@ -2075,7 +2075,10 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
                 "distant anonymous background figures may appear as public atmosphere; "
                 "no other foreground or focal people"
             )
-        return "the only people in the image are: " + named
+        only = "the only people in the image are: " + named
+        if len(shot.people) == 1:
+            return only + ". " + _NO_SECOND_PERSON
+        return only
     if (
         body_part_visible(framed)
         or staged_figure_count(framed)
@@ -5754,6 +5757,9 @@ def _stage_grieving_mother_adult(state: AgentState, spec: PagePanelSpec) -> bool
     shot = spec.shot_decision
     if shot is None or not shot.people:
         return False
+    timeline = grounding._panel_timeline(spec, shot)
+    if timeline != "present":
+        return False
     blob = " ".join(part for part in (spec.action, shot.action, spec.source_beat) if part)
     if not _GRIEVING_MOTHER_SCENE.search(blob) and not _BED_CHILD_ACTION.search(blob):
         return False
@@ -5778,6 +5784,99 @@ def _stage_grieving_mother_adult(state: AgentState, spec: PagePanelSpec) -> bool
             changed = True
         elif "mourning" not in outfit and "dark" not in outfit:
             person.outfit = _MOURNING_OUTFIT
+            changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+def _honor_planned_cast_stages(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Keep resolved_cast on the explicit plan_chars stage prompt and review share."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    timeline = grounding._panel_timeline(spec, shot)
+    blob = " ".join(part for part in (spec.action, shot.action, spec.source_beat) if part)
+    grieving_present = timeline == "present" and (
+        bool(_GRIEVING_MOTHER_SCENE.search(blob)) or bool(_BED_CHILD_ACTION.search(blob))
+    )
+    index = grounding._name_index(state)
+    planned_map = grounding._planned_stages(spec, index)
+    changed = False
+    inset = _inset_hand_only(f"{spec.action or ''} {shot.action or ''}")
+    for name, person in shot.people.items():
+        canonical = grounding._canonical_name(name, index) or name
+        planned = planned_map.get(canonical) or planned_map.get(name) or ""
+        if inset:
+            continue
+        if grieving_present and _grieving_mother_name(state, name):
+            wanted = "adult"
+        else:
+            if person.age is not None:
+                band = grounding.stage_for_grounded_age(person.age)
+                if band and planned and band != planned:
+                    tween_pair = {band, planned} <= {"child", "teen"}
+                    if not tween_pair:
+                        continue
+                    if band == "child":
+                        wanted = "child"
+                    elif planned == "child" and band == "teen":
+                        wanted = "teen"
+                    else:
+                        wanted = band
+                    if person.stage != wanted:
+                        person.stage = wanted
+                        changed = True
+                    continue
+            if grounding.action_stage_override(state, spec, name, shot=shot) == "adult":
+                continue
+            if timeline == "present" and planned in {"child", "teen"}:
+                continue
+            if planned == "teen" and timeline == "past":
+                wanted = "teen"
+            elif planned == "child" and timeline == "past":
+                tween_cue = bool(
+                    re.search(
+                        r"女孩|十三|13\s*[–-]\s*15|\b(?:teen|schoolgirl)\b",
+                        f"{name} {person.label or ''} {person.face or ''}",
+                    )
+                )
+                tween = _tween_schoolgirl_stage(spec, person) and (
+                    person.stage == "teen"
+                    or (person.age is not None and 13 <= person.age <= 15)
+                    or tween_cue
+                )
+                wanted = "teen" if tween else "child"
+            elif planned in {"adult", "elder"}:
+                youth_hold = timeline == "past" and (
+                    grounding._row_is_young(state, name)
+                    or grounding.youth_stage_from_cues(state, spec, name, person, shot=shot)
+                    in {"child", "teen"}
+                    or bool(grounding._past_young_stage(state, name, timeline))
+                )
+                if planned == "adult" and youth_hold and person.stage in {"child", "teen"}:
+                    continue
+                wanted = planned
+            else:
+                continue
+        if person.stage != wanted:
+            person.stage = wanted
+            if wanted in {"child", "teen"} and person.age is not None:
+                if grounding.stage_for_grounded_age(person.age) not in {"child", "teen"}:
+                    person.age = None
+            if wanted in {"adult", "elder"} and person.age is not None:
+                if grounding.stage_for_grounded_age(person.age) in {"child", "teen"}:
+                    person.age = None
+            changed = True
+            _align_stage_outfit(state, name, person)
+        face = (person.face or "").casefold()
+        if wanted == "teen" and "child facial" in face:
+            person.face = _YOUTH_STAGE_FACE["teen"]
+            changed = True
+        elif wanted == "child" and "teen facial" in face:
+            person.face = _YOUTH_STAGE_FACE["child"]
             changed = True
     if changed:
         spec.resolved_cast = {
@@ -5901,6 +6000,111 @@ def _prefer_full_planned_action(spec: PagePanelSpec) -> bool:
     ):
         return False
     shot.action = planned
+    return True
+
+
+def _planned_face_action(spec: PagePanelSpec | None) -> bool:
+    """True when the planned action asks for eyes, face, mouth, or expression."""
+    if spec is None:
+        return False
+    planned = spec.action or ""
+    cleaned = _NEGATED_FACE.sub(" ", planned)
+    return bool(_FACE_FOCUS_WORDS.search(cleaned))
+
+
+def _restore_planned_face_action(spec: PagePanelSpec) -> bool:
+    """Keep a planned facial reaction instead of a collapsed hands-only crop."""
+    shot = spec.shot_decision
+    if shot is None or not _planned_face_action(spec):
+        return False
+    planned = (spec.action or "").strip()
+    current = (shot.action or "").strip()
+    if not planned or planned == current:
+        return False
+    collapsed = bool(
+        hands_only_shot(current)
+        or _HANDS_ONLY_FRAME.search(current)
+        or _NEGATED_FACE.search(current)
+        or not _FACE_FOCUS_WORDS.search(_NEGATED_FACE.sub(" ", current))
+    )
+    if not collapsed:
+        return False
+    shot.action = planned
+    return True
+
+
+def _clause_names_uncast_person(
+    state: AgentState, spec: PagePanelSpec, sole: str, clause: str
+) -> bool:
+    """True when a clause stages a person who is not the sole resolved cast member."""
+    blob = clause or ""
+    if not blob:
+        return False
+    index = grounding._name_index(state)
+    sole_canonical = grounding._canonical_name(sole, index) or sole
+    for name, role in _person_texts(state):
+        canonical = grounding._canonical_name(name, index) or name
+        if canonical == sole_canonical or name == sole:
+            continue
+        if mentions(blob, name) or name.casefold() in blob.casefold():
+            return True
+        role_text = (role or "").strip()
+        if len(role_text) >= 4 and role_text.casefold() in blob.casefold():
+            if role_text.casefold() not in {
+                (bible_row(state, sole).role if bible_row(state, sole) is not None else ""),
+                sole,
+            }:
+                return True
+    if _UNCAST_FIGURE.search(blob):
+        sole_row = bible_row(state, sole)
+        sole_blob = " ".join(
+            part
+            for part in (
+                sole,
+                sole_row.role if sole_row is not None else "",
+                sole_row.identity_line if sole_row is not None else "",
+            )
+            if part
+        ).casefold()
+        figure = _UNCAST_FIGURE.search(blob)
+        token = (figure.group(0) if figure else "").casefold()
+        if token and token not in sole_blob and "novelist" not in sole_blob:
+            if "elderly" in token or "old man" in token or "老年人" in token:
+                return True
+            if "novelist" in token or "小说家" in token:
+                return True
+    return False
+
+
+def _strip_uncast_from_action(state: AgentState, spec: PagePanelSpec, text: str) -> str:
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) != 1 or not (text or "").strip():
+        return text
+    sole = next(iter(shot.people))
+    clauses = [part.strip() for part in re.split(r"(?<=[.;。；])\s*", text) if part.strip()]
+    if len(clauses) <= 1:
+        if _clause_names_uncast_person(state, spec, sole, text):
+            cleaned = _UNCAST_FIGURE.sub(" ", text)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+            return cleaned or text
+        return text
+    kept = [
+        clause for clause in clauses if not _clause_names_uncast_person(state, spec, sole, clause)
+    ]
+    cleaned = " ".join(kept).strip()
+    return cleaned or text
+
+
+def _strip_uncast_sole_cast_action(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A one-person cast must not keep an uncast second face in the shot action."""
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) != 1:
+        return False
+    current = shot.action or ""
+    cleaned = _strip_uncast_from_action(state, spec, current)
+    if cleaned == current:
+        return False
+    shot.action = cleaned
     return True
 
 
@@ -6579,7 +6783,11 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_planned_letter_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_planned_face_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prefer_full_planned_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _strip_uncast_sole_cast_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _rebind_letter_narrator(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -6618,13 +6826,21 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             if grounding.keep_adult_only_stage(state, name, person) and not past_planned_young:
                 kept_young = True
             elif past_planned_young and person.stage != planned_stage:
-                person.stage = planned_stage
-                if person.age is not None and grounding.stage_for_grounded_age(person.age) not in {
-                    "child",
-                    "teen",
-                }:
-                    person.age = None
-                kept_young = True
+                tween_keep = (
+                    planned_stage == "child"
+                    and person.stage == "teen"
+                    and _tween_schoolgirl_stage(spec, person)
+                )
+                if not tween_keep:
+                    person.stage = planned_stage
+                    if person.age is not None and grounding.stage_for_grounded_age(
+                        person.age
+                    ) not in {
+                        "child",
+                        "teen",
+                    }:
+                        person.age = None
+                    kept_young = True
             if grounding.keep_past_girl_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
             if grounding.keep_youth_cues_stage(state, spec, spec.shot_decision, name, person):
@@ -6669,6 +6885,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _restore_adult_locked_looks(state, spec, spec.shot_decision):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _stage_grieving_mother_adult(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _honor_planned_cast_stages(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _strip_uncast_sole_cast_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _clear_empty_of_people_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -6858,23 +7078,26 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             changed = True
         if grounding.keep_grounded_young_stage(state, spec, shot, name, person):
             changed = True
-        if grounding.keep_adult_only_stage(state, name, person):
+        planned_stage = grounding._planned_stages(spec, index).get(name)
+        past_planned_young = (timeline == "past") and planned_stage in {"child", "teen"}
+        if grounding.keep_adult_only_stage(state, name, person) and not past_planned_young:
             changed = True
         if grounding.keep_past_girl_stage(state, spec, shot, name, person):
             changed = True
         if grounding.keep_youth_cues_stage(state, spec, shot, name, person):
             changed = True
-        if grounding.adult_stage_locked(state, name, person, spec) and person.stage in {
-            "child",
-            "teen",
-            "elder",
-            "",
-        }:
+        if (
+            grounding.adult_stage_locked(state, name, person, spec)
+            and person.stage in {"child", "teen", "elder", ""}
+            and not past_planned_young
+        ):
             if not _own_elder_identity(state, name):
                 person.stage = "adult"
                 changed = True
-        if grounding.action_stage_override(state, spec, name, shot=shot) == "adult" and (
-            person.stage in {"child", "teen", ""}
+        if (
+            grounding.action_stage_override(state, spec, name, shot=shot) == "adult"
+            and person.stage in {"child", "teen", ""}
+            and not past_planned_young
         ):
             person.stage = "adult"
             if person.age is not None and grounding.stage_for_grounded_age(person.age) in {
@@ -8108,6 +8331,8 @@ def _hands_only_panel(spec: PagePanelSpec | None, *texts: str) -> bool:
     if spec is not None:
         if _wide_or_establishing(spec):
             return False
+        if _planned_face_action(spec):
+            return False
         parts.extend(
             (
                 spec.action,
@@ -8201,6 +8426,10 @@ def _hands_only_review_noise(text: str) -> bool:
             "outfit not observed",
             "unconfirmed visible outfit",
             "outfit portrait",
+            "stage not confirmed",
+            "age not observed",
+            "hair not observed",
+            "face not observed",
         )
     ):
         return True
@@ -8674,7 +8903,19 @@ _INSET_HAND_SHOT = re.compile(
     r"\b(?:woman|man|mother|father)(?:['’]s)\s+hands?\b|"
     r"女人的手|母亲的手)"
 )
-_FACE_FOCUS_WORDS = re.compile(r"(?i)\b(?:eyes?|face|gaze|expressions?)\b|眼|脸|表情")
+_FACE_FOCUS_WORDS = re.compile(
+    r"(?i)\b(?:eyes?|face|mouth|gaze|expressions?|surprised|soften(?:s|ed)?)\b"
+    r"|眼|眼神|脸|表情|嘴"
+)
+_NO_SECOND_PERSON = (
+    "no second face or other person visible anywhere in the frame, doorway, or peephole"
+)
+_UNCAST_FIGURE = re.compile(
+    r"(?i)\b(?:the face of the famous novelist|famous novelist|"
+    r"imagined elderly man(?: with glasses)?|elderly man(?: with glasses)?|"
+    r"older man|old man)\b"
+    r"|著名小说家|戴眼镜的和蔼可亲的老年人|老年人"
+)
 _CAMERA_FACE_BOILERPLATE = re.compile(
     r"(?i)tight framing on the face, hands, or named object|"
     r"keep faces out of frame unless explicitly shown in the action|"
@@ -9354,6 +9595,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         drawn_setting = _scrub_printed_numbers(drawn_setting) or drawn_setting
     drawn_action = _neutralize_possessive_refs(drawn_action, state, shot)
     drawn_setting = _neutralize_possessive_refs(drawn_setting, state, shot)
+    if len(shot.people) == 1:
+        drawn_action = _strip_uncast_from_action(state, spec, drawn_action)
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = _drawable_scene_text(
         visual_text(neutral(drawn_setting)), spec.setting_ref, setting=True
@@ -9363,6 +9606,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     )
     setting = _neutralize_possessive_refs(setting, state, shot)
     action = _neutralize_possessive_refs(action, state, shot)
+    if len(shot.people) == 1:
+        action = _strip_uncast_from_action(state, spec, action)
     if _paper_date_reading(spec, action):
         action = _scrub_printed_numbers(action) or action
         setting = _scrub_printed_numbers(setting) or setting
@@ -13310,6 +13555,8 @@ def _expected_panel_stage(
     planned = grounding._planned_stages(spec, grounding._name_index(state)).get(name) or ""
     resolved = person.stage or ""
     override = grounding.action_stage_override(state, spec, name, shot=spec.shot_decision)
+    if planned and resolved and planned == resolved:
+        return resolved
     if resolved == "adult" and override == "adult":
         return "adult"
     if resolved == "adult" and _panel_depicts_adult_role(spec, person):
