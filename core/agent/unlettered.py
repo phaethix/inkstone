@@ -26,7 +26,8 @@ _BLANK_SURFACE = re.compile(
     r"(?i)\b(?:blank|unmarked)\b"
     r"|\b(?:no|without)\s+(?:any\s+)?(?:writing|written\s+characters|text|letters|marks)\b"
     r"|\bnothing written\b"
-    r"|空白|没写字|没有字|无字|不写字"
+    r"|\bno signature\b|\bno stamp\b"
+    r"|空白|没写字|没有字|无字|不写字|无署名|没有写上寄信人的地址|连个签名也没有"
 )
 _HANDWRITTEN_MARKS = re.compile(
     r"(?i)\b(?:handwrit(?:ing|ten)|hand-written|scrawled|scribbled|brush strokes?|"
@@ -134,7 +135,7 @@ def art_only(text: str) -> str:
 # Strip the payload before splitting clauses: a dictated string may itself
 # contain commas. Keep physical counts (e.g. a row of five arches) intact.
 _DICTATION = re.compile(
-    r"(?i)\b(?:(?:reads|reading|writes?)\b(?!\s+(?:an?|the)\b)|"
+    r"(?i)\b(?:(?:reads|reading|writes?)\b(?!\s+(?:an?|the|eyes?|face|gaze|expression)\b)|"
     r"(?:says|saying|spells out|printed with|labell?ed|marked|numbered)\b|"
     r"(?:(?:\w+\s+)?line(?: of [^:：,;]+)?|message|handwriting|writing|sign|letter)\s*[:：]|"
     r"(?:displays?|renders?|draws?|shows?|prints?|adds?)\s+(?:the\s+)?"

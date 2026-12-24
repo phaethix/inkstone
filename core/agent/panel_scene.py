@@ -27,6 +27,9 @@ _COLLECTIVE = re.compile(
     r"|(?:背景|远处|无名|一群)*(?:人群|众人|路人们|围观者们|群众)"
 )
 _JOIN = re.compile(r"(?i)[,，(（]|\s+[—–]\s+|\s+(?:with|and|plus|amid|among|alongside)\s+")
+_LEADING_INSET_LABEL = re.compile(
+    r"(?i)^\s*(?:an?\s+)?inset(?:\s+(?:memory|flashback|scene))?\s*[:：-]\s*"
+)
 _ROLE_NOUN = re.compile(
     r"(?i)^(?:friends?|companions?|partners?|men|women|man|woman|boys?|girls?|"
     r"persons?|people|teachers?|doctors?|officers?|narrators?)$"
@@ -41,6 +44,13 @@ def _single_scene(text: str, groups: set[str]) -> str:
     clauses = [c for c in re.split(r"(?<=[.;。；\n])\s*", text) if c.strip()]
     parts = []
     for clause in clauses:
+        labeled = _LEADING_INSET_LABEL.match(clause)
+        if labeled:
+            # "Inset memory:" is a scene label, not a second view. Keep the
+            # visual action that follows it.
+            clause = clause[labeled.end() :].strip()
+            if not clause:
+                continue
         layout = INSET_LAYOUT.search(clause)
         starts = [layout.start()] if layout else []
         if groups:

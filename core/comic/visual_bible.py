@@ -823,6 +823,8 @@ _LETTER_WRITER_MARKERS = (
     "写信人",
     "letter writer",
     "letter-writer",
+    "writes the letter",
+    "writes the letters",
 )
 # Author of a letter, including the possessive form that marker stripping
 # would reduce to a bare "作者". A personal name is not this role.
@@ -831,6 +833,19 @@ _LETTER_AUTHOR_RE = re.compile(
     r"|(?i:\bletter[-\s]writer\b)"
     r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?letters?\b)"
     r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
+    r"|(?i:\bwrites the letters?\b)"
+)
+_ENGLISH_NARRATOR_WRITER_NAMES = frozenset(
+    {
+        "the stranger woman",
+        "the narrator girl",
+        "narrator girl",
+        "narrator",
+    }
+)
+_RELATIONAL_CHILD_RE = re.compile(
+    r"(?i)\b(?:lost|losing)\s+(?:her|his|their)\s+(?:son|daughter|child)\b"
+    r"|\b(?:her|his|their)\s+(?:dead\s+)?(?:son|daughter|child)\b"
 )
 _LETTER_READER_MARKERS = (
     "收信",
@@ -1059,6 +1074,7 @@ def strip_possessive_mentions(text: str) -> str:
         " ",
         text,
     )
+    text = _RELATIONAL_CHILD_RE.sub(" ", text)
     return _POSSESSIVE_MENTION_RE.sub("", text)
 
 
@@ -1231,8 +1247,16 @@ def infer_narrative_function(
         "child",
         "extra",
     }
+    inferred = _infer_narrative_function_from_markers(name=name, role=role)
     if text in allowed:
+        # A grieving mother's stored "child" tag is the dead son, not her stage.
+        if text == "child" and inferred == "letter_writer":
+            return "letter_writer"
         return text
+    return inferred
+
+
+def _infer_narrative_function_from_markers(*, name: str = "", role: str = "") -> str:
     name_blob = strip_possessive_mentions(name)
     # "作家的女邻居" describes the neighbour, not the novelist. Remove the
     # possessive modifier before matching. Letter-author language is read on
@@ -1257,11 +1281,14 @@ def infer_narrative_function(
         return "letter_writer"
     if _blob_has_marker(role_blob, _LETTER_WRITER_MARKERS):
         return "letter_writer"
+    if (name or "").strip().casefold() in _ENGLISH_NARRATOR_WRITER_NAMES:
+        return "letter_writer"
     if _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS):
         return "servant"
     if _blob_has_marker(blob, _PARENT_FUNCTION_MARKERS):
         return "parent"
-    if _blob_has_marker(blob, _CHILD_FUNCTION_MARKERS):
+    child_blob = _RELATIONAL_CHILD_RE.sub(" ", blob)
+    if _blob_has_marker(child_blob, _CHILD_FUNCTION_MARKERS):
         return "child"
     if _blob_has_marker(blob, _LOVE_INTEREST_MARKERS):
         return "love_interest"
@@ -1407,11 +1434,16 @@ _NARRATOR_VARIANT_NAMES = frozenset(
         "letter writer",
         "letter_writer",
         "the unknown woman",
+        "the stranger woman",
+        "the narrator girl",
+        "narrator girl",
     }
 )
 _NARRATOR_KEEP_ORDER = (
     "陌生女人",
     "叙述者",
+    "The Stranger Woman",
+    "The Narrator Girl",
     "十三岁的我",
     "瘦小的女儿",
     "尚未长成的瘦小的女儿",
@@ -1472,11 +1504,14 @@ def narrator_variant_name(name: str) -> bool:
     if not raw:
         return False
     stem = identity_stem(raw) or raw
-    if stem in _NARRATOR_VARIANT_NAMES or raw in _NARRATOR_VARIANT_NAMES:
+    folded_names = {item.casefold() for item in _NARRATOR_VARIANT_NAMES}
+    if stem.casefold() in folded_names or raw.casefold() in folded_names:
         return True
     folded = stem.casefold()
     if "叙述者" in stem or re.search(r"(?i)letter.?writer", folded):
         return "同学" not in stem and "classmate" not in folded
+    if re.search(r"(?i)\bnarrator\b", folded) and "classmate" not in folded:
+        return True
     return bool(re.fullmatch(r"尚未长成的?瘦小的女儿", stem))
 
 
@@ -1930,6 +1965,26 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
             _fold_character_row(state, drop, keep)
             mutated = True
 
+    for key, canon in bible.characters.items():
+        repaired = infer_narrative_function(
+            name=canon.canonical_name or key,
+            role=canon.role,
+            explicit=canon.narrative_function or "",
+        )
+        if repaired == "letter_writer" and canon.narrative_function != "letter_writer":
+            canon.narrative_function = "letter_writer"
+            mutated = True
+        elif (canon.canonical_name or key).strip().casefold() in (
+            _ENGLISH_NARRATOR_WRITER_NAMES
+        ) and (canon.narrative_function or "").strip() in {
+            "",
+            "extra",
+            "child",
+            "protagonist",
+            "narrator",
+        }:
+            canon.narrative_function = "letter_writer"
+            mutated = True
     narrator_keys = [
         key
         for key, canon in bible.characters.items()
@@ -1945,10 +2000,13 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
     if len(narrator_keys) >= 2:
         keep = min(
             narrator_keys,
-            key=lambda key: narrator_keep_rank(
-                bible.characters[key].canonical_name or key,
-                bible.characters[key].narrative_function,
-                len(bible.characters[key].aliases),
+            key=lambda key: (
+                is_placeholder_character_name(bible.characters[key].canonical_name or key),
+                narrator_keep_rank(
+                    bible.characters[key].canonical_name or key,
+                    bible.characters[key].narrative_function,
+                    len(bible.characters[key].aliases),
+                ),
             ),
         )
         for drop in list(narrator_keys):
