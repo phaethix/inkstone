@@ -291,8 +291,8 @@ _STAGED_FIGURE = re.compile(
     r"|人影|身影|剪影"
 )
 _ACTION_BACKGROUND_EXTRAS = re.compile(
-    r"(?i)\b(?:movers?|moving cart|servants|passers[- ]?by|crowd|workers?|"
-    r"passengers?|bystanders?|onlookers?)\b"
+    r"(?i)\b(?:movers?|moving cart|moving van|being carried|servants|passers[- ]?by|"
+    r"crowd|workers?|passengers?|bystanders?|onlookers?)\b"
     r"|搬运夫|搬运|仆人们|路人|人群|工人|乘客"
 )
 _BACKGROUND_EXTRA_LABELS = (
@@ -314,12 +314,13 @@ _PUBLIC_VENUE = re.compile(
     r"(?i)\b(?:station|terminal|concourse|platform|railway|hall|lobby|market|square|"
     r"plaza|street|avenue|alley|courtyard|bridge|harbor|harbour|dock|pier|park|fair|"
     r"festival|arena|stadium|theat(?:er|re)|museum|gallery|airport|depot|bazaar|"
-    r"promenade|foyer|storefront)\b"
+    r"promenade|foyer|storefront|moving van|van)\b"
     r"|车站|站台|月台|大厅|广场|街道|街巷|小巷|巷|庭院|桥|市场|码头|机场|公园|剧场|博物馆|候车"
 )
 _DISTANT_ATMOSPHERE = re.compile(
     r"(?i)\b(?:distant|background|far[- ]off|small figures?|passing|passers[- ]?by|"
-    r"commuters?|pedestrians?|crowd|bystanders?|atmosphere|anonymous|unnamed)\b"
+    r"commuters?|pedestrians?|crowd|bystanders?|atmosphere|anonymous|unnamed|"
+    r"offscreen|tiny|back of the (?:van|cart)|mover)\b"
     r"|远处|背景|路人|行人|人群|无名"
 )
 _FOREGROUND_EXTRA = re.compile(
@@ -330,7 +331,8 @@ _FOREGROUND_EXTRA = re.compile(
 _ATMOSPHERE_DEFECT = re.compile(
     r"(?i)\b(?:distant|background|crowd|passers[- ]?by|commuters?|atmosphere|"
     r"extra (?:people|figures|persons|offscreen persons)|"
-    r"unnamed (?:people|figures|men|women|persons|passers[- ]?by))\b"
+    r"unnamed (?:people|figures|men|women|persons|passers[- ]?by)|"
+    r"offscreen (?:woman|man|person|figure)|back of the (?:van|cart)|mover)\b"
     r"|远处|背景|路人|人群|无名"
 )
 _UNNAMED_GROUP = re.compile(
@@ -345,6 +347,8 @@ _STAGE_CLAIM_DEFECT = re.compile(
     r"|(?:adult|child|teen|elder).{0,24}(?:instead of|rather than).{0,24}"
     r"(?:adult|child|teen|elder|immature))"
     r"|画成了?(?:成年|成人|孩子).{0,16}(?:而不是|不是)|年龄不符|阶段不符"
+    r"|设定为成年.{0,24}画成.{0,24}(?:学龄|女孩|儿童|孩子)"
+    r"|成年陌生女性.{0,40}(?:学龄期女孩|儿童脸型|低个头)"
 )
 
 
@@ -365,7 +369,9 @@ def is_distant_atmosphere(person: VisiblePerson) -> bool:
         return False
     if _DISTANT_ATMOSPHERE.search(blob) or _UNNAMED_GROUP.search(blob):
         return True
-    return person.name.strip().casefold() in _UNKNOWN_PERSON
+    if person.name.strip().casefold() in _UNKNOWN_PERSON:
+        return True
+    return bool(re.search(r"(?i)\boffscreen\b", blob))
 
 
 def atmosphere_defect(defect: str) -> bool:
@@ -471,6 +477,32 @@ def _partial_hand_person(person: VisiblePerson) -> bool:
     return bool(re.search(r"(?i)\b(?:hand|arm|hands|reach)", blob))
 
 
+def _self_accepting_defect(text: str) -> bool:
+    """A reviewer note that confirms a match or only minor ambiguity is not a defect."""
+    blob = text or ""
+    if re.search(
+        r"(?i)\b(?:missing|absent|wrong|contradict|extra person|deformed|illegible)\b",
+        blob,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"(?i)\b(?:matches|acceptable|minor(?:\s+ambiguity)?|not a defect|"
+            r"which matches|as expected)\b",
+            blob,
+        )
+    )
+
+
+def _hands_only_outfit_noise(text: str) -> bool:
+    blob = (text or "").casefold()
+    garment = bool(re.search(r"\b(?:jacket|sleeve|coat|cuff|outfit|wardrobe|tweed)\b", blob))
+    missing = bool(
+        re.search(r"\b(?:missing|absent|not (?:visible|shown|present)|does not show)\b", blob)
+    )
+    return garment and missing
+
+
 def inventory_issues(
     shot: ShotDecision,
     visible: list[VisiblePerson],
@@ -483,7 +515,7 @@ def inventory_issues(
     """Record the cause at each failed check, never infer it from defect prose."""
     if categories is None:
         categories = set()
-    defects = list(inspection.defects)
+    defects = [defect for defect in inspection.defects if not _self_accepting_defect(defect)]
     hands_crop = hands_only_shot(action, shot.action, shot.setting)
     if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
         defects = [
@@ -493,10 +525,8 @@ def inventory_issues(
             not in (defect or "").casefold()
             and "outfit conflict" not in (defect or "").casefold()
             and "visible outfit contradicts" not in (defect or "").casefold()
+            and not _hands_only_outfit_noise(defect)
         ]
-    issues = list(defects)
-    if defects:
-        categories.add("inspection_defects_present")
     framed = [person for person in visible if not is_reflection(person)]
     public_wide = wide_public_shot(shot, action or shot.action, shot.setting)
     seen: dict[str, VisiblePerson] = {}
@@ -556,6 +586,11 @@ def inventory_issues(
         and not unnamed
         and not outsiders
     )
+    if atmosphere_only:
+        defects = [defect for defect in defects if not atmosphere_defect(defect)]
+    issues = list(defects)
+    if defects:
+        categories.add("inspection_defects_present")
     if not inspection.cast_supported and not atmosphere_only:
         categories.add("cast_mismatch")
         issues.append("depicted cast is not supported by the source and framing")
@@ -790,6 +825,10 @@ def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool
     age = _stated_tween_age(person)
     if age is not None and age in _TWEEN_AGES:
         return True
+    if age is None and person.stage in YOUNG and observed in YOUNG:
+        blob = f"{person.label} {person.face} {person.identity}"
+        if re.search(r"(?i)13|14|15|女孩|teen|schoolgirl|thirteen", blob):
+            return True
     return age is None and person.stage == "child" and _peer_tween(peers)
 
 

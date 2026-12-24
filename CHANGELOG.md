@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Stale `@child` plan tags no longer outrank a resolved adult or teen stage,
+  alias cast slots collapse before person tags, and co-present planned people
+  stay in frame.** A grieving adult mother keeps `adult` even when the plan
+  still says `@child`. A 13–15-year-old `女孩` planned `@child` and drawn
+  `teen` is compatible. `Writer R` / `著名作家 R` and `old John` /
+  `老约翰（仆人）` / `butler` dedupe to one person each, and the novelist never
+  inherits age 13. A planned mother or `R` depicted in the action stays in
+  `resolved_cast`. Hands-only letter review ignores a missing jacket sleeve,
+  drops a self-accepting defect note, keeps handwritten-page wording, and
+  strips `mentioned in memory` from outfit locks. Chapter panel IDs stay
+  unique across pages, and a pause summary cannot claim a page was fully
+  drawn and accepted while any panel on that page is not KEEP.
 - **Youth flashbacks keep teen/child stage, identity locks, and classmate
   isolation; timeline citations recover the planned cast.** A 13–15-year-old
   `女孩` is never staged `adult` beside `13–15 features`. Bible merge keeps a

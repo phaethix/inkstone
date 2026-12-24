@@ -809,6 +809,13 @@ _MALE_MARKERS = (
     "stepfather",
     "继父",
     "novelist",
+    "商人",
+    "未婚夫",
+    "fiancé",
+    "fiance",
+    "斐迪南",
+    "Ferdinand",
+    "businessman",
 )
 
 _LETTER_WRITER_MARKERS = (

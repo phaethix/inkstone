@@ -138,12 +138,37 @@ _FIRST_PERSON = re.compile(r"(?<![A-Za-z])I(?:\b|')|我")
 _PANEL_KEY = re.compile(r"[^0-9a-z]+")
 
 
+_WATERMARK_URL = re.compile(r"(?i)(?:https?://|www\.)\S+")
+_WATERMARK_DOMAIN = re.compile(
+    r"(?i)\b(?:[a-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]+\.)+[a-z\uFF21-\uFF3A\uFF41-\uFF5A]{2,}\b"
+)
+_WATERMARK_NOISE = re.compile(r"(?i)\b(?:txt|com|net|org|www)\b")
+
+
+def _watermark_sentence(text: str) -> bool:
+    """Pirated-text host lines are not drawable chapter sentences."""
+    import unicodedata
+
+    line = (text or "").strip()
+    if not line or len(line) > 80:
+        return False
+    normalized = unicodedata.normalize("NFKC", line).casefold()
+    compact = re.sub(r"[^a-z0-9]", "", normalized)
+    return bool(
+        _WATERMARK_URL.search(normalized)
+        or _WATERMARK_DOMAIN.search(normalized)
+        or ("xiaoshuotxt" in compact and _WATERMARK_NOISE.search(normalized))
+        or "xiaoshuotxt" in compact
+    )
+
+
 def _sentences(source: str) -> dict[int, tuple[int, int]]:
     """One-based addresses; keep offsets to recover original internal whitespace."""
     spans = {}
     start = 0
     for end in [*(m.end() for m in _BOUNDARY.finditer(source)), len(source)]:
-        if source[start:end].strip():
+        piece = source[start:end]
+        if piece.strip() and not _watermark_sentence(piece):
             spans[len(spans) + 1] = (start, end)
         start = end
     return spans
@@ -810,6 +835,11 @@ _NOVELIST_CAST_ALIASES = (
     "novelist",
     "writer",
     "the writer",
+    "Writer R",
+    "writer R",
+    "the writer R",
+    "著名作家",
+    "著名作家 R",
     "young novelist",
     "young writer",
     "the man",
@@ -823,6 +853,9 @@ _NARRATOR_CAST_ALIASES = (
     "narrator",
     "我",
     "陌生女人",
+    "陌生女人（叙述者）",
+    "叙述者",
+    "女孩",
     "letter writer",
     "letter_writer",
     "the woman",
@@ -837,6 +870,9 @@ _SERVANT_CAST_ALIASES = (
     "the old servant",
     "servant",
     "John",
+    "old John",
+    "the old John",
+    "Old John",
     "老约翰",
     "仆人",
     "男仆",
@@ -1142,12 +1178,35 @@ def dedupe_panel_identities(state: AgentState, spec: PagePanelSpec) -> bool:
                 continue
             canonical = name
         if canonical in people:
+            existing = people[canonical]
+            if (
+                adult_only_character(state, canonical)
+                and (
+                    existing.stage in {"child", "teen"}
+                    or (
+                        existing.age is not None
+                        and stage_for_grounded_age(existing.age) in {"child", "teen"}
+                    )
+                )
+                and person.stage in {"adult", "elder", ""}
+            ):
+                kept = person.model_copy(deep=True)
+                kept.label = canonical
+                people[canonical] = kept
             changed = True
             continue
         if canonical != name:
             person = person.model_copy(deep=True)
             if not person.label or _canonical_name(person.label, index) == canonical:
                 person.label = canonical
+            changed = True
+        if adult_only_character(state, canonical) and (
+            person.stage in {"child", "teen"}
+            or (person.age is not None and stage_for_grounded_age(person.age) in {"child", "teen"})
+        ):
+            person = person.model_copy(deep=True)
+            person.stage = "adult"
+            person.age = None
             changed = True
         people[canonical] = person
     if list(people) != list(shot.people) or changed:
@@ -1473,8 +1532,9 @@ _GENERIC_SUBJECT = re.compile(
 )
 _YOUTH_NOUN = re.compile(r"(?i)\b(?:the|a|an)\s+(?:girl|boy|child)\b|女孩|男孩|小姑娘|小男孩")
 _YOUTH_ON_CHARACTER = re.compile(
-    r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child))\b(?!')"
-    r"|女孩|男孩|小孩|小姑娘|小男孩"
+    r"(?i)\b(?:as a child|young (?:girl|boy)|(?:the|a|this) (?:girl|boy|child)|"
+    r"thirteen-year-old|13-year-old|fourteen-year-old|fifteen-year-old)\b(?!')"
+    r"|女孩|男孩|小孩|小姑娘|小男孩|尚未长成|十三岁"
 )
 
 
@@ -1720,13 +1780,14 @@ def action_stage_override(
     )
     if sole:
         window = " ".join(part for part in (window, spoken, blob) if part)
-    elif not window and _adult_noun_for(_character_gender(state, name), blob):
-        window = blob
     elif window and spoken and (spec.speaker or "").casefold() in {"", name.casefold()}:
         window = f"{window} {spoken}"
     if not window:
         return ""
+    young_subject = _row_is_young(state, name) or name == _narrator_bible_name(state)
     if _OWN_CHILDHOOD_CUE.search(window) or _YOUTH_ON_CHARACTER.search(window):
+        return ""
+    if young_subject and _YOUTH_ON_CHARACTER.search(blob):
         return ""
     if _EXPLICIT_ADULT_CUE.search(window) or _PARENT_CARE_CUE.search(window):
         return "adult"
@@ -4121,13 +4182,15 @@ _MISSING_LIFE = "missing life entries"
 
 
 def _recoverable_staging_fallback(disagreement: str) -> bool:
-    """Timeline or non-visible blocking can fall back to the planned cast."""
+    """Timeline, non-visible blocking, or mixed missing-life gaps can use the planned cast."""
     reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
     if not reasons:
         return False
+    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT)
+    if not any(marker in (disagreement or "") for marker in staging):
+        return False
     return all(
-        _DIFFERENT_TIMELINE in part or _NOT_VISIBLE_BLOCKING in part or _OUTSIDE_MOMENT in part
-        for part in reasons
+        any(marker in part for marker in staging) or _MISSING_LIFE in part for part in reasons
     )
 
 
