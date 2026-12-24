@@ -197,8 +197,15 @@ or period. Dense CJK-style manuscript strokes are cjk even when individual
 characters are unreadable. Looped or connected marks that are not recognizable
 Latin letterforms are abstract, not latin_cursive. Abstract marks are not a
 script defect, but any marks on a required blank surface are a defect. A
-handwritten or otherwise marked page is not a blank surface. A visible body part
-required by the action is a depicted person. An unnamed figure the action itself
+handwritten or otherwise marked page is not a blank surface. Never treat a
+written letter or inked manuscript page as a required blank surface. A visible body part
+required by the action is a depicted person. On an extreme-close prop or
+hands-on-prop shot, visible hands holding the named letter, paper, envelope,
+bell, or other prop count as the named person; do not set cast_supported false
+or claim that no person is visible merely because the face or full figure is
+out of frame. Verify hair, outfit, face, stage, and age against the shot's
+resolved people fields, which are the same appearance strings sent to the
+image generator. An unnamed figure the action itself
 stages is supported. A reflection in glass or a mirror is not a person. In a
 wide or extreme-wide public venue, distant anonymous background figures are
 atmosphere, not extra people; still require every named foreground subject and

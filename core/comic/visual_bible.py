@@ -307,15 +307,38 @@ def strip_age_expressions(text: str) -> str:
     return cleaned.strip(" ,;，；")
 
 
+_AGE_LOOK_RANGE_RE = re.compile(
+    r"(?i)\b(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly|boyish)"
+    r"(?:[-‐‑– ]looking)?"
+    r"\s*(?:-to-|‐to‐|‑to‑|–to–|—to—|\s+to\s+|-)\s*"
+    r"(?:young|youthful|youth|teenage|adolescent|middle-aged|elderly|boyish)"
+    r"(?:[-‐‑– ]looking)?\b"
+)
+
+
+def repair_look_prose(text: str) -> str:
+    """Collapse leftover punctuation after a look-lock word or clause is removed."""
+    cleaned = text or ""
+    cleaned = re.sub(r"(?i)\b(an?|the)\s*,\s*", r"\1 ", cleaned)
+    cleaned = re.sub(r"(?i)\b(is|was|are|were)\s*,\s*", r"\1 ", cleaned)
+    cleaned = re.sub(r"(?<!\d)\s*-to-\s*(?!\d)", " ", cleaned)
+    cleaned = re.sub(r",\s*and\s*(?=[.。]|$)", "", cleaned)
+    cleaned = re.sub(r"(?i)\bdepicted\s*,\s*and\s*", "", cleaned)
+    cleaned = re.sub(r"(?i)\bin a with\b,?\s*(?:and\s*)?", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+([,;，；.。])", r"\1", cleaned)
+    cleaned = re.sub(r"\s*[,，]\s*(?=[,，.。]|$)", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned.strip(" ,;，；")
+
+
 def strip_age_phrases(text: str) -> str:
     """Remove age/age-look phrases so one source age can replace them."""
     cleaned = strip_age_expressions(text)
+    cleaned = _AGE_LOOK_RANGE_RE.sub("", cleaned)
     for pattern in _AGE_LOOK_PATTERNS:
         cleaned = pattern.sub("", cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    cleaned = re.sub(r"\s+([,;，；])", r"\1", cleaned)
-    cleaned = re.sub(r"\s*[,，]\s*(?=[,，]|$)", "", cleaned)
-    return cleaned.strip(" ,;，；")
+    return repair_look_prose(cleaned)
 
 
 def apply_stated_age_to_face_lock(face_lock: str, age: int) -> str:
