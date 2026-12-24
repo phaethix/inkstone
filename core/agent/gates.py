@@ -27,7 +27,15 @@ import unicodedata
 
 from core.agent.budget import review_coverage
 from core.agent.state import AgentState, AliasCandidate, AliasDecision, BibleCharacter, now_iso
-from core.comic.visual_bible import identities_compatible, infer_gender, infer_narrative_function
+from core.comic.visual_bible import (
+    blocked_bible_alias,
+    identities_compatible,
+    infer_gender,
+    infer_narrative_function,
+    is_pronoun_character_alias,
+    narrator_variant_name,
+    singleton_narrator_identity,
+)
 from core.schemas import CharacterAsset
 
 _STRIP = re.compile(r"[\s·・‐-—–_,，。.、:：;；'\"“”‘’()（）\[\]【】<>《》/\\|]+")
@@ -98,7 +106,7 @@ def _comparable(name: str) -> str:
 
 def is_pronoun_alias(name: str) -> bool:
     """A pronoun identifies whoever the current clause points at, not a person."""
-    return normalize_name(name) in _PRONOUN_NAMES
+    return normalize_name(name) in _PRONOUN_NAMES or is_pronoun_character_alias(name)
 
 
 def find_alias_candidates(names: list[str]) -> list[AliasCandidate]:
@@ -224,8 +232,17 @@ def _row_key(state: AgentState, name: str) -> str | None:
 def _add_aliases(row: BibleCharacter, *names: str) -> None:
     for name in names:
         cleaned = (name or "").strip()
-        if cleaned and cleaned not in row.aliases:
-            row.aliases.append(cleaned)
+        if not cleaned or cleaned in row.aliases:
+            continue
+        if blocked_bible_alias(
+            cleaned,
+            owner_name=row.name,
+            owner_role=row.role,
+            owner_function=row.narrative_function,
+            owner_aliases=row.aliases,
+        ):
+            continue
+        row.aliases.append(cleaned)
 
 
 def _row_from_character(character, canonical: str, alias: str) -> BibleCharacter:
@@ -244,6 +261,26 @@ def alias_is_blocked(state: AgentState, alias: str, row: BibleCharacter) -> bool
     if not alias_key:
         return True
     if alias_key == row_key:
+        return False
+    if blocked_bible_alias(
+        alias,
+        owner_name=row.name,
+        owner_role=row.role,
+        owner_function=row.narrative_function,
+        owner_aliases=row.aliases,
+    ):
+        return True
+    if is_pronoun_alias(alias) and normalize_name(alias) not in {
+        normalize_name(row.name),
+        normalize_name(row.name.split("（", 1)[0].split("(", 1)[0]),
+    }:
+        return True
+    if narrator_variant_name(alias) and singleton_narrator_identity(
+        name=row.name,
+        role=row.role,
+        narrative_function=row.narrative_function,
+        aliases=row.aliases,
+    ):
         return False
     if _classmate_isolated(alias, row.name):
         return True
@@ -353,6 +390,20 @@ def _keep_blocks_merge(state: AgentState, alias: str, canonical: str) -> bool:
 
 def _alias_merge_allowed(state: AgentState, alias: str, canonical: str) -> bool:
     """Refuse a merge that would fold two incompatible people into one row."""
+    if is_pronoun_alias(alias):
+        stem = (canonical or "").split("（", 1)[0].split("(", 1)[0].strip()
+        if normalize_name(alias) not in {normalize_name(canonical), normalize_name(stem)}:
+            return False
+    row_key = _row_key(state, canonical)
+    row = state.bible.get(row_key) if row_key is not None else None
+    if row is not None and blocked_bible_alias(
+        alias,
+        owner_name=row.name,
+        owner_role=row.role,
+        owner_function=row.narrative_function,
+        owner_aliases=row.aliases,
+    ):
+        return False
     if _keep_blocks_merge(state, alias, canonical):
         return False
     role_a, gender_a, function_a, face_a = _person_merge_fields(state, alias)
@@ -385,6 +436,8 @@ def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
     alias_key = normalize_name(alias)
     canonical_key = normalize_name(canonical)
     if not alias_key or not canonical_key or alias_key == canonical_key:
+        return False
+    if is_pronoun_alias(alias):
         return False
     alias_index = _character_index(state, alias)
     canonical_index = _character_index(state, canonical)

@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Narrator clones collapse to one person, alias pollution stops, and close-up
+  framing follows the grounded action.** Same-role `letter_writer` /
+  narrator-variant rows (`瘦小的女儿`, `十三岁的我`, `陌生女人`, `叙述者`)
+  merge in the Visual Bible and never occupy two `resolved_cast` slots. A
+  present-timeline grieving scene keeps one adult mother and stages a depicted
+  child in bed as `child`. Bare pronouns and conflicting occupational nouns
+  are never stored as aliases. An explicit extreme close-up or hidden face
+  overrides a `medium` shot prefix. A past `@teen` / `@child` plan stage is
+  kept, and a rewritten `"near it"` restores the named vase. A school-style
+  top with a patched pinafore is not rejected against a stated school uniform.
 - **Empty-of-people panels drop the planned cast, adult stages no longer inherit
   a co-present `@elder` or `@teen` look, and close-up framing stays on the named
   detail.** An `empty of people` / `no people present` corridor clears

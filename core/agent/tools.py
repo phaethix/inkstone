@@ -152,6 +152,7 @@ from core.comic.visual_bible import (
     _age_from_text,
     _is_literary_identity,
     apply_stated_age_to_face_lock,
+    blocked_bible_alias,
     classify_era,
     default_outfit_for_era,
     deterministic_outfit_lock,
@@ -163,12 +164,15 @@ from core.comic.visual_bible import (
     is_generic_fallback_outfit,
     is_placeholder_character_name,
     life_stages_conflict,
+    narrator_keep_rank,
+    narrator_variant_name,
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_violates_era,
     repair_outfit_lock,
     roles_incompatible,
     sanitize_face_lock_age,
+    singleton_narrator_identity,
     stage_for_grounded_age,
     stated_present_age,
     strip_age_expressions,
@@ -2421,7 +2425,7 @@ _DANGLING_WEAR = re.compile(
 _GARMENT_WORD = re.compile(
     r"(?i)\b(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|"
     r"vest|tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|"
-    r"hat|boots|shoes)\b"
+    r"hat|boots|shoes|pinafore|uniform)\b"
 )
 _OUTFIT_STOPWORDS = frozenset(
     {
@@ -5189,6 +5193,7 @@ def _planned_labels(state: AgentState, name: str) -> list[str]:
         labels.extend(grounding._NOVELIST_CAST_ALIASES)
     if grounding._narrator_bible_name(state) == name:
         labels.extend(grounding._NARRATOR_CAST_ALIASES)
+        labels.extend(("thin daughter", "the thin daughter", "the daughter"))
     found = []
     for label in labels:
         text = (label or "").strip()
@@ -5471,6 +5476,214 @@ def _collapse_role_extras_onto_planned(state: AgentState, spec: PagePanelSpec) -
             if all(subject.name != parent for subject in shot.binding.subjects):
                 shot.binding.subjects.append(ActionSubject(name=parent))
     spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    return True
+
+
+def _present_mother_scene(spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    timeline = shot.timeline or spec.timeline or ""
+    if timeline == "past":
+        return False
+    blob = " ".join(part for part in (spec.action, shot.action) if part)
+    return bool(
+        _SINGULAR_MOTHER_ACTION.search(blob)
+        or _BED_CHILD_ACTION.search(blob)
+        or re.search(r"(?i)\b(?:letter|candle|deathbed|griev)", blob)
+        or "写信" in blob
+        or "蜡烛" in blob
+    )
+
+
+def _planned_woman_names(spec: PagePanelSpec) -> list[str]:
+    names = []
+    for raw in spec.characters:
+        name = (raw or "").split("@", 1)[0].strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def _mother_clone_name(state: AgentState, name: str) -> bool:
+    folded = (name or "").strip()
+    if folded in _MOTHER_CLONE_NAMES or folded.casefold() in _MOTHER_CLONE_NAMES:
+        return True
+    if folded == grounding._narrator_bible_name(state) or narrator_variant_name(folded):
+        return True
+    row = bible_row(state, folded)
+    blob = " ".join(
+        part
+        for part in (
+            folded,
+            row.role if row is not None else "",
+            row.narrative_function if row is not None else "",
+        )
+        if part
+    )
+    return bool(re.search(r"(?i)\b(?:mother|widow)\b|母亲|寡妇", blob))
+
+
+def _collapse_singular_present_mother(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Present-timeline grieving scenes keep one mother, never 2–3 clones."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    if not _present_mother_scene(spec, shot):
+        return False
+    planned = _planned_woman_names(spec)
+    planned_women = [
+        name
+        for name in planned
+        if not grounding.classmate_name(name)
+        and name not in {"陌生女人的儿子", "boy", "child", "儿子", "男孩"}
+    ]
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    singular = bool(_SINGULAR_MOTHER_ACTION.search(action)) or len(planned_women) == 1
+    if not singular:
+        return False
+    clones = [name for name in list(shot.people) if _mother_clone_name(state, name)]
+    if len(clones) < 2:
+        narrator = grounding._narrator_bible_name(state)
+        if narrator and narrator in shot.people:
+            person = shot.people[narrator]
+            if person.stage in {"child", "teen", ""}:
+                person.stage = "adult"
+                person.age = None
+                spec.resolved_cast = {
+                    key: value.model_copy(deep=True) for key, value in shot.people.items()
+                }
+                return True
+        return False
+    narrator = grounding._narrator_bible_name(state)
+    keep = ""
+    if narrator and narrator in shot.people:
+        keep = narrator
+    elif narrator and any(narrator_variant_name(name) or name == narrator for name in clones):
+        keep = narrator
+    elif planned_women:
+        keep = (
+            grounding._canonical_name(planned_women[0], grounding._name_index(state))
+            or (planned_women[0])
+        )
+    else:
+        keep = narrator or clones[0]
+    if keep not in shot.people:
+        source = shot.people[clones[0]].model_copy(deep=True)
+        source.label = keep
+        shot.people[keep] = source
+    kept = shot.people[keep]
+    kept.label = keep
+    kept.stage = "adult"
+    if kept.age is not None and grounding.stage_for_grounded_age(kept.age) in {"child", "teen"}:
+        kept.age = None
+    for name in list(shot.people):
+        if name != keep and name in clones:
+            shot.people.pop(name, None)
+            if shot.binding is not None:
+                shot.binding.subjects = [
+                    subject for subject in shot.binding.subjects if subject.name != name
+                ]
+    if shot.binding is not None and all(subject.name != keep for subject in shot.binding.subjects):
+        shot.binding.subjects.append(ActionSubject(name=keep))
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    return True
+
+
+def _bed_child_bible_name(state: AgentState) -> str:
+    found: list[str] = []
+    for row in state.bible.values():
+        blob = f"{row.name} {row.role} {row.narrative_function}"
+        if re.search(r"(?i)\b(?:son|boy|child)\b|儿子|男孩", blob) and not narrator_variant_name(
+            row.name
+        ):
+            found.append(row.name)
+    unique = list(dict.fromkeys(found))
+    if "陌生女人的儿子" in unique:
+        return "陌生女人的儿子"
+    return unique[0] if unique else ""
+
+
+def _retain_depicted_bed_child(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A boy/child lying in bed stays in resolved_cast at stage child."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    blob = " ".join(part for part in (spec.action, shot.action) if part)
+    if not _BED_CHILD_ACTION.search(blob):
+        return False
+    # A letter close-up may quote the deathbed; do not invent a child there.
+    if not shot.people and not spec.characters:
+        return False
+    child = _bed_child_bible_name(state) or "boy"
+    changed = False
+    if child not in shot.people:
+        shot.people[child] = PanelPerson(
+            timeline=shot.timeline or spec.timeline or "present",
+            label=child,
+            gender="male",
+            stage="child",
+        )
+        changed = True
+        if shot.binding is None:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=child)])
+        elif all(subject.name != child for subject in shot.binding.subjects):
+            shot.binding.subjects.append(ActionSubject(name=child))
+    person = shot.people[child]
+    if person.stage != "child":
+        person.stage = "child"
+        changed = True
+    if person.gender != "male":
+        person.gender = "male"
+        changed = True
+    narrator = grounding._narrator_bible_name(state)
+    mother_names = [
+        name for name in shot.people if name != child and _mother_clone_name(state, name)
+    ]
+    for name in mother_names:
+        person = shot.people[name]
+        if person.stage != "adult":
+            person.stage = "adult"
+            person.age = None
+            changed = True
+    if narrator and narrator in shot.people and shot.people[narrator].stage != "adult":
+        shot.people[narrator].stage = "adult"
+        shot.people[narrator].age = None
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+def _restore_named_props(spec: PagePanelSpec) -> bool:
+    """Keep a named vase/letter/envelope/candle when a rewrite left an orphan pronoun."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    evidence = spec.action or ""
+    current = shot.action or ""
+    props = [match.group(0).strip() for match in _NAMED_PROP.finditer(evidence)]
+    if not props:
+        return False
+    missing = [
+        prop
+        for prop in dict.fromkeys(props)
+        if not any(
+            noun in current.casefold()
+            for noun in ("vase", "花瓶", "envelope", "信封", "letter", "candle", "蜡烛")
+            if noun in prop.casefold()
+        )
+    ]
+    if not missing:
+        return False
+    prop = missing[0]
+    if _ORPHAN_PROP_PRONOUN.search(current):
+        shot.action = _ORPHAN_PROP_PRONOUN.sub(
+            lambda match: re.sub(r"(?i)\b(?:it|them|this|that)\b", prop, match.group(0)),
+            current,
+            count=1,
+        )
+        return True
+    shot.action = f"{current.rstrip(' .')}, beside the {prop}".strip(" ,")
     return True
 
 
@@ -5778,7 +5991,9 @@ def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, act
         return True
     narrator = grounding._narrator_bible_name(state)
     if name == narrator and re.search(
-        r"(?i)\b(?:the|a)\s+girl\b|\b(?:she|her|herself)\b|女孩|姑娘|她", action
+        r"(?i)\b(?:the|a)\s+(?:thin\s+)?(?:girl|daughter)\b|\bthin daughter\b|"
+        r"\b(?:she|her|herself)\b|女孩|姑娘|女儿|她",
+        action,
     ):
         return not grounding.classmate_actor(action)
     if _generic_actor_shows_person(state, spec, name, action):
@@ -6228,6 +6443,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _collapse_role_extras_onto_planned(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _collapse_singular_present_mother(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_planned_letter_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prefer_full_planned_action(spec):
@@ -6237,6 +6454,12 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _ensure_two_person_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prune_unseen_panel_people(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _retain_depicted_bed_child(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _collapse_singular_present_mother(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_named_props(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prune_context_cast_pollution(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -6254,24 +6477,52 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
                 kept_young = True
             if grounding.keep_grounded_young_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
-            if grounding.keep_adult_only_stage(state, name, person):
+            planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(
+                grounding._canonical_name(name, grounding._name_index(state)) or name
+            )
+            past_planned_young = (
+                spec.shot_decision.timeline or spec.timeline or ""
+            ) == "past" and planned_stage in {"child", "teen"}
+            if grounding.keep_adult_only_stage(state, name, person) and not past_planned_young:
+                kept_young = True
+            elif past_planned_young and person.stage != planned_stage:
+                person.stage = planned_stage
+                if person.age is not None and grounding.stage_for_grounded_age(person.age) not in {
+                    "child",
+                    "teen",
+                }:
+                    person.age = None
                 kept_young = True
             if grounding.keep_past_girl_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
             if grounding.keep_youth_cues_stage(state, spec, spec.shot_decision, name, person):
                 kept_young = True
-            if grounding.adult_stage_locked(state, name, person, spec) and person.stage in {
-                "child",
-                "teen",
-                "elder",
-                "",
-            }:
+            planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(
+                grounding._canonical_name(name, grounding._name_index(state)) or name
+            )
+            past_planned_young = (
+                spec.shot_decision.timeline or spec.timeline or ""
+            ) == "past" and planned_stage in {"child", "teen"}
+            if (
+                grounding.adult_stage_locked(state, name, person, spec)
+                and person.stage in {"child", "teen", "elder", ""}
+                and not past_planned_young
+            ):
                 if not _own_elder_identity(state, name):
                     person.stage = "adult"
                     kept_young = True
-            if grounding.action_stage_override(
-                state, spec, name, shot=spec.shot_decision
-            ) == "adult" and person.stage in {"child", "teen", ""}:
+            planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(
+                grounding._canonical_name(name, grounding._name_index(state)) or name
+            )
+            past_planned_young = (
+                spec.shot_decision.timeline or spec.timeline or ""
+            ) == "past" and planned_stage in {"child", "teen"}
+            if (
+                grounding.action_stage_override(state, spec, name, shot=spec.shot_decision)
+                == "adult"
+                and person.stage in {"child", "teen", ""}
+                and not past_planned_young
+            ):
                 person.stage = "adult"
                 kept_young = True
             if _inset_hand_only(f"{spec.action or ''} {spec.shot_decision.action or ''}"):
@@ -7720,6 +7971,8 @@ def _hands_only_panel(spec: PagePanelSpec | None, *texts: str) -> bool:
             )
         )
     blob = " ".join(part for part in parts if part)
+    if spec is not None and _explicit_extreme_close_action(spec) and _hands_only_frame(blob):
+        return True
     return hands_only_shot(*parts) or _inset_hand_only(blob) or _hand_detail_closeup(blob)
 
 
@@ -8067,7 +8320,11 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                         and grounding.action_stage_override(state, spec, name) != "adult"
                     ):
                         stage = past_young
-                    if grounding.adult_only_character(state, name) and stage in {"child", "teen"}:
+                    if (
+                        grounding.adult_only_character(state, name)
+                        and stage in {"child", "teen"}
+                        and timeline != "past"
+                    ):
                         stage = "adult"
                     rewritten.append(f"{name}@{stage}" if stage else name)
                     continue
@@ -8084,7 +8341,11 @@ def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
                         grounding.single_bible_stage(state, name)
                         or grounding.resolve_panel_stage(state, spec, name)
                     )
-                if grounding.adult_only_character(state, name) and stage in {"child", "teen"}:
+                if (
+                    grounding.adult_only_character(state, name)
+                    and stage in {"child", "teen"}
+                    and timeline != "past"
+                ):
                     stage = "adult"
                 rewritten.append(f"{name}@{stage}" if stage else name)
             spec.characters = rewritten
@@ -8275,7 +8536,43 @@ _CAMERA_FACE_BOILERPLATE = re.compile(
     r"crop tightly to the named detail"
 )
 _NEGATED_FACE = re.compile(
-    r"(?i)\b(?:no|without)\s+faces?\b|\bfaces?\s+out of frame\b|没有脸|不露面"
+    r"(?i)\b(?:no|without)\s+faces?\b|\bfaces?\s+out of frame\b|"
+    r"\b(?:the )?(?:mother'?s |her |his )?faces? (?:is|are) not visible\b|"
+    r"没有脸|不露面"
+)
+_EXPLICIT_EXTREME_CLOSE = re.compile(
+    r"(?i)\bextreme[_ -]close[- ]?ups?\b"
+    r"|\bclose[- ]?up of the letter\b"
+    r"|\b(?:the )?(?:mother'?s |her |his )?faces? (?:is|are) not visible\b"
+)
+_NAMED_PROP = re.compile(
+    r"(?i)\b(?:(?:blue|crystal|white|lit)\s+)*(?:crystal\s+)?(?:vases?|envelopes?|candles?)\b"
+    r"|\bletters?\b(?!\s+writer)"
+    r"|蓝色的?水晶花瓶|花瓶|信封|蜡烛"
+)
+_ORPHAN_PROP_PRONOUN = re.compile(
+    r"(?i)\b(?:near|beside|by|on|onto|with|toward|towards|to|at)\s+(?:it|them|this|that)\b"
+)
+_SINGULAR_MOTHER_ACTION = re.compile(
+    r"(?i)\b(?:the|a|her)\s+mother(?:'s)?\b|\bmother(?:'s)?\s+(?:face|hand|eyes?|lifts?|opens?|reaches?)\b"
+    r"|母亲"
+)
+_BED_CHILD_ACTION = re.compile(
+    r"(?i)\b(?:dead\s+)?(?:boy|son)\b.{0,80}\b(?:lies?|lying|still|bed|white shirt|eyes closed)\b"
+    r"|\b(?:boy|son)\s+lies\b"
+    r"|\bchild'?s small cold hand\b"
+    r"|\b(?:boy|child|son).{0,40}\bwhite shirt\b"
+    r"|男孩|儿子|儿童床|白衬衫"
+)
+_MOTHER_CLONE_NAMES = frozenset(
+    {"母亲", "寡妇母亲", "妈妈", "mother", "widow", "the mother", "the widow"}
+)
+_SCHOOL_UNIFORM_MARKERS = re.compile(
+    r"(?i)\b(?:school(?:girl)?(?:[- ]style)?(?:\s+uniform|\s+top|\s+dress)?|"
+    r"uniform|pinafore|collar|skirt)\b|校服|罩裙"
+)
+_BLATANT_MODERN_OUTFIT = re.compile(
+    r"(?i)\b(?:hoodie|sneaker|sneakers|tracksuit|jeans|t-shirt|tee shirt)\b"
 )
 
 
@@ -8427,8 +8724,19 @@ def _promoted_shot_token(spec: PagePanelSpec) -> str:
     return "medium" if _multi_person_full_action(spec) else "close"
 
 
+def _explicit_extreme_close_action(spec: PagePanelSpec) -> bool:
+    """Grounded action that names an extreme close-up, letter crop, or hidden face."""
+    return bool(_EXPLICIT_EXTREME_CLOSE.search(_framing_text(spec)))
+
+
 def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     tokens = _camera_tokens(spec.shot)
+    if _explicit_extreme_close_action(spec):
+        angle = [token for token in tokens if token in _CAMERA_ANGLES]
+        extras = [
+            token for token in tokens if token not in _FRAMING_SIZES and token not in _CAMERA_ANGLES
+        ]
+        return ["extreme_close", *angle, *extras]
     if "extreme_close" in tokens and (
         _multi_person_full_action(spec) or _full_posture_action(spec)
     ):
@@ -8463,6 +8771,10 @@ def _hands_only_frame(text: str) -> bool:
     if _cast_wants_face_focus(None, blob):
         return False
     if _inset_hand_only(blob) or _hand_detail_closeup(blob):
+        return True
+    if _EXPLICIT_EXTREME_CLOSE.search(blob) and (
+        _NEGATED_FACE.search(blob) or re.search(r"(?i)close[- ]?up of the letter", blob)
+    ):
         return True
     if _HANDS_ONLY_FRAME.search(blob) or _NEGATED_FACE.search(blob):
         return not bool(_FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", blob)))
@@ -9233,6 +9545,7 @@ def _look_lock_issues(
             )
             and not _period_jacket_matches_sport_rewrite(stated_outfit, observed_outfit)
             and not _period_underlayer_matches(stated_outfit, observed_outfit)
+            and not _outfit_semantically_matches(stated_outfit, observed_outfit)
             and not (
                 _extreme_wide_shot(state, shot, spec)
                 and not _extreme_wide_outfit_blatant(stated_outfit, observed_outfit)
@@ -9374,9 +9687,60 @@ def _observation_matches_outfit(observation: str, person: PanelPerson) -> bool:
         return False
     if expected & _outfit_content_words(observation):
         return True
+    if _outfit_semantically_matches(person.outfit, observation):
+        return True
     if not _observation_describes_garment(observation):
         return False
     return _has_cjk(observation) != _has_cjk(person.outfit)
+
+
+def _outfit_semantically_matches(stated: str, observed: str) -> bool:
+    """True when observed garments satisfy the stated outfit without a category clash."""
+    stated_blob = (stated or "").strip()
+    observed_blob = (observed or "").strip()
+    if not stated_blob or not observed_blob:
+        return False
+    if _BLATANT_MODERN_OUTFIT.search(observed_blob) and not _BLATANT_MODERN_OUTFIT.search(
+        stated_blob
+    ):
+        return False
+    stated_school = bool(_SCHOOL_UNIFORM_MARKERS.search(stated_blob))
+    observed_school = bool(_SCHOOL_UNIFORM_MARKERS.search(observed_blob))
+    if stated_school and observed_school:
+        return True
+    expected = _outfit_content_words(stated_blob)
+    visible = _outfit_content_words(observed_blob)
+    if expected and visible and expected & visible:
+        stated_garments = _specific_garments(stated_blob)
+        observed_garments = _specific_garments(observed_blob)
+        if not stated_garments or not observed_garments or (stated_garments & observed_garments):
+            return True
+        if stated_school or observed_school:
+            return bool(stated_garments & observed_garments) or (stated_school and observed_school)
+    return False
+
+
+def _drop_matched_outfit_complaints(
+    issues: list[str],
+    report,
+    inspection,
+    stated: str,
+    observed: str,
+) -> None:
+    """Drop a pedantic outfit contradiction when the observed garments match."""
+    if not _outfit_semantically_matches(stated, observed):
+        return
+    issues[:] = [issue for issue in issues if "visible outfit contradicts" not in issue.casefold()]
+    if report.note and "visible outfit contradicts" in report.note.casefold():
+        report.note = ""
+    report.issues = [
+        issue for issue in report.issues if "visible outfit contradicts" not in issue.casefold()
+    ]
+    inspection.defects = [
+        defect
+        for defect in inspection.defects
+        if "visible outfit contradicts" not in (defect or "").casefold()
+    ]
 
 
 def _period_jacket_matches_sport_rewrite(stated: str, observed: str) -> bool:
@@ -9900,7 +10264,14 @@ def _sync_shot_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -
     full = _full_posture_action(spec)
     multi = _multi_person_full_action(spec)
     wider = bool(_WIDER_REDRAW.search(note or ""))
-    if "extreme_close" in tokens and (multi or full or wider):
+    if _explicit_extreme_close_action(spec):
+        angle = [token for token in tokens if token in _CAMERA_ANGLES]
+        desired = ", ".join(["extreme_close", *angle])
+        if spec.shot != desired:
+            spec.shot = desired
+            changed = True
+        tokens = _camera_tokens(spec.shot)
+    elif "extreme_close" in tokens and (multi or full or wider):
         replacement = "medium" if multi else "close"
         spec.shot = ",".join(replacement if token == "extreme_close" else token for token in tokens)
         tokens = _camera_tokens(spec.shot)
@@ -10994,9 +11365,74 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             )
             if grounded:
                 row.outfit_lock = grounded
+    _collapse_singleton_narrator_rows(state)
     _collapse_alias_owned_rows(state)
     _drop_canonical_row_aliases(state)
     _drop_placeholder_bible_rows(state)
+    prune_blocked_aliases(state)
+
+
+def _collapse_singleton_narrator_rows(state: AgentState) -> None:
+    """Merge letter-writer / narrator clones onto one canonical narrator row."""
+    keys = [
+        key
+        for key, row in state.bible.items()
+        if singleton_narrator_identity(
+            name=row.name or key,
+            role=row.role,
+            narrative_function=row.narrative_function,
+            aliases=row.aliases,
+        )
+        and (row.gender or "unknown") in {"female", "unknown", ""}
+        and not grounding.classmate_name(row.name or key)
+    ]
+    if len(keys) < 2:
+        return
+    keep = min(
+        keys,
+        key=lambda key: narrator_keep_rank(
+            state.bible[key].name or key,
+            state.bible[key].narrative_function,
+            len(state.bible[key].aliases),
+        ),
+    )
+    owner = state.bible[keep]
+    for drop in list(keys):
+        if drop == keep or drop not in state.bible:
+            continue
+        other = state.bible[drop]
+        merged = owner.model_copy(deep=True)
+        merged.stage_faces = _merge_stage_locks(merged.stage_faces, other.stage_faces)
+        merged.stage_hair = _merge_stage_locks(merged.stage_hair, other.stage_hair)
+        merged.stage_outfits = _merge_stage_locks(merged.stage_outfits, other.stage_outfits)
+        aliases = [
+            item
+            for item in dict.fromkeys([*merged.aliases, other.name, *other.aliases])
+            if item
+            and item != merged.name
+            and not blocked_bible_alias(
+                item,
+                owner_name=merged.name,
+                owner_role=merged.role,
+                owner_function=merged.narrative_function,
+                owner_aliases=merged.aliases,
+            )
+        ]
+        merged.aliases = aliases
+        if not merged.face_lock and other.face_lock:
+            merged.face_lock = other.face_lock
+        state.bible[keep] = merged
+        owner = merged
+        del state.bible[drop]
+        state.characters = [
+            character
+            for character in state.characters
+            if normalize_name(character.name) != normalize_name(other.name)
+        ]
+        for character in state.characters:
+            if normalize_name(character.name) == normalize_name(keep):
+                if other.name not in character.aliases:
+                    character.aliases.append(other.name)
 
 
 def _drop_placeholder_bible_rows(state: AgentState) -> None:
@@ -11347,6 +11783,17 @@ def _rows_compatible(
     ):
         return False
     linked = _bible_match_keys(name, aliases) & _bible_match_keys(row_name, row_aliases)
+    same_narrator = singleton_narrator_identity(
+        name=row_name,
+        role=row_role,
+        narrative_function=row_function,
+        aliases=row_aliases,
+    ) and singleton_narrator_identity(
+        name=name,
+        role=role,
+        narrative_function=narrative_function,
+        aliases=aliases,
+    )
     if (
         life_stages_conflict(
             name_a=row_name,
@@ -11357,6 +11804,7 @@ def _rows_compatible(
             function_b=narrative_function,
         )
         and not linked
+        and not same_narrator
     ):
         return False
     return True
@@ -11387,6 +11835,7 @@ def _cast_identity_slot(
     if (
         own_name in {"她", "我", "narrator"}
         or narrative_function in {"letter_writer", "narrator"}
+        or narrator_variant_name(own_name)
         or re.search(r"(?i)narrator|叙述者|letter.?writer|写信", head)
     ):
         if "同学" in folded or "classmate" in folded:
@@ -11525,7 +11974,16 @@ def _stamp_lead_aliases(state: AgentState) -> None:
                     *[
                         alias
                         for alias in grounding._NOVELIST_CAST_ALIASES
-                        if alias and alias != row.name and alias not in taken
+                        if alias
+                        and alias != row.name
+                        and alias not in taken
+                        and not blocked_bible_alias(
+                            alias,
+                            owner_name=row.name,
+                            owner_role=row.role,
+                            owner_function=row.narrative_function,
+                            owner_aliases=row.aliases,
+                        )
                     ],
                 ]
             )
@@ -11541,7 +11999,16 @@ def _stamp_lead_aliases(state: AgentState) -> None:
                     *[
                         alias
                         for alias in grounding._NARRATOR_CAST_ALIASES
-                        if alias and alias != row.name and alias not in taken
+                        if alias
+                        and alias != row.name
+                        and alias not in taken
+                        and not blocked_bible_alias(
+                            alias,
+                            owner_name=row.name,
+                            owner_role=row.role,
+                            owner_function=row.narrative_function,
+                            owner_aliases=row.aliases,
+                        )
                     ],
                 ]
             )
@@ -11820,7 +12287,15 @@ def _merge_bible_character(existing: BibleCharacter, incoming: BibleCharacter) -
                 _bible_base_name(merged.name),
             ]
         )
-        if item and item != merged.name
+        if item
+        and item != merged.name
+        and not blocked_bible_alias(
+            item,
+            owner_name=merged.name,
+            owner_role=merged.role,
+            owner_function=merged.narrative_function,
+            owner_aliases=merged.aliases,
+        )
     ]
     merged.aliases = aliases
     return merged
@@ -12819,6 +13294,13 @@ async def _compare_art(
         and not (stationery and _stationery_script_complaint(defect))
         and not _period_underlayer_complaint(defect, stated_outfit)
         and not (
+            "visible outfit contradicts" in (defect or "").casefold()
+            and _outfit_semantically_matches(
+                stated_outfit,
+                next((person.outfit for person in report.visible_people if person.outfit), ""),
+            )
+        )
+        and not (
             _extreme_wide_shot(state, camera, spec)
             and "visible outfit contradicts" in (defect or "").casefold()
             and not _extreme_wide_outfit_blatant(
@@ -13075,12 +13557,15 @@ async def _compare_art(
     issues[:] = [
         issue for issue in issues if not _period_underlayer_complaint(issue, stated_outfit)
     ]
+    stated_seen = next((person.outfit for person in camera.people.values() if person.outfit), "")
+    observed_seen = next(
+        (person.outfit for person in report.visible_people if person.outfit),
+        "",
+    )
+    _drop_matched_outfit_complaints(issues, report, inspection, stated_seen, observed_seen)
     if _extreme_wide_shot(state, camera, spec):
-        stated = next((person.outfit for person in camera.people.values() if person.outfit), "")
-        observed = next(
-            (person.outfit for person in report.visible_people if person.outfit),
-            "",
-        )
+        stated = stated_seen
+        observed = observed_seen
         if not _extreme_wide_outfit_blatant(stated, observed):
             issues[:] = [
                 issue for issue in issues if "visible outfit contradicts" not in issue.casefold()
