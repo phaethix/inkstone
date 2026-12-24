@@ -650,23 +650,29 @@ def inventory_issues(
         categories.add("action_or_framing_mismatch")
         issues.append("visible body part required by the shot is missing")
     faceless = faceless_detail(shot.action or action) or _focus_hides_head(shot)
+    hidden_look = faceless or hands_crop
     for name, person in shot.people.items():
         observation = seen.get(name)
         if observation is None:
             continue
         peers = [other for other_name, other in shot.people.items() if other_name != name]
-        conflict = appearance_conflict(person, observation, faceless=faceless, peers=peers)
+        conflict = appearance_conflict(person, observation, faceless=hidden_look, peers=peers)
         if conflict:
             categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
             observed_stage = _observed_stage(observation.apparent_stage)
-            if not faceless and person.stage and observed_stage and observed_stage != person.stage:
+            if (
+                not hidden_look
+                and person.stage
+                and observed_stage
+                and observed_stage != person.stage
+            ):
                 if not tween_stages_compatible(person, observed_stage, peers):
                     if conflict != "stage":
                         categories.add("stage_unconfirmed")
                     issues.append(f"{name}: stage not confirmed")
-            elif person.stage and not observed_stage and not faceless:
+            elif person.stage and not observed_stage and not hidden_look:
                 if conflict != "stage":
                     categories.add("stage_unconfirmed")
                 issues.append(f"{name}: stage not confirmed")
@@ -679,7 +685,7 @@ def inventory_issues(
                 )
             )
             if (
-                not faceless
+                not hidden_look
                 and person.age is not None
                 and not _age_range(str(observation.apparent_age))
                 and not stage_matches
@@ -687,7 +693,7 @@ def inventory_issues(
                 categories.add("age_unconfirmed")
                 issues.append(f"{name}: age not observed")
             for field in ("face", "hair", "outfit"):
-                if faceless and field in {"face", "hair"}:
+                if hidden_look and field in {"face", "hair"}:
                     continue
                 if hands_crop and field == "outfit":
                     continue
