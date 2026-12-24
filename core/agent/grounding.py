@@ -866,6 +866,9 @@ _NARRATOR_CAST_ALIASES = (
     "letter_writer",
     "the woman",
     "the unknown woman",
+    "the stranger woman",
+    "the narrator girl",
+    "narrator girl",
 )
 _SERVANT_CAST_ALIASES = (
     "butler",
@@ -1675,8 +1678,38 @@ def _character_gender(state: AgentState, name: str) -> str:
     return gender if gender in {"male", "female"} else ""
 
 
+def _adult_narrator_identity(state: AgentState, name: str) -> bool:
+    """English/Chinese narrator rows are adults unless a past youth cue is explicit."""
+    row = bible_row(state, name)
+    function = (row.narrative_function if row is not None else "") or ""
+    folded = (name or "").strip().casefold()
+    if re.search(r"(?i)\b(?:teen|child|girl|boy)\b|十三|女孩|少女|瘦小的女儿", name or ""):
+        if folded not in {"the narrator girl", "narrator girl"}:
+            return False
+    if folded in {
+        "the stranger woman",
+        "the narrator girl",
+        "narrator",
+        "narrator girl",
+        "陌生女人",
+        "陌生女人（叙述者）",
+    }:
+        return True
+    return function == "letter_writer" and not re.search(r"十三|女孩|少女|瘦小", name or "")
+
+
 def _row_is_young(state: AgentState, name: str) -> bool:
     """True when this bible row is a child or teen, not an adult."""
+    if _adult_narrator_identity(state, name):
+        row = bible_row(state, name)
+        face = (row.face_lock if row is not None else "") or ""
+        age = _age_from_text(face)
+        if age is not None:
+            return age < 20
+        if re.search(r"(?i)\b(?:adult|woman about|years old)\b|成年", face):
+            return False
+        # A letter-writer / narrator name is not a youth cue by itself.
+        return False
     row = bible_row(state, name)
     blob = " ".join(
         part
@@ -3083,7 +3116,7 @@ _ABSENCE_CLAUSE = re.compile(
     r"has not yet appeared|have not yet appeared|yet to appear|not yet arrived|"
     r"still unseen|is not visible|are not visible|not visible|remains off-panel|"
     r"remain off-panel|off-panel|offscreen|off-screen|not in frame|out of frame|"
-    r"behind (?:his|her|their) closed door)\b"
+    r"behind (?:his|her|their) closed door|not present)\b"
 )
 _POSSESSIVE_SKIP = re.compile(
     r"(?i)^(?:\s+(?:the|a|an|his|her|their|closed|dark|wooden|empty|open|front|"
@@ -4833,11 +4866,16 @@ def adult_stage_locked(
         if stage_for_grounded_age(person.age) in {"child", "teen", "elder"}:
             return False
     narrator = _narrator_bible_name(state)
+    timeline = ""
+    if spec is not None:
+        timeline = spec.timeline or (
+            spec.shot_decision.timeline if spec.shot_decision is not None else ""
+        )
+    narrator_locked_young = bool((canonical == narrator or name == narrator) and timeline == "past")
     young_identity = bool(
         _row_is_young(state, canonical)
         or _row_is_young(state, name)
-        or canonical == narrator
-        or name == narrator
+        or narrator_locked_young
         or "女孩" in (canonical or "")
         or "女孩" in (name or "")
         or classmate_name(canonical)
@@ -4892,6 +4930,12 @@ def youth_stage_from_cues(
             row.identity_line if row is not None else "",
         )
         if part
+    )
+    blob = re.sub(
+        r"(?i)\b(?:lost|losing)\s+(?:her|his|their)\s+(?:son|daughter|child)\b"
+        r"|\b(?:her|his|their)\s+(?:dead\s+)?(?:son|daughter|child)\b",
+        " ",
+        blob,
     )
     age = person.age if person is not None else None
     if age is None:

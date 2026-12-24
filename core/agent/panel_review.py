@@ -534,6 +534,7 @@ def inventory_issues(
     if categories is None:
         categories = set()
     defects = [defect for defect in inspection.defects if not _self_accepting_defect(defect)]
+    empty_cast = not shot.people
     hands_crop = hands_only_shot(action, shot.action, shot.setting)
     if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
         defects = [
@@ -589,6 +590,13 @@ def inventory_issues(
     allowed = allowed_unnamed_people(shot, body_text)
     missing_body = not shot.people and body_part_visible(body_text) and not unnamed and not seen
     empty_insert = not shot.people and not framed and not missing_body
+    if empty_cast and not framed:
+        defects = [
+            defect
+            for defect in defects
+            if "visible inventory does not confirm exactly the depicted people"
+            not in (defect or "").casefold()
+        ]
     presence_mismatch = (
         duplicates
         or bool(outsiders)
