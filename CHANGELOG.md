@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Scenery shots drop leftover cast, prompt and review share one depicted
+  cast, solo close-up settings stay environmental, and hair is not stored as
+  an outfit.** Empty-frame, no-people, and prop-only shots clear
+  `resolved_cast`, `sd.people`, and `plan_chars` so the prompt never names a
+  person and review never demands one. Unevidenced extras drop even when
+  `person_evidence` is empty or only one person remains. The reviewer checks
+  only the people the prompt actually names. A newspaper beat asks for
+  abstract gray columns with no masthead on the first pass. A solo close-up
+  setting keeps the hallway and drops an off-cast classmate's glare. Hair
+  phrases such as `gray-white hair` are not kept as `outfit_lock`. Sign and
+  blank-paper rewrites keep spaces, so prompts no longer glue
+  `wordshanging` or leave `; of the page fills the frame`.
 - **Prompt and review share one resolved hair/outfit, letter close-ups stop
   contradicting themselves, redraws keep stated props, and unevidenced extras
   drop.** The image prompt, reviewer, and inspector all read the same resolved
