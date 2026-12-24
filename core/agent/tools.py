@@ -49,6 +49,7 @@ from core.agent.panel_review import (
     _DECADES,
     _PUBLIC_VENUE,
     LATER_FACE,
+    PixelInspection,
     ReviewFailure,
     VisiblePerson,
     _inventory_name,
@@ -164,6 +165,7 @@ from core.comic.visual_bible import (
     infer_stage_from_text,
     is_generic_fallback_outfit,
     is_placeholder_character_name,
+    is_placeholder_visual_text,
     life_stages_conflict,
     narrator_keep_rank,
     narrator_variant_name,
@@ -1487,7 +1489,11 @@ def _english_identity_look(text: str) -> str:
     return cleaned.strip(" ,;:.-")
 
 
-_ELDERLY_NAME_RE = re.compile(r"(?i)\b(?:elder(?:ly)?|old servant)\b|老约翰|老仆|老人")
+_ELDERLY_NAME_RE = re.compile(
+    r"(?i)\b(?:elder(?:ly)?|old servant|old man|old woman|"
+    r"60s[-–]70s|white[- ]gray hair|white hair)\b"
+    r"|老约翰|老仆|老人|白发|头发灰白|灰白"
+)
 _ELDERLY_FACE_CUES = {
     "female": "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair",
     "male": "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair",
@@ -1500,8 +1506,20 @@ def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> 
     if stage in {"elder", "elderly"}:
         return True
     blob = " ".join(
-        part for part in (name, role, person.label, person.depicted_role, person.identity) if part
+        part
+        for part in (
+            name,
+            role,
+            person.label,
+            person.depicted_role,
+            person.identity,
+            person.face,
+            person.hair,
+        )
+        if part
     )
+    if re.search(r"(?:^|[\s,;])老", blob):
+        return True
     return bool(_ELDERLY_NAME_RE.search(blob))
 
 
@@ -1526,6 +1544,31 @@ _CALENDAR_PROP = re.compile(
 )
 _CALENDAR_RULE = (
     "no readable numbers, letters, or labels — only abstract blank grid squares/tick marks"
+)
+_BLANK_SIGN_PHRASE = "a blank unmarked weathered wooden sign with no readable letters or words"
+_SIGN_PHRASE_RE = re.compile(
+    r"(?i)\b(?:a |an |the )?(?:for[- ]rent\s+|for rent\s+|rental\s+|wooden\s+)?"
+    r"(?:signs?|placards?|posters?)\b"
+    r"|\b(?:a |an |the )notices?\b"
+    r"|\bfor[- ]rent\b|\bfor rent\b"
+    r"|招租的?条子|招租|告示牌?"
+)
+_SCENERY_WORKER_CLAUSE_RE = re.compile(
+    r"(?i)(?:^|[;,.]\s*)(?:the\s+)?(?:painters?(?:\s+and\s+workers?)?|"
+    r"workers?(?:\s+and\s+painters?)?|cleaners?|paperhangers?|decorators?|"
+    r"people)\s+(?:move|moving|work|working|bustle|bustling)\s+around[^;.]*"
+    r"|油漆匠|粉刷匠|清洁工|裱糊匠"
+)
+_MISSING_BACKGROUND_WORK_RE = re.compile(
+    r"(?i)\b(?:painters?|workers?|cleaners?|paperhangers?|decorators?|"
+    r"background (?:people|figures|workers|painters))\b.{0,40}\bmissing\b"
+    r"|\bmissing\b.{0,40}\b(?:painters?|workers?|cleaners?|paperhangers?)\b"
+    r"|油漆匠|粉刷匠|工人"
+)
+_SCENERY_ACTION_MISMATCH_RE = re.compile(
+    r"(?i)visible action missing or different from the shot|"
+    r"the observed action contradicts the shot|"
+    r"observations disagree with the image or shot"
 )
 
 
@@ -2379,15 +2422,6 @@ def _row_function(
     return inferred
 
 
-_PLACEHOLDER_LOCK_RE = re.compile(
-    r"(?i)^(?:n\s*/?\s*a\.?|na|none|null|nil|unknown|unspecified|not\s+stated|"
-    r"待定|未知|无|不适用|未详述|-+|—+)$"
-)
-_META_PLACEHOLDER_RE = re.compile(
-    r"(?i)\b(?:no explicit description|left empty|not specified|not described|"
-    r"unspecified|no description|not stated)\b"
-    r"|未详述|未描述|留空|不详"
-)
 _STYLE_BOILERPLATE_RE = re.compile(
     r"(?i)\b(?:cinematic|manhua(?:/comic)?|comic panel|panel composition|art style)\b"
 )
@@ -2395,13 +2429,7 @@ _STYLE_BOILERPLATE_RE = re.compile(
 
 def _is_placeholder_lock(value: str | None) -> bool:
     """An empty or placeholder stage value is not a real appearance lock."""
-    text = (value or "").strip().strip(" .。;；,，")
-    if not text or _PLACEHOLDER_LOCK_RE.fullmatch(text):
-        return True
-    leftover = _META_PLACEHOLDER_RE.sub(" ", text)
-    leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
-    leftover = re.sub(r"[\s\(\)\[\]（）:：,，.;；-]+", "", leftover)
-    return not leftover
+    return is_placeholder_visual_text(value)
 
 
 def _stage_value(mapping: dict[str, str] | None, stage: str) -> str:
@@ -4667,6 +4695,8 @@ def _male_outfit_on_female(outfit: str) -> bool:
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
     outfit = strip_transient_look("outfit", (person.outfit or "").strip())
+    if _is_placeholder_lock(outfit):
+        outfit = ""
     gender = person.gender
     row = bible_row(state, name)
     if gender not in {"male", "female"} and row is not None:
@@ -4689,6 +4719,8 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             or row.outfit_lock
         )
         own = strip_transient_look("outfit", own)
+        if _is_placeholder_lock(own):
+            own = ""
     if outfit:
         outfit = _rewrite_period_sport_coat(outfit, state.era, state.style_guide)
     if outfit and re.search(
@@ -5564,7 +5596,7 @@ def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     if shot is None:
         return False
-    action = shot.action or spec.action
+    action = " ".join(part for part in (spec.action, shot.action) if part)
     listed = [*shot.people, *spec.characters]
     extra_names, extra_tokens = _action_extra_people(state, listed, action, "")
     added = False
@@ -5595,6 +5627,151 @@ def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
             stage="adult",
         )
         added = True
+    if added:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return added
+
+
+_KINSHIP_ACTION_TOKENS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wife", re.compile(r"(?i)\bwife\b|妻子|老婆")),
+    ("mother", re.compile(r"(?i)\bmother(?:['’]s)?\b|母亲|妈妈")),
+    ("father", re.compile(r"(?i)\bfather(?:['’]s)?\b|父亲|爸爸")),
+)
+_KINSHIP_MARKERS = {
+    "wife": ("wife", "妻子", "老婆"),
+    "mother": ("mother", "母亲", "妈妈"),
+    "father": ("father", "父亲", "爸爸"),
+}
+
+
+_PRONOUN_CAST_LABELS = {
+    "i",
+    "me",
+    "my",
+    "you",
+    "your",
+    "he",
+    "she",
+    "him",
+    "her",
+    "they",
+    "我",
+    "你",
+    "他",
+    "她",
+}
+
+
+def _explicit_bible_labels(state: AgentState, name: str) -> list[str]:
+    """Canonical name and stored aliases only; skip pronouns and role synonyms."""
+    labels = [name]
+    row = bible_row(state, name)
+    card = next((item for item in state.characters if item.name == name), None)
+    if row is not None:
+        labels.extend(row.aliases or [])
+    if card is not None:
+        labels.extend(card.aliases or [])
+    kept: list[str] = []
+    for label in labels:
+        text = (label or "").strip()
+        if not text or text.casefold() in _PRONOUN_CAST_LABELS or len(text) < 2:
+            continue
+        kept.append(text)
+    return list(dict.fromkeys(kept))
+
+
+def _bible_kinship_blob(state: AgentState, name: str) -> str:
+    row = bible_row(state, name)
+    card = next((item for item in state.characters if item.name == name), None)
+    parts = [name]
+    if row is not None:
+        parts.extend([row.role, row.identity_line, *(row.aliases or [])])
+    if card is not None:
+        parts.extend([card.role, *(card.aliases or [])])
+    return " ".join(part for part in parts if part)
+
+
+def _unique_kinship_bible_name(state: AgentState, kind: str) -> str:
+    markers = _KINSHIP_MARKERS.get(kind, ())
+    matches: list[str] = []
+    for row in state.bible.values():
+        blob = _bible_kinship_blob(state, row.name).casefold()
+        if any(marker.casefold() in blob for marker in markers):
+            matches.append(row.name)
+    unique = list(dict.fromkeys(matches))
+    return unique[0] if len(unique) == 1 else ""
+
+
+def _action_references_bible_name(state: AgentState, name: str, action: str) -> bool:
+    blob = action or ""
+    if not blob:
+        return False
+    if mentions(blob, name) or name in blob:
+        return True
+    if any(_label_in_action(label, blob) for label in _explicit_bible_labels(state, name)):
+        return True
+    identity = _bible_kinship_blob(state, name)
+    for kind, pattern in _KINSHIP_ACTION_TOKENS:
+        if pattern.search(blob) and _unique_kinship_bible_name(state, kind) == name:
+            if any(marker.casefold() in identity.casefold() for marker in _KINSHIP_MARKERS[kind]):
+                return True
+    return False
+
+
+def _source_supports_bible_name(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str
+) -> bool:
+    beat = f"{spec.source_beat or ''} {shot.source_beat or ''}".strip()
+    if not beat:
+        return True
+    labels = _explicit_bible_labels(state, name)
+    if any(label and (mentions(beat, label) or label in beat) for label in labels):
+        return True
+    identity = _bible_kinship_blob(state, name)
+    for kind, pattern in _KINSHIP_ACTION_TOKENS:
+        if not pattern.search(beat):
+            continue
+        if _unique_kinship_bible_name(state, kind) == name:
+            return True
+        if any(marker.casefold() in identity.casefold() for marker in _KINSHIP_MARKERS[kind]):
+            return True
+    return False
+
+
+def _include_action_bible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Add bible people the planned action names but the plan cast omitted."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    blob = _panel_action_blob(spec)
+    if _EMPTY_OF_PEOPLE.search(blob) or _absent_subject_scenery_panel(spec):
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    added = False
+    for row in state.bible.values():
+        name = row.name
+        if not name or name in shot.people:
+            continue
+        if is_placeholder_character_name(name):
+            continue
+        if (
+            grounding.depicted_role(name, action) == "offscreen"
+            or grounding._explicitly_absent(name, action)
+            or _person_labels_absent(state, name, action)
+        ):
+            continue
+        if not _action_references_bible_name(state, name, action):
+            continue
+        if not _source_supports_bible_name(state, spec, shot, name):
+            continue
+        shot.people[name] = _restored_person(state, spec, shot, name)
+        added = True
+        if shot.binding is None:
+            shot.binding = ShotBinding(subjects=[ActionSubject(name=name)])
+        elif all(subject.name != name for subject in shot.binding.subjects):
+            shot.binding.subjects.append(ActionSubject(name=name))
     if added:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -6241,6 +6418,36 @@ def _restore_planned_letter_action(spec: PagePanelSpec) -> bool:
     return False
 
 
+def _restore_displaced_planned_action(spec: PagePanelSpec) -> bool:
+    """Keep the planned visible beat when grounding substituted another sentence."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    planned = (spec.action or "").strip()
+    current = (shot.action or "").strip()
+    if not planned or not current or planned == current:
+        return False
+    if not grounding.planned_action_displaced(planned, current):
+        return False
+    source = f"{spec.source_beat or ''} {shot.source_beat or ''}"
+    if _english_action_supported(current, source) and not _english_action_supported(
+        planned, source
+    ):
+        return False
+    shot.action = planned
+    return True
+
+
+def _english_action_supported(action: str, source: str) -> bool:
+    """True when an English action shares content words with an English source beat."""
+    source_text = source or ""
+    if not source_text.strip() or re.search(r"[\u3400-\u9fff]", source_text):
+        return False
+    source_tokens = {token for token in re.findall(r"[A-Za-z]{4,}", source_text.casefold())}
+    action_tokens = {token for token in re.findall(r"[A-Za-z]{4,}", (action or "").casefold())}
+    return bool(source_tokens and action_tokens and source_tokens & action_tokens)
+
+
 def _prefer_full_planned_action(spec: PagePanelSpec) -> bool:
     """Do not leave a truncated fragment such as 'She blurts' as the shot action."""
     shot = spec.shot_decision
@@ -6336,6 +6543,76 @@ _CAMERA_ONLY_ACTION = re.compile(
     r"(?i)^\s*(?:(?:extreme[_ -])?(?:wide|medium|close(?:-up)?|extreme close-up)"
     r"(?:\s+shot)?\s*;?\s*)+$"
 )
+
+
+def _rewrite_unreadable_signs(text: str) -> str:
+    """Keep a sign as a blank wooden prop so the image never paints readable words."""
+    blob = text or ""
+    if not blob or not _SIGN_PHRASE_RE.search(blob):
+        return blob
+    rewritten = _SIGN_PHRASE_RE.sub(_BLANK_SIGN_PHRASE, blob)
+    rewritten = re.sub(
+        rf"(?:{re.escape(_BLANK_SIGN_PHRASE)}(?:\s+|,\s*|;\s*)?)+",
+        _BLANK_SIGN_PHRASE,
+        rewritten,
+    )
+    return re.sub(r"\s+", " ", rewritten).strip(" ,;")
+
+
+def _scrub_scenery_workers(text: str) -> str:
+    """Drop background worker/painter motion from an empty-cast scenery action."""
+    blob = text or ""
+    if not blob:
+        return blob
+    if not _SCENERY_WORKER_CLAUSE_RE.search(blob):
+        return blob
+    cleaned = _SCENERY_WORKER_CLAUSE_RE.sub(" ", blob)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*;\s*;+", "; ", cleaned)
+    cleaned = cleaned.strip(" ,;")
+    return cleaned or "the location stands empty"
+
+
+def _scenery_safe_scene_text(text: str, *, empty_cast: bool) -> str:
+    rewritten = _rewrite_unreadable_signs(text)
+    if empty_cast:
+        rewritten = _scrub_scenery_workers(rewritten)
+        rewritten = _rewrite_unreadable_signs(rewritten)
+    return rewritten
+
+
+def _scenery_review_issues(
+    shot: ShotDecision,
+    visible: list[VisiblePerson],
+    prompt: str,
+    inspection: PixelInspection,
+    issues: list[str],
+) -> list[str]:
+    """Empty-cast scenery panels are never rejected for missing background workers."""
+    if shot.people:
+        return list(issues)
+    prompt_blob = (prompt or "").casefold()
+    scenery_only = "no people" in prompt_blob or "scenery only" in prompt_blob or not shot.people
+    if not scenery_only:
+        return list(issues)
+    kept: list[str] = []
+    worker_complaint = False
+    for issue in issues:
+        text = issue or ""
+        if _MISSING_BACKGROUND_WORK_RE.search(text):
+            worker_complaint = True
+            continue
+        kept.append(text)
+    if worker_complaint:
+        kept = [issue for issue in kept if not _SCENERY_ACTION_MISMATCH_RE.search(issue or "")]
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if not _MISSING_BACKGROUND_WORK_RE.search(defect or "")
+        ]
+        if not visible:
+            inspection.action_matches = True
+    return kept
 
 
 def _preserve_action_clause(cleaned: str, original: str) -> str:
@@ -7302,6 +7579,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _collapse_generic_servant_onto_named(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_displaced_planned_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _include_action_bible_cast(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -7905,8 +8186,10 @@ def _appearance(
         adult_age = grounding.stage_for_grounded_age(person.age) not in {"child", "teen"}
         if not (young_stage and adult_age):
             grounding.enforce_age_stage(person)
+    elderly = _elderly_subject(person, name=name, role=role)
     if person.stage:
-        parts.append(f"stage: {person.stage}")
+        stage = "elder" if elderly and person.stage == "adult" else person.stage
+        parts.append(f"stage: {stage}")
     if distant:
         parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None:
@@ -7918,12 +8201,13 @@ def _appearance(
             parts.append(_age_cue(person))
     if reviewing and person.gender in {"male", "female"}:
         parts.append(f"gender: {person.gender} (locked)")
-    elderly = _elderly_subject(person, name=name, role=role)
     if elderly and not distant:
         parts.append(_elderly_face_cue(person))
     fields = ("outfit",) if distant else ("face", "hair", "outfit")
     for field in fields:
         value = _english_identity_look(getattr(person, field) or "")
+        if value and _is_placeholder_lock(value):
+            value = ""
         if value:
             parts.append(f"{field}: {value}")
         elif reviewing and field == "hair":
@@ -8224,11 +8508,11 @@ def _scene_action(spec: PagePanelSpec) -> str:
 
 _EXTRA_PERSON_RE = re.compile(
     r"(?i)\b(servant|maid|butler|waiter|waitress|driver|coachman|clerk|"
-    r"shopkeeper|guard|soldier|doctor|nurse|mother|father|stepfather|"
+    r"shopkeeper|guard|soldier|doctor|nurse|mother|father|stepfather|wife|"
     r"older man|old man|count|countess|"
     r"factory owner|accountant|widow|neighbor|neighbour|guest|porter|couple|"
     r"crowd|child|son|daughter|boy|girl)\b|仆人|女仆|男仆|管家|侍者|司机|"
-    r"店员|门房|医生|护士|母亲|父亲|继父|伯爵|工厂主|会计|寡妇|邻居|客人|人群|"
+    r"店员|门房|医生|护士|母亲|父亲|继父|妻子|老婆|伯爵|工厂主|会计|寡妇|邻居|客人|人群|"
     r"孩子|儿子|女儿|男孩|女孩"
 )
 _PERSON_FAMILIES: dict[str, tuple[str, ...]] = {
@@ -8247,6 +8531,9 @@ _PERSON_FAMILIES: dict[str, tuple[str, ...]] = {
     "nurse": ("nurse", "护士"),
     "mother": ("parent", "mother", "母", "妈"),
     "father": ("parent", "father", "父"),
+    "wife": ("wife", "妻子", "老婆"),
+    "妻子": ("wife", "妻子", "老婆"),
+    "老婆": ("wife", "妻子", "老婆"),
     "stepfather": ("stepfather", "older man", "old man", "继父", "上了年纪"),
     "older man": ("stepfather", "older man", "old man", "继父", "上了年纪", "商人"),
     "old man": ("stepfather", "older man", "old man", "继父", "上了年纪"),
@@ -10221,6 +10508,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             spec.action or action,
         )
     action = _preserve_action_clause(action, spec.action or action)
+    empty_cast = not shot.people
+    action = _scenery_safe_scene_text(action, empty_cast=empty_cast)
+    setting = _scenery_safe_scene_text(setting, empty_cast=empty_cast)
+    drawn_action = _scenery_safe_scene_text(drawn_action, empty_cast=empty_cast)
+    drawn_setting = _scenery_safe_scene_text(drawn_setting, empty_cast=empty_cast)
     action = _rewrite_period_sport_coat(action, state.era, state.style_guide)
     drawn_action = _rewrite_period_sport_coat(drawn_action, state.era, state.style_guide)
     if _paper_date_reading(spec, action):
@@ -10577,7 +10869,9 @@ def _look_lock_issues(
             continue
         stated_hair = person.hair
         row = bible_row(state, name)
-        if row and row.hair_lock and not stated_hair:
+        if _is_placeholder_lock(stated_hair):
+            stated_hair = ""
+        if row and row.hair_lock and not stated_hair and not _is_placeholder_lock(row.hair_lock):
             stated_hair = row.hair_lock
         stated_colors = _hair_color_keys(stated_hair)
         observed_colors = _hair_color_keys(observation.hair)
@@ -10590,6 +10884,22 @@ def _look_lock_issues(
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         if european and _WRONG_CULTURE_GARMENT.search(observed_outfit):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+        raw_outfit = person.outfit or ""
+        bible_outfit = ""
+        if row:
+            bible_outfit = next(
+                (
+                    value
+                    for value in (row.stage_outfits or {}).values()
+                    if value and not _is_placeholder_lock(value)
+                ),
+                "",
+            ) or (row.outfit_lock or "")
+        placeholder_stated = (
+            _is_placeholder_lock(raw_outfit)
+            or (not raw_outfit.strip() and _is_placeholder_lock(bible_outfit))
+            or (not raw_outfit.strip() and not (bible_outfit or "").strip())
+        )
         anchored = _with_bible_anchors(
             state,
             name,
@@ -10598,8 +10908,12 @@ def _look_lock_issues(
             sole=len(shot.people) == 1,
         )
         stated_outfit = anchored.outfit or person.outfit or ""
+        if _is_placeholder_lock(stated_outfit):
+            stated_outfit = ""
         if not stated_outfit and row and not (row.stage_outfits or {}):
             stated_outfit = row.outfit_lock
+        if _is_placeholder_lock(stated_outfit):
+            stated_outfit = ""
         if stated_outfit:
             stated_outfit = repair_outfit_lock(
                 stated_outfit,
@@ -10612,6 +10926,7 @@ def _look_lock_issues(
         if (
             stated_outfit
             and observed_outfit
+            and not placeholder_stated
             and not hands_crop
             and _observation_shows_other_garment(
                 observed_outfit, person.model_copy(update={"outfit": stated_outfit})
@@ -11255,6 +11570,11 @@ async def _review_image(
         )
         source_beat = _without_style_bans(spec.source_beat if spec else "", state.style_guide)
         draw_prompt = art.prompt
+    empty_cast = not cast
+    action = _scenery_safe_scene_text(action, empty_cast=empty_cast)
+    setting = _scenery_safe_scene_text(setting, empty_cast=empty_cast)
+    if empty_cast:
+        source_beat = _scenery_safe_scene_text(source_beat, empty_cast=True)
     appearance_lines = []
     for name, person in cast.items():
         reviewed = _review_appearance_line(state, name, person, shot)
@@ -11270,7 +11590,11 @@ async def _review_image(
         and (staged_figure_count(action) or (not cast and body_part_visible(action)))
     ):
         characters_line += "; include every body part or unnamed figure the action stages"
-    extras = action_background_extras(action, setting, shot.action if shot else "")
+    extras = action_background_extras(
+        action,
+        setting,
+        _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
+    )
     if extras:
         characters_line += (
             f"; distant unnamed background {extras} described by the action are allowed"
@@ -14753,6 +15077,26 @@ async def _compare_art(
             setattr(report, flag, False)
     if "action_or_framing_mismatch" in defects:
         report.action_consistent = False
+    if not camera.people:
+        before_scenery = list(issues)
+        issues[:] = _scenery_review_issues(
+            camera,
+            report.visible_people,
+            art.prompt,
+            inspection,
+            issues,
+        )
+        dropped_workers = any(
+            _MISSING_BACKGROUND_WORK_RE.search(issue or "") for issue in before_scenery
+        )
+        if dropped_workers and inspection.action_matches:
+            report.action_consistent = True
+            defects.discard("action_or_framing_mismatch")
+            issues[:] = [
+                issue
+                for issue in issues
+                if "observed action contradicts" not in (issue or "").casefold()
+            ]
     report.issues = list(dict.fromkeys(issues))
     review_checks = {
         "gender_consistent": report.gender_consistent,

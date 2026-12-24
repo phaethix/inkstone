@@ -339,6 +339,8 @@ pose, orientation, consciousness, limb and eye positions and actual activity.
 If ANY is missing or contradicted, replace the action in visual_action. Props
 alone cannot stand in for a person. Keep framing, supported setting and clothing;
 remove actions from other instants. Use only stated details visible in that framing.
+Keep visual_action faithful to the planned action beat. Do not substitute a
+different earlier or later source_beat sentence for the planned action.
 Keep every concrete visible prop, count and placement from the cited sentences.
 When rewriting or translating visual_action, keep each object source, body part
 and physical origin exactly as the cited sentences and planned beat state them.
@@ -4613,6 +4615,71 @@ def _apply_blocking(shot: ShotDecision, cast: Cast, panel: dict) -> None:
     retain_counted_props(shot)
 
 
+_ACTION_BEAT_TOKEN_RE = re.compile(r"[A-Za-z]{4,}")
+_ACTION_BEAT_STOP = {
+    "that",
+    "this",
+    "with",
+    "from",
+    "then",
+    "into",
+    "over",
+    "onto",
+    "their",
+    "them",
+    "they",
+    "have",
+    "been",
+    "were",
+    "will",
+    "shot",
+    "medium",
+    "close",
+    "wide",
+}
+
+
+_NON_VISUAL_PLAN_RE = re.compile(r"(?i)^\s*(?:dialogue|caption|old draft)\b|[\"“「].+[\"”」]")
+
+
+def planned_action_is_visual_beat(planned: str) -> bool:
+    """True when the plan is a drawable beat rather than dialogue or a stale draft."""
+    text = (planned or "").strip()
+    if not text or _NON_VISUAL_PLAN_RE.search(text):
+        return False
+    return True
+
+
+def planned_action_displaced(planned: str, rewritten: str) -> bool:
+    """True when a rewrite swapped the planned beat for a different English action."""
+    planned_text = planned or ""
+    rewritten_text = rewritten or ""
+    if not planned_text.strip() or not rewritten_text.strip():
+        return False
+    if not planned_action_is_visual_beat(planned_text):
+        return False
+    if len(re.findall(r"[\u3400-\u9fff]", rewritten_text)) > 2:
+        return False
+    planned_tokens = {
+        token
+        for token in _ACTION_BEAT_TOKEN_RE.findall(planned_text.casefold())
+        if token not in _ACTION_BEAT_STOP
+    }
+    rewritten_tokens = {
+        token
+        for token in _ACTION_BEAT_TOKEN_RE.findall(rewritten_text.casefold())
+        if token not in _ACTION_BEAT_STOP
+    }
+    if len(planned_tokens) < 3 or len(rewritten_tokens) < 2:
+        return False
+    overlap = planned_tokens & rewritten_tokens
+    if not overlap:
+        return True
+    if len(overlap) >= 3:
+        return False
+    return (len(overlap) / len(planned_tokens)) < 0.2
+
+
 def faithful_visual_action(rewritten: str, planner: str, source: str) -> str:
     """Drop a rewrite that invents an ungrounded origin or anatomical distortion."""
     evidence = f"{planner or ''} {source or ''}"
@@ -4622,6 +4689,8 @@ def faithful_visual_action(rewritten: str, planner: str, source: str) -> str:
         return planner or rewritten
     if _ANATOMY_DISTORTION.search(text) and not _ANATOMY_DISTORTION.search(evidence):
         return planner or rewritten
+    if planner and planned_action_displaced(planner, text):
+        return planner
     return rewritten
 
 

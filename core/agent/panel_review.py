@@ -882,14 +882,75 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -
     return stated not in observed
 
 
+_ELDERLY_CUE_RE = re.compile(
+    r"(?i)\b(?:elderly|elder|old servant|old man|old woman|"
+    r"60s[-–]70s|70s[-–]80s|in (?:his|her) (?:60s|70s|80s)|"
+    r"white[- ]gray hair|gray[- ]white hair|grey[- ]white hair|white hair)\b"
+    r"|老约翰|老仆|老人|白发|头发灰白|灰白|花白"
+)
+_ELDERLY_STAGES = {"adult", "elder", "elderly"}
+_ELDERLY_AGE_BAND = range(55, 86)
+
+
+def _normalized_life_stage(stage: str | None) -> str:
+    value = (stage or "").casefold().strip()
+    if value in {"elderly", "elder"}:
+        return "elder"
+    return value
+
+
+def _elderly_person_cues(person: PanelPerson, visible: VisiblePerson | None = None) -> bool:
+    """True when an adult-grounded person is described as elderly or old."""
+    if (person.stage or "").strip().casefold() in {"elder", "elderly"}:
+        return True
+    blob = " ".join(
+        part
+        for part in (
+            person.label,
+            person.identity,
+            person.depicted_role,
+            person.face,
+            person.hair,
+            visible.name if visible is not None else "",
+        )
+        if part
+    )
+    if re.search(r"(?:^|[\s,;])老", blob) or "老约翰" in blob or "老仆" in blob:
+        return True
+    return bool(_ELDERLY_CUE_RE.search(blob))
+
+
+def _elderly_adult_compatible(
+    person: PanelPerson, visible: VisiblePerson, stage: str, ages: tuple[int, int] | None
+) -> bool:
+    """Adult-grounded elderly people may inventory as adult, elder, or age 55-85."""
+    if (person.stage or "").strip().casefold() != "adult":
+        return False
+    if not _elderly_person_cues(person, visible):
+        return False
+    if stage and stage not in _ELDERLY_STAGES and stage != "elder":
+        return False
+    if ages:
+        low, high = ages
+        if high < 55 or low > 85:
+            return False
+        if not any(age in _ELDERLY_AGE_BAND for age in range(low, high + 1)):
+            return False
+    return True
+
+
 def appearance_conflict(
     person: PanelPerson, visible: VisiblePerson, *, faceless: bool = False, peers=None
 ) -> str:
-    stage = (visible.apparent_stage or "").casefold().strip()
+    stage = _normalized_life_stage(visible.apparent_stage)
+    ages = _age_range(str(visible.apparent_age))
+    if _elderly_adult_compatible(person, visible, stage, ages):
+        if stage in YOUNG:
+            return "stage"
+        return ""
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
         if not tween_stages_compatible(person, stage, peers):
             return "stage"
-    ages = _age_range(str(visible.apparent_age))
     if ages:
         low, high = ages
         if _life_stage_mismatch(person, low, high, peers):
@@ -905,6 +966,11 @@ def appearance_conflict(
             if not any(
                 stage_for_grounded_age(age) == expected
                 or (person.stage == "elder" and stage_for_grounded_age(age) in {"adult", "elder"})
+                or (
+                    person.stage == "adult"
+                    and _elderly_person_cues(person, visible)
+                    and age in _ELDERLY_AGE_BAND
+                )
                 for age in range(low, high + 1)
             ):
                 if not any(

@@ -1813,6 +1813,33 @@ def _canon_default_age_look(canon: CharacterCanon) -> str:
     return ""
 
 
+_PLACEHOLDER_VISUAL_FULL_RE = re.compile(
+    r"(?i)^(?:n\s*/?\s*a\.?|na|none|null|nil|unknown|unspecified|not\s+specified|"
+    r"not\s+stated|not\s+described|same as above|untouched|"
+    r"待定|未知|无|不适用|未详述|-+|—+)$"
+)
+_PLACEHOLDER_VISUAL_META_RE = re.compile(
+    r"(?i)\b(?:no explicit(?:\s+source)? description|left empty|not specified|"
+    r"not described|unspecified|no description|not stated|same as above)\b"
+    r"|未详述|未描述|留空|不详"
+)
+
+
+def is_placeholder_visual_text(text: str | None) -> bool:
+    """True when a look lock is a non-descriptive sentinel, not drawable appearance."""
+    raw = (text or "").strip().strip(" .。;；,，")
+    if not raw or _PLACEHOLDER_VISUAL_FULL_RE.fullmatch(raw):
+        return True
+    folded = raw.casefold()
+    if folded.startswith("untouched") or "no explicit source description" in folded:
+        return True
+    leftover = _PLACEHOLDER_VISUAL_META_RE.sub(" ", raw)
+    leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
+    leftover = re.sub(r"(?i)\buntouched\b", " ", leftover)
+    leftover = re.sub(r"[\s\(\)\[\]（）:：,，.;；-]+", "", leftover)
+    return not leftover
+
+
 _PLACEHOLDER_CHARACTER_NAMES = frozenset(
     {
         "unnamed",
@@ -2368,7 +2395,9 @@ _VACUOUS_OUTFIT_RE = re.compile(
     r"(?i)\bno specific\b|\bnot specified\b|"
     r"\bno\s+(?:wardrobe|outfit|clothing)\s+detail\b|"
     r"\bkeep simple period-neutral clothing\b|"
-    r"\bmatching the story setting and era\b"
+    r"\bmatching the story setting and era\b|"
+    r"\buntouched\b|\bno explicit(?:\s+source)? description\b|"
+    r"\bsame as above\b|\bunspecified\b"
 )
 
 

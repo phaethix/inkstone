@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Placeholder look locks stay out of prompts and outfit review, elderly
+  adult stages accept age 55–85, empty-cast scenery drops worker demands and
+  readable signs, and planned action beats keep their bible cast.** Reconcile
+  strips sentinels such as `untouched, no explicit source description` from
+  `outfit_lock`, `hair_lock`, `face_lock`, and stage maps. Prompt assembly
+  never emits those placeholders, and a missing or placeholder stated outfit
+  is not treated as a visible-outfit contradiction, while era wardrobe bans
+  still reject hoodies and sneakers. An adult-grounded elderly servant may
+  inventory as adult or elder at apparent age 55–85, and the prompt emits
+  `stage: elder` instead of a conflicting `stage: adult`. A scenery-only
+  panel with an empty cast is not rejected for missing painters or workers,
+  and a mentioned sign is rewritten as a blank unmarked wooden board. Panel
+  grounding adds bible characters the planned action names by alias or unique
+  kinship (`wife` / `妻子`, `mother` / `母亲`) when the source beat supports
+  them, and `sd.action` stays on the planned beat instead of an earlier
+  source sentence.
 - **Kinship-possessive names stay distinct, planned cast survives dialogue
   mentions, and period outing jackets plus extreme-close letter shots keep
   their contracts.** `陌生女人` is never queued as an alias of
