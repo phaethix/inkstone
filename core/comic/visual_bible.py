@@ -9,7 +9,12 @@ import re
 from collections.abc import Iterable
 from typing import Literal
 
-from core.comic.identity import merge_character_alias, offer_alias_suggestion, suggestion_from_alias
+from core.comic.identity import (
+    kinship_possessive_pair,
+    merge_character_alias,
+    offer_alias_suggestion,
+    suggestion_from_alias,
+)
 from core.comic.stage_contract import stage_source_hash
 from core.schemas import (
     NON_CHARACTER_MARKERS,
@@ -939,10 +944,29 @@ def default_outfit_for_era(era: str, style_guide: str = "") -> str:
     return "clothing matching the story setting and era"
 
 
+_PERIOD_TAILORED_JACKET_RE = re.compile(
+    r"(?i)\b(?:(?:light|tailored|period|wool|tweed)\s+){0,3}"
+    r"(?:sports?\s+coat|outing jacket|suit jacket)\b"
+    r"|\b(?:sport coat|outing jacket|suit jacket)\b"
+)
+_ATHLEISURE_WARDROBE_RE = re.compile(
+    r"(?i)\b(?:hoodie|hoodies|sneakers|athleisure|sweatpants|trainers|"
+    r"sportswear|tracksuit|track\s*jackets?|athletic(?:\s+wear)?|"
+    r"sporty(?:\s+jacket)?)\b"
+)
+
+
 def outfit_has_modern_tokens(outfit: str) -> bool:
     """True when outfit text contains modern streetwear tokens."""
     text = outfit or ""
-    return bool(_MODERN_WARDROBE_RE.search(text) or _MODERN_WARDROBE_CN_RE.search(text))
+    if _MODERN_WARDROBE_CN_RE.search(text):
+        return True
+    if _ATHLEISURE_WARDROBE_RE.search(text):
+        return True
+    # A tailored sport coat / outing jacket / suit jacket is period tailoring,
+    # not modern athleisure.
+    stripped = _PERIOD_TAILORED_JACKET_RE.sub(" ", text)
+    return bool(_MODERN_WARDROBE_RE.search(stripped))
 
 
 _VAGUE_HISTORICAL_WARDROBE_RE = re.compile(
@@ -1730,6 +1754,8 @@ def blocked_bible_alias(
         # row's own identity stem, not a stolen alias of a different person.
         owner_stem = identity_stem(owner_name)
         return _alias_key(cleaned) not in {_alias_key(owner_name), _alias_key(owner_stem)}
+    if kinship_possessive_pair(cleaned, owner_name):
+        return True
     return occupational_alias_conflict(
         cleaned,
         owner_name=owner_name,
@@ -2398,10 +2424,14 @@ def outfit_violates_era(
     bans_east_asian = european or any(_EAST_ASIAN_BAN_RE.search(item) for item in bans)
     if bans_east_asian and _WRONG_CULTURE_OUTFIT.search(text):
         return True
+    # Tailored sport coat / outing jacket / suit jacket is period tailoring.
+    # Strip those phrases before the sport-paraphrase check so they are not
+    # treated as modern athleisure. ``运动服`` still violates and is rewritten.
+    paraphrase_blob = _PERIOD_TAILORED_JACKET_RE.sub(" ", text)
     if classify_era(era, style_guide) == "historical" and (
         outfit_has_modern_tokens(text)
         or outfit_has_vague_historical_tokens(text)
-        or _SPORT_PARAPHRASE_RE.search(text)
+        or _SPORT_PARAPHRASE_RE.search(paraphrase_blob)
     ):
         return True
     lowered = text.casefold()
@@ -2904,6 +2934,14 @@ def _ensure_canon_alias(bible: VisualBible, canonical: str, alias: str) -> None:
     if canon is None:
         return
     if alias not in canon.aliases and alias != canonical:
+        if blocked_bible_alias(
+            alias,
+            owner_name=canon.canonical_name or canonical,
+            owner_role=canon.role,
+            owner_function=canon.narrative_function,
+            owner_aliases=canon.aliases,
+        ):
+            return
         canon.aliases.append(alias)
 
 
@@ -3190,6 +3228,8 @@ def apply_reconcile(
     _install_reconcile_bible(out, result)
 
     for merge in result.merges:
+        if kinship_possessive_pair(merge.alias, merge.canonical):
+            continue
         if merge.confidence == "high":
             role_alias = _role_for_character(out, merge.alias)
             role_canon = _role_for_character(out, merge.canonical)

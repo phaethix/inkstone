@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Kinship-possessive names stay distinct, planned cast survives dialogue
+  mentions, and period outing jackets plus extreme-close letter shots keep
+  their contracts.** `陌生女人` is never queued as an alias of
+  `陌生女人的母亲` or `陌生女人的儿子`. A named servant absorbs a generic
+  `"the servant"` extra. A planned narrator whose quill and face are in the
+  action stays in `resolved_cast`, and action sanitization never collapses
+  the clause to `medium shot;`. A boy whose bed is out of frame stays out of
+  the cast. Early-1900s `light sport coat` / `运动服` rewrite to a period
+  outing jacket and are not treated as modern athleisure. Extreme close-ups
+  of a letter omit the full-body `outfit:` clause and neutralize a legible
+  salutation into blank cream paper.
 - **Narrator clones collapse to one person, alias pollution stops, and close-up
   framing follows the grounded action.** Same-role `letter_writer` /
   narrator-variant rows (`瘦小的女儿`, `十三岁的我`, `陌生女人`, `叙述者`)

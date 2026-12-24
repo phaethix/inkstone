@@ -556,7 +556,14 @@ class AgentState(BaseModel):
         return [art.panel_id for art in self.panels if art.path and art.consistent is not None]
 
     def pending_alias_candidates(self) -> list[AliasCandidate]:
-        return [candidate for candidate in self.alias_candidates if not candidate.decision]
+        from core.comic.identity import kinship_possessive_pair
+
+        return [
+            candidate
+            for candidate in self.alias_candidates
+            if not candidate.decision
+            and not kinship_possessive_pair(candidate.alias, candidate.canonical)
+        ]
 
     def gate_blocks_export(self) -> str:
         """The one reason export is blocked, or ``""`` when it may proceed."""

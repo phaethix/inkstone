@@ -317,6 +317,37 @@ def is_high_confidence_alias(reason: str) -> bool:
     return any(marker in lower for marker in _HIGH_CONFIDENCE_MARKERS)
 
 
+_ZH_KINSHIP_NAME_RE = re.compile(
+    r"^(?P<base>.+?)的(?P<rel>小儿子|小女儿|母亲|妈妈|父亲|爸爸|儿子|女儿|孩子|"
+    r"妻子|老婆|丈夫|老公|哥哥|姐姐|弟弟|妹妹|仆人|管家|房东|邻居|朋友|同学|母|父)$"
+)
+_EN_KINSHIP_NAME_RE = re.compile(
+    r"(?i)^(?P<base>.+?)(?:'s|’s)\s+(?P<rel>mother|father|son|daughter|child|"
+    r"wife|husband|brother|sister|servant|butler|neighbou?r|friend)$"
+)
+
+
+def _kinship_stem(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip()).casefold()
+
+
+def _is_kinship_possessive_of(base: str, other: str) -> bool:
+    stem = _kinship_stem(base)
+    candidate = (other or "").strip()
+    if not stem or not candidate:
+        return False
+    match = _ZH_KINSHIP_NAME_RE.match(candidate) or _EN_KINSHIP_NAME_RE.match(candidate)
+    return bool(match) and _kinship_stem(match.group("base")) == stem
+
+
+def kinship_possessive_pair(left: str, right: str) -> bool:
+    """True when one name is a possessive kinship/relation of the other.
+
+    ``陌生女人`` and ``陌生女人的母亲`` are daughter and mother, never aliases.
+    """
+    return _is_kinship_possessive_of(left, right) or _is_kinship_possessive_of(right, left)
+
+
 def _rewrite_names(names: list[str], old: str, new: str) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
@@ -364,6 +395,8 @@ def merge_character_alias(
     if keep_name not in state.characters:
         raise KeyError(f"keep character not found: {keep_name!r}")
     if new_name == keep_name:
+        return []
+    if kinship_possessive_pair(new_name, keep_name):
         return []
 
     # The merge mutates state and (optionally) the ledger. Snapshot both so a
