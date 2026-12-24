@@ -3117,7 +3117,12 @@ _ABSENCE_CLAUSE = re.compile(
     r"has not yet appeared|have not yet appeared|yet to appear|not yet arrived|"
     r"still unseen|is not visible|are not visible|not visible|remains off-panel|"
     r"remain off-panel|off-panel|offscreen|off-screen|not in frame|out of frame|"
-    r"behind (?:his|her|their) closed door|not present)\b"
+    r"behind (?:his|her|their) closed door|not present|off-frame|off frame)\b"
+)
+_POSSESSIVE_ACTING = re.compile(
+    r"(?i)\b(?:moves?|moving|writes?|writing|lit|glow(?:s|ing)?|rests?|"
+    r"is lit|trembles?|shakes?)\b"
+    r"|移动|写|照亮"
 )
 _POSSESSIVE_SKIP = re.compile(
     r"(?i)^(?:\s+(?:the|a|an|his|her|their|closed|dark|wooden|empty|open|front|"
@@ -3165,7 +3170,13 @@ def _mention_kind(text: str, start: int, end: int) -> str:
         nearby = _POSSESSIVE_SKIP.sub(" ", rest[:48])
         if _BODY_NOUN.search(nearby.split(",")[0][:32]):
             return "subject"
-        if _OFFSCREEN_NOUN.search(nearby[:48]) or nearby.strip():
+        clause = _local_clause(text, start, end)
+        if _OFFSCREEN_NOUN.search(nearby[:48]):
+            return "offscreen"
+        # "The woman's quill moves" stages the owner; a document possessive does not.
+        if nearby.strip() and (_POSE_OR_ACTION.search(clause) or _POSSESSIVE_ACTING.search(clause)):
+            return "subject"
+        if nearby.strip():
             return "offscreen"
         return "offscreen"
     before = text[max(0, start - 48) : start]

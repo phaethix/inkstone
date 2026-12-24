@@ -27,6 +27,7 @@ import unicodedata
 
 from core.agent.budget import review_coverage
 from core.agent.state import AgentState, AliasCandidate, AliasDecision, BibleCharacter, now_iso
+from core.comic.identity import kinship_possessive_pair
 from core.comic.visual_bible import (
     blocked_bible_alias,
     identities_compatible,
@@ -123,6 +124,8 @@ def find_alias_candidates(names: list[str]) -> list[AliasCandidate]:
     for index, left in enumerate(cleaned):
         for right in cleaned[index + 1 :]:
             if is_pronoun_alias(left) or is_pronoun_alias(right):
+                continue
+            if kinship_possessive_pair(left, right):
                 continue
             key = tuple(sorted((normalize_name(left), normalize_name(right))))
             if not all(key) or key in seen:
@@ -438,6 +441,8 @@ def apply_merge(state: AgentState, alias: str, canonical: str) -> bool:
     if not alias_key or not canonical_key or alias_key == canonical_key:
         return False
     if is_pronoun_alias(alias):
+        return False
+    if kinship_possessive_pair(alias, canonical):
         return False
     alias_index = _character_index(state, alias)
     canonical_index = _character_index(state, canonical)

@@ -13,6 +13,7 @@ Two pure helpers used by the comic pipeline:
 import re
 from collections.abc import Iterable
 
+from core.comic.identity import kinship_possessive_pair
 from core.schemas import CharacterAsset, SourceUnit
 
 # Chapter / volume headings at the start of a line.
@@ -283,6 +284,8 @@ def detect_character_aliases(
             continue
         for exn, exnorm in existing_norm.items():
             if not exnorm or exn == name:
+                continue
+            if kinship_possessive_pair(name, exn):
                 continue
             if norm == exnorm or norm in exnorm or exnorm in norm:
                 suggestions.append((name, exn, "name variant (normalized/substring match)"))
