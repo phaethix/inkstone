@@ -1233,7 +1233,9 @@ def _shot_has_paper_prop(spec: PagePanelSpec, note: str = "") -> bool:
         parts = (unquoted(shot.action), unquoted(shot.setting), spec.action, spec.setting_ref, note)
     else:
         parts = (spec.action, spec.setting_ref, spec.lettering_notes, note)
-    return bool(_PAPER_PROP.search(" ".join(part for part in parts if part)))
+    blob = " ".join(part for part in parts if part)
+    blob = re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
+    return bool(_PAPER_PROP.search(blob))
 
 
 def _strip_stage_tags(text: str) -> str:
@@ -1525,13 +1527,39 @@ def _neutralize_possessive_refs(
     girl_tag = ""
     novelist_tag = ""
     if shot is not None:
+        ranked: list[tuple[int, str]] = []
+        narrator = grounding._narrator_bible_name(state)
         for name, person in shot.people.items():
             tag = _person_tag_for_label(name, state, shot)
+            if not tag:
+                continue
             gender = person.gender or ""
-            if not girl_tag and (
-                gender == "female" or grounding.classmate_name(name) or "女孩" in name
-            ):
-                girl_tag = tag
+            female = gender == "female" or grounding.classmate_name(name) or "女孩" in name
+            if not female:
+                continue
+            role = ""
+            row = bible_row(state, name)
+            if row is not None:
+                role = row.role or ""
+            motherish = bool(
+                re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇", f"{name} {role}")
+            )
+            narratorish = bool(
+                name == narrator
+                or "女孩" in name
+                or "陌生女人" in name
+                or "叙述者" in name
+                and "母亲" not in name
+            )
+            young = person.stage in YOUNG or (
+                person.age is not None and grounding.stage_for_grounded_age(person.age) in YOUNG
+            )
+            score = (4 if narratorish else 0) + (2 if young else 0) + (0 if motherish else 1)
+            ranked.append((score, tag))
+        if ranked:
+            girl_tag = max(ranked, key=lambda item: item[0])[1]
+        for name in shot.people:
+            tag = _person_tag_for_label(name, state, shot)
             if not novelist_tag and (
                 _is_literary_identity(name, "")
                 or "novelist" in name.casefold()
@@ -1683,7 +1711,8 @@ def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
     parts = [spec.action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
     if shot and shot.grounded:
         parts.extend((unquoted(shot.action), unquoted(shot.setting), shot.source_beat))
-    return " ".join(part for part in parts if part)
+    blob = " ".join(part for part in parts if part)
+    return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
 
 
 def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
@@ -5248,6 +5277,13 @@ def _retain_listed_characters(state: AgentState, spec: PagePanelSpec) -> bool:
             or _function_role_in_action(state, name, depicted)
             or any(_label_in_action(label, depicted) for label in _planned_labels(state, name))
             or _name_shown_in_action(state, spec, name, depicted)
+            or name in (shot.person_evidence or {})
+            or (
+                grounding._joint_presence(depicted)
+                and (
+                    grounding.classmate_name(name) or name == grounding._narrator_bible_name(state)
+                )
+            )
         )
         if not visible:
             continue
@@ -5622,6 +5658,18 @@ def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, act
         return False
     if grounding.depicted_role(name, action) == "subject" or mentions(action, name):
         return True
+    if grounding._joint_presence(action) and (
+        grounding.classmate_name(name)
+        or name == grounding._narrator_bible_name(state)
+        or "女孩" in name
+        or "陌生女人" in name
+    ):
+        return True
+    shot = spec.shot_decision
+    if shot is not None and name in (shot.person_evidence or {}):
+        planned = [(raw or "").split("@", 1)[0] for raw in spec.characters if raw]
+        if name in planned or grounding.classmate_name(name):
+            return True
     if any(_label_in_action(label, action) for label in _planned_labels(state, name)):
         return grounding.depicted_role(name, action) != "offscreen"
     if _function_role_in_action(state, name, action):
@@ -6343,20 +6391,32 @@ def _align_stage_outfit(state: AgentState, name: str, person: PanelPerson) -> bo
 _ADULT_FACE_ON_YOUNG = re.compile(
     r"(?i)\b(?:about|around|roughly|approximately)?\s*\d{2,3}\s*[-\s]?\s*years?[-\s]old\b"
     r"|\b(?:about|around|roughly|approximately)\s+\d{2,3}(?:\s+years?\s+old)?\b"
-    r"|\b(?:mature|middle-aged|gaunt|pallid)\b"
+    r"|\b(?:mature|middle-aged|gaunt|pallid|haggard|anguished|grief|widow)\b"
+    r"|\b(?:adult woman|a woman|woman to)\b"
+    r"|manhua panel"
 )
+_YOUTH_STAGE_FACE = {
+    "child": "child facial proportions, round cheeks, no age lines",
+    "teen": "teen facial proportions, round cheeks, no age lines",
+}
 
 
 def _strip_adult_face_for_young_stage(stage: str, face: str) -> str:
     """A child or teen must not inherit an adult age or gaunt present-day face."""
-    if (stage or "").split("@", 1)[0] not in YOUNG:
+    young = (stage or "").split("@", 1)[0]
+    if young not in YOUNG:
         return face or ""
     cleaned = strip_age_phrases(face or "")
+    if _ADULT_FACE_ON_YOUNG.search(cleaned) or re.search(
+        r"(?i)\b(?:woman|widow|grief|fever|apartment)\b|成年", cleaned
+    ):
+        return _YOUTH_STAGE_FACE.get(young, _YOUTH_STAGE_FACE["teen"])
     cleaned = _ADULT_FACE_ON_YOUNG.sub("", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"\s+([,;，；])", r"\1", cleaned)
     cleaned = re.sub(r"\s*[,，]\s*(?=[,，]|$)", "", cleaned)
-    return cleaned.strip(" ,;，；")
+    cleaned = cleaned.strip(" ,;，；")
+    return cleaned or _YOUTH_STAGE_FACE.get(young, _YOUTH_STAGE_FACE["teen"])
 
 
 def _drop_conflicting_present_age(person: PanelPerson, *, planned_age: int | None = None) -> bool:
@@ -6394,6 +6454,36 @@ def _shot_moment(shot: ShotDecision | None, spec: PagePanelSpec | None = None) -
     if shot is not None:
         parts.extend((shot.action or "", shot.source_beat or "", shot.caption or ""))
     return " ".join(part for part in parts if part)
+
+
+def _youth_review_role(name: str, person: PanelPerson, role: str) -> str:
+    """Review a grounded child or teen against that stage, never an adult bio."""
+    if (person.stage or "") not in YOUNG:
+        return role
+    cleaned = re.sub(r"成年陌生女性|成年女性|成年|成人|about\s*30|adult woman", " ", role or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;，；")
+    if person.stage == "child":
+        return cleaned or "schoolgirl"
+    return cleaned or "teen girl"
+
+
+def _review_appearance_line(
+    state: AgentState, name: str, person: PanelPerson, shot: ShotDecision | None
+) -> str:
+    row = bible_row(state, name)
+    reviewed = _review_person(state, name, person, shot)
+    role = row.role if row else (person.label or name)
+    role = _youth_review_role(name, reviewed, role)
+    text = _appearance(
+        reviewed,
+        reviewing=True,
+        name=name,
+        role=role,
+    )
+    if reviewed.stage in YOUNG:
+        text = re.sub(r"成年陌生女性|成年女性|adult woman|about 30", " ", text)
+        text = re.sub(r"\s+", " ", text).strip(" ;")
+    return text
 
 
 def _review_person(
@@ -6439,7 +6529,11 @@ def _with_bible_anchors(
         narrative = grounding._narrative_look(current)
         fallback = _clean_bible_lock(field, fallback, state.style_guide)
         value = _timed_lock(
-            mapping, fallback, filled, shared=shared, cross_timeline=field in {"face", "hair"}
+            mapping,
+            fallback if field != "face" or filled.stage not in YOUNG else "",
+            filled,
+            shared=shared,
+            cross_timeline=field == "hair" or (field == "face" and filled.stage not in YOUNG),
         )
         value = _clean_bible_lock(field, value, state.style_guide)
         if field in {"face", "hair"}:
@@ -6451,6 +6545,8 @@ def _with_bible_anchors(
                 setattr(filled, field, value)
             elif narrative:
                 setattr(filled, field, "")
+            elif field == "face" and filled.stage in YOUNG:
+                filled.face = _strip_adult_face_for_young_stage(filled.stage, filled.face)
             continue
         if field == "outfit" and current:
             cleaned = strip_transient_look("outfit", current)
@@ -9480,14 +9576,7 @@ async def _review_image(
         draw_prompt = art.prompt
     appearance_lines = []
     for name, person in cast.items():
-        row = bible_row(state, name)
-        role = row.role if row else person.label
-        reviewed = _appearance(
-            _review_person(state, name, person, shot),
-            reviewing=True,
-            name=name,
-            role=role,
-        )
+        reviewed = _review_appearance_line(state, name, person, shot)
         appearance_lines.append(f"- {person.label or name}: {reviewed}")
     appearance = "\n".join(appearance_lines) or "- (no named character in the panel spec)"
     script = source_lettering_script(state.read_text() or state.source_text)
@@ -9906,7 +9995,12 @@ def _derive_bible_rows(
         if is_placeholder_character_name(character.name):
             continue
         l1 = character.l1_prompt.strip()
-        gender = infer_gender(name=character.name, role=character.role, face_lock=l1)
+        gender = infer_gender(
+            name=character.name,
+            role=character.role,
+            face_lock=l1,
+            aliases=[*character.aliases, *aliases.get(character.name, [])],
+        )
         function = infer_narrative_function(name=character.name, role=character.role)
         face = normalize_face_lock(l1) or l1
         face = _strip_style_from_face(face, state.style_guide)
@@ -10036,7 +10130,15 @@ def _derive_bible_rows(
                     else:
                         row.stage_hair.pop(stage_key, None)
             row.aliases = list(dict.fromkeys([*previous.aliases, *row.aliases, previous.name]))
-            if previous.name != character.name:
+            inferred_gender = infer_gender(
+                name=row.name,
+                role=row.role,
+                face_lock=row.face_lock,
+                aliases=row.aliases,
+            )
+            if inferred_gender == "male":
+                row.gender = "male"
+            elif previous.name != character.name:
                 if previous.gender in {"male", "female"}:
                     row.gender = previous.gender
                 if not _is_placeholder_lock(previous.face_lock):
@@ -12429,6 +12531,11 @@ async def _compare_art(
             report.stage_consistent = True
             if report.age_consistent is False:
                 report.age_consistent = True
+    if any((person.stage or "") in YOUNG for person in camera.people.values()):
+        inspection.defects = [
+            defect for defect in inspection.defects if not stage_claim_defect(defect)
+        ]
+        report.issues = [issue for issue in report.issues if not stage_claim_defect(issue)]
     raw_defects = list(inspection.defects)
     printed_prop = _printed_prop_text(camera.action, camera.setting, camera.source_beat)
     inspection.defects = [

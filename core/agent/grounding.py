@@ -138,12 +138,37 @@ _FIRST_PERSON = re.compile(r"(?<![A-Za-z])I(?:\b|')|我")
 _PANEL_KEY = re.compile(r"[^0-9a-z]+")
 
 
+_WATERMARK_URL = re.compile(r"(?i)(?:https?://|www\.)\S+")
+_WATERMARK_DOMAIN = re.compile(
+    r"(?i)\b(?:[a-z0-9\uFF21-\uFF3A\uFF41-\uFF5A]+\.)+[a-z\uFF21-\uFF3A\uFF41-\uFF5A]{2,}\b"
+)
+_WATERMARK_NOISE = re.compile(r"(?i)\b(?:txt|com|net|org|www)\b")
+
+
+def _watermark_sentence(text: str) -> bool:
+    """Pirated-text host lines are not drawable chapter sentences."""
+    import unicodedata
+
+    line = (text or "").strip()
+    if not line or len(line) > 80:
+        return False
+    normalized = unicodedata.normalize("NFKC", line).casefold()
+    compact = re.sub(r"[^a-z0-9]", "", normalized)
+    return bool(
+        _WATERMARK_URL.search(normalized)
+        or _WATERMARK_DOMAIN.search(normalized)
+        or ("xiaoshuotxt" in compact and _WATERMARK_NOISE.search(normalized))
+        or "xiaoshuotxt" in compact
+    )
+
+
 def _sentences(source: str) -> dict[int, tuple[int, int]]:
     """One-based addresses; keep offsets to recover original internal whitespace."""
     spans = {}
     start = 0
     for end in [*(m.end() for m in _BOUNDARY.finditer(source)), len(source)]:
-        if source[start:end].strip():
+        piece = source[start:end]
+        if piece.strip() and not _watermark_sentence(piece):
             spans[len(spans) + 1] = (start, end)
         start = end
     return spans
@@ -828,6 +853,9 @@ _NARRATOR_CAST_ALIASES = (
     "narrator",
     "我",
     "陌生女人",
+    "陌生女人（叙述者）",
+    "叙述者",
+    "女孩",
     "letter writer",
     "letter_writer",
     "the woman",
@@ -4154,13 +4182,15 @@ _MISSING_LIFE = "missing life entries"
 
 
 def _recoverable_staging_fallback(disagreement: str) -> bool:
-    """Timeline or non-visible blocking can fall back to the planned cast."""
+    """Timeline, non-visible blocking, or mixed missing-life gaps can use the planned cast."""
     reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
     if not reasons:
         return False
+    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT)
+    if not any(marker in (disagreement or "") for marker in staging):
+        return False
     return all(
-        _DIFFERENT_TIMELINE in part or _NOT_VISIBLE_BLOCKING in part or _OUTSIDE_MOMENT in part
-        for part in reasons
+        any(marker in part for marker in staging) or _MISSING_LIFE in part for part in reasons
     )
 
 
