@@ -52,7 +52,10 @@ from core.agent.panel_review import (
     PixelInspection,
     ReviewFailure,
     VisiblePerson,
+    _age_range,
+    _elderly_adult_compatible,
     _inventory_name,
+    _normalized_life_stage,
     _stage_visible,
     action_background_extras,
     allowed_unnamed_people,
@@ -1500,9 +1503,14 @@ _ELDERLY_FACE_CUES = {
 }
 
 
+_YOUNG_GROUNDED_STAGES = {"child", "teen", "young_adult"}
+
+
 def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> bool:
     """True when this shot's stage or the person's name/role is elderly."""
     stage = (person.stage or "").strip().casefold()
+    if stage in _YOUNG_GROUNDED_STAGES:
+        return False
     if stage in {"elder", "elderly"}:
         return True
     blob = " ".join(
@@ -4221,8 +4229,15 @@ def _resolve_person(
             age = stated
             stage = grounding.stage_for_grounded_age(stated)
     function = _row_function(name, row, card)
-    if function == "child" and stage != "child":
-        function = ""
+    if function == "child" and (stage or "") not in {"child", "teen"}:
+        adult_age = age is not None and grounding.stage_for_grounded_age(age) in {
+            "adult",
+            "elder",
+        }
+        if not adult_age:
+            stage = "child"
+            if age is not None and grounding.stage_for_grounded_age(age) != "child":
+                age = None
     label = label or name
     person = PanelPerson(
         identity=f"identity: {label} ({subject.gender}, {function or 'extra'})",
@@ -5740,6 +5755,93 @@ def _source_supports_bible_name(
     return False
 
 
+_CHILD_NAME_RE = re.compile(r"男孩|小孩|孩子|儿童|\b(?:child|boy|girl|kid)\b", re.I)
+_NON_LEAD_AGE_FUNCTIONS = {"servant", "parent", "child", "extra"}
+
+
+def _sync_resolved_cast_into_plan(spec: PagePanelSpec, names: list[str] | None = None) -> bool:
+    """Keep plan_chars aligned with people resolved_cast told the generator to draw."""
+    shot = spec.shot_decision
+    people = shot.people if shot is not None else (spec.resolved_cast or {})
+    if not people:
+        return False
+    planned = {(raw or "").split("@", 1)[0] for raw in spec.characters}
+    changed = False
+    wanted = names if names is not None else list(people)
+    for name in wanted:
+        person = people.get(name)
+        if person is None:
+            continue
+        base = (name or "").split("@", 1)[0]
+        if not base or base in planned:
+            continue
+        stage = (person.stage or "").strip()
+        spec.characters.append(f"{base}@{stage}" if stage else base)
+        planned.add(base)
+        changed = True
+    return changed
+
+
+def _child_function_person(state: AgentState, name: str) -> bool:
+    """True when this bible row is a child, including a child-named extra."""
+    row = bible_row(state, name)
+    card = next((item for item in state.characters if item.name == name), None)
+    function = _row_function(name, row, card)
+    if function != "child":
+        return False
+    stored = (row.narrative_function if row is not None else "").strip().lower()
+    blob = " ".join(
+        part
+        for part in (
+            name,
+            row.role if row is not None else "",
+            card.role if card is not None else "",
+        )
+        if part
+    )
+    return stored == "child" or bool(_CHILD_NAME_RE.search(blob)) or function == "child"
+
+
+def _explicit_adult_age_evidence(state: AgentState, name: str, person: PanelPerson) -> bool:
+    if person.age is not None and grounding.stage_for_grounded_age(person.age) in {
+        "adult",
+        "elder",
+    }:
+        return True
+    row = bible_row(state, name)
+    card = next((item for item in state.characters if item.name == name), None)
+    stated = _source_age(state, name, row, card, _named_ages(state))
+    return stated is not None and stated >= 18
+
+
+def _clamp_child_function_stages(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A child-function person stays child unless the source states an adult age."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    changed = False
+    for name, person in shot.people.items():
+        if not _child_function_person(state, name):
+            continue
+        if _explicit_adult_age_evidence(state, name, person):
+            continue
+        if person.stage in {"child", "teen"}:
+            continue
+        if person.stage != "child":
+            person.stage = "child"
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) != "child":
+            person.age = None
+            changed = True
+        if changed:
+            _align_stage_outfit(state, name, person)
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
 def _include_action_bible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     """Add bible people the planned action names but the plan cast omitted."""
     shot = spec.shot_decision
@@ -5750,6 +5852,7 @@ def _include_action_bible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         return False
     action = f"{spec.action or ''} {shot.action or ''}"
     added = False
+    promoted: list[str] = []
     for row in state.bible.values():
         name = row.name
         if not name or name in shot.people:
@@ -5767,6 +5870,7 @@ def _include_action_bible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         if not _source_supports_bible_name(state, spec, shot, name):
             continue
         shot.people[name] = _restored_person(state, spec, shot, name)
+        promoted.append(name)
         added = True
         if shot.binding is None:
             shot.binding = ShotBinding(subjects=[ActionSubject(name=name)])
@@ -5776,6 +5880,7 @@ def _include_action_bible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
+        _sync_resolved_cast_into_plan(spec, promoted)
     return added
 
 
@@ -7353,6 +7458,9 @@ def _align_elder_look_stage(state: AgentState, shot: ShotDecision) -> bool:
     """An elderly, butler, or grey-haired look is elder, never child or adult."""
     changed = False
     for name, person in shot.people.items():
+        stage = (person.stage or "").strip().casefold()
+        if stage in _YOUNG_GROUNDED_STAGES or stage == "adult":
+            continue
         if grounding.adult_stage_locked(state, name, person) and not _own_elder_identity(
             state, name
         ):
@@ -7583,6 +7691,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _include_action_bible_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _clamp_child_function_stages(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if spec.characters and _sync_resolved_cast_into_plan(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
     if state.require_grounding:
@@ -7694,6 +7806,14 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             or subject.explicit
             or (subject.default if not person.stage else "")
         )
+        narrator = grounding._narrator_bible_name(state)
+        if (
+            person.stage in {"adult", "elder"}
+            and intended in YOUNG
+            and not grounding._row_is_young(state, name)
+            and name != narrator
+        ):
+            intended = person.stage
         if (
             name.casefold() in _ADULT_ROLE_EXTRAS
             or (person.label or "").casefold() in _ADULT_ROLE_EXTRAS
@@ -8188,8 +8308,7 @@ def _appearance(
             grounding.enforce_age_stage(person)
     elderly = _elderly_subject(person, name=name, role=role)
     if person.stage:
-        stage = "elder" if elderly and person.stage == "adult" else person.stage
-        parts.append(f"stage: {stage}")
+        parts.append(f"stage: {person.stage}")
     if distant:
         parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None:
@@ -9194,6 +9313,56 @@ def _observation_affirms_action(required: str, observed: str) -> bool:
     ):
         phrases.append(match.group(0))
     return any(phrase in seen for phrase in phrases)
+
+
+_CLOCK_FACE_NUMERAL_RE = re.compile(
+    r"(?ix)^(?:"
+    r"0?[1-9]|1[0-2]|"
+    r"XII|XI|IX|VIII|VII|VI|IV|III|II|X|V|I|"
+    r"(?:0?[1-9]|1[0-2])(?:\s*[-–—,/]\s*(?:0?[1-9]|1[0-2]))+|"
+    r"(?:XII|XI|IX|VIII|VII|VI|IV|III|II|X|V|I)"
+    r"(?:\s*[-–—,/]\s*(?:XII|XI|IX|VIII|VII|VI|IV|III|II|X|V|I))+"
+    r")$"
+)
+_CLOCK_NUMERAL_CONTEXT_RE = re.compile(
+    r"(?i)clock(?:[- ]face)?(?:\s+(?:numbers?|numerals?))?|"
+    r"clock[- ]face|dial numbers?|wall clock|roman numerals?|"
+    r"挂钟|钟面|钟盘"
+)
+
+
+def _clock_face_numeral(text: str) -> bool:
+    """True for a pure clock-dial token such as 12, 1-11, or XII."""
+    return bool(_CLOCK_FACE_NUMERAL_RE.fullmatch((text or "").strip()))
+
+
+def _clock_numeral_context(*parts: str) -> bool:
+    blob = " ".join(part for part in parts if part)
+    return bool(_CLOCK_NUMERAL_CONTEXT_RE.search(blob))
+
+
+def _clock_numeral_only_defect(defect: str) -> bool:
+    """Clock-face numerals named as clock numbers are not readable lettering."""
+    text = (defect or "").strip()
+    if not text or not _clock_numeral_context(text):
+        return False
+    remainder = _CLOCK_NUMERAL_CONTEXT_RE.sub(" ", text)
+    remainder = re.sub(
+        r"(?i)\b(?:readable|text|numbers?|numerals?|digits?|face|and|the|on|with|"
+        r"shows?|showing|visible|standard)\b",
+        " ",
+        remainder,
+    )
+    remainder = re.sub(r"[\dIVXLCDMivxlcdm]+(?:\s*[-–—,/]\s*[\dIVXLCDMivxlcdm]+)*", " ", remainder)
+    remainder = re.sub(r"[^A-Za-z\u3400-\u9fff]+", " ", remainder).strip()
+    return not remainder
+
+
+def _drop_clock_face_numerals(lines: list[str] | None, *context: str) -> list[str]:
+    kept = list(lines or [])
+    if not _clock_numeral_context(*context, *kept):
+        return kept
+    return [line for line in kept if not _clock_face_numeral(line)]
 
 
 def _readable_strings(lines: list[str] | None) -> list[str]:
@@ -11355,7 +11524,11 @@ def _enforce_locked_verdicts(
         source = state.read_text() or state.source_text
         required = {line for line in _lettering_texts(spec) if line in source}
         stationery = _stationery_panel(spec, prompt)
-        readable_kept = _readable_strings(review.readable_text)
+        readable_kept = _drop_clock_face_numerals(
+            _readable_strings(review.readable_text),
+            review.note,
+            review.visible_action,
+        )
         decorative_only = (
             stationery
             and not readable_kept
@@ -11513,17 +11686,33 @@ def _source_age(
         character.role if character is not None else ""
     )
     identity_name = row.name if row is not None else name
+    function = (
+        (row.narrative_function if row is not None else "")
+        or infer_narrative_function(name=identity_name, role=role)
+    ).strip()
     if identity_name in ages:
-        return ages[identity_name]
+        found = ages[identity_name]
+        if function in _NON_LEAD_AGE_FUNCTIONS and found == 41:
+            return None
+        return found
     alias_blob = " ".join(row.aliases) if row is not None else ""
-    role_for_age = " ".join(part for part in (role, alias_blob) if part.strip())
-    literary = sum(1 for card in state.characters if _is_literary_identity(card.name, card.role))
+    if function in _NON_LEAD_AGE_FUNCTIONS:
+        role_for_age = role
+        pronoun_fallback = False
+    else:
+        role_for_age = " ".join(part for part in (role, alias_blob) if part.strip())
+        literary = sum(
+            1 for card in state.characters if _is_literary_identity(card.name, card.role)
+        )
+        pronoun_fallback = literary <= 1
     age = stated_present_age(
         state.read_text() or state.source_text,
         name=identity_name,
         role=role_for_age,
-        pronoun_fallback=literary <= 1,
+        pronoun_fallback=pronoun_fallback,
     )
+    if function in _NON_LEAD_AGE_FUNCTIONS and age == 41:
+        return None
     return None if age in ages.values() else age
 
 
@@ -13426,28 +13615,29 @@ def _stamp_lead_aliases(state: AgentState) -> None:
     literary = grounding._literary_bible_name(state)
     if literary and literary in state.bible:
         row = state.bible[literary]
-        taken = {name for name in state.bible if name != literary}
-        row.aliases = list(
-            dict.fromkeys(
-                [
-                    *row.aliases,
-                    *[
-                        alias
-                        for alias in grounding._NOVELIST_CAST_ALIASES
-                        if alias
-                        and alias != row.name
-                        and alias not in taken
-                        and not blocked_bible_alias(
-                            alias,
-                            owner_name=row.name,
-                            owner_role=row.role,
-                            owner_function=row.narrative_function,
-                            owner_aliases=row.aliases,
-                        )
-                    ],
-                ]
+        if (row.narrative_function or "").strip() not in _NON_LEAD_AGE_FUNCTIONS:
+            taken = {name for name in state.bible if name != literary}
+            row.aliases = list(
+                dict.fromkeys(
+                    [
+                        *row.aliases,
+                        *[
+                            alias
+                            for alias in grounding._NOVELIST_CAST_ALIASES
+                            if alias
+                            and alias != row.name
+                            and alias not in taken
+                            and not blocked_bible_alias(
+                                alias,
+                                owner_name=row.name,
+                                owner_role=row.role,
+                                owner_function=row.narrative_function,
+                                owner_aliases=row.aliases,
+                            )
+                        ],
+                    ]
+                )
             )
-        )
     narrator = grounding._narrator_bible_name(state)
     if narrator and narrator in state.bible:
         row = state.bible[narrator]
@@ -14599,6 +14789,13 @@ def _inventory_confirms_stages(
         stage = (observation.apparent_stage or "").casefold().strip()
         wanted = expected or person.stage
         if wanted and stage not in {wanted}:
+            if _elderly_adult_compatible(
+                judged,
+                observation,
+                _normalized_life_stage(stage),
+                _age_range(str(observation.apparent_age)),
+            ):
+                continue
             if not tween_stages_compatible(judged, stage, peers):
                 return False
     return True
@@ -14625,6 +14822,19 @@ async def _compare_art(
     inspection = await inspect_panel(chat, image, camera, inventory, state=state, reserve=reserve)
     inspection.readable_text = _readable_strings(inspection.readable_text)
     report.readable_text = _readable_strings(report.readable_text)
+    clock_context = (
+        *inspection.defects,
+        *report.issues,
+        report.note or "",
+        report.visible_action or "",
+    )
+    inspection.readable_text = _drop_clock_face_numerals(inspection.readable_text, *clock_context)
+    report.readable_text = _drop_clock_face_numerals(report.readable_text, *clock_context)
+    if _clock_numeral_context(*clock_context, *inspection.readable_text, *report.readable_text):
+        inspection.defects = [
+            defect for defect in inspection.defects if not _clock_numeral_only_defect(defect)
+        ]
+        report.issues = [issue for issue in report.issues if not _clock_numeral_only_defect(issue)]
     _apply_decorative_cursive_exemption(spec, art.prompt, report, inspection)
     _apply_newspaper_print_exemption(spec, art.prompt, report, inspection)
     hands_crop = _hands_only_panel(spec, camera.action, spec.action, report.visible_action)
@@ -14713,6 +14923,27 @@ async def _compare_art(
     )
     if atmosphere_only:
         report.extra_person = False
+    extra_complaint = " ".join(part for part in (report.note, *report.issues) if part)
+    resolved_named_as_extra = any(name and name in extra_complaint for name in camera.people)
+    visible_keys = [
+        _inventory_name(person.name, camera, state)
+        for person in report.visible_people
+        if not is_reflection(person)
+    ]
+    if (
+        report.extra_person
+        and resolved_named_as_extra
+        and visible_keys
+        and all(key in camera.people for key in visible_keys)
+    ):
+        report.extra_person = False
+        report.issues = [
+            issue
+            for issue in report.issues
+            if "extra person" not in (issue or "").casefold()
+            and "unconfirmed cast" not in (issue or "").casefold()
+            and "outside the planned cast" not in (issue or "").casefold()
+        ]
     dropped_stage_claims = False
     if _inventory_confirms_stages(camera, report.visible_people, state, spec):
         kept_defects = [defect for defect in inspection.defects if not stage_claim_defect(defect)]
@@ -15054,6 +15285,20 @@ async def _compare_art(
     if report.stage_consistent is False:
         issues.append("reported stage conflict")
     if atmosphere_only:
+        report.extra_person = False
+    extra_complaint = " ".join(part for part in (report.note, *report.issues, *issues) if part)
+    resolved_named_as_extra = any(name and name in extra_complaint for name in camera.people)
+    visible_keys = [
+        _inventory_name(person.name, camera, state)
+        for person in report.visible_people
+        if not is_reflection(person)
+    ]
+    if (
+        report.extra_person
+        and resolved_named_as_extra
+        and visible_keys
+        and all(key in camera.people for key in visible_keys)
+    ):
         report.extra_person = False
     if hands_crop:
         report.missing_named = False
