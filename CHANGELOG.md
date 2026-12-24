@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Empty-of-people panels drop the planned cast, adult stages no longer inherit
+  a co-present `@elder` or `@teen` look, and close-up framing stays on the named
+  detail.** An `empty of people` / `no people present` corridor clears
+  `resolved_cast` and never emits a person identity. A 41-year-old novelist
+  stays `adult` beside `@elder`, and an adult mother stays `adult` beside
+  `@teen`. An unmarked blank envelope keeps `blank` and does not ask for
+  cursive ink; a singular-hand close-up is not rejected for a two-handed lift
+  or a missing face. Wide room shots do not mix in tight `hands_only` crop
+  rules. An extreme close-up of knuckles suppresses the full-person identity
+  block. `the girl` / `the girl's` / `the teen girl` / `女孩` bind to the
+  child or teen girl, never the mother.
 - **Stale `@child` plan tags no longer outrank a resolved adult or teen stage,
   alias cast slots collapse before person tags, and co-present planned people
   stay in frame.** A grieving adult mother keeps `adult` even when the plan

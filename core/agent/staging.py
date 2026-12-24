@@ -34,9 +34,10 @@ _PAST = re.compile(
 )
 _PRESENT = re.compile(r"\b(?:present(?:-day)?|now|today|currently)\b|现在|如今|今天|当下", re.I)
 BODY = re.compile(
-    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|thumbs?|palms?|arms?|feet|profile)\b"
+    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|knuckles?|fingers?|thumbs?|palms?|"
+    r"arms?|feet|profile)\b"
     r"|(?<!half-)(?<!full-)\bbody\b"
-    r"|脸庞?|面孔|双眼|眼睛|手指|手掌|小手|双手|拇指|手部|身体|身躯"
+    r"|脸庞?|面孔|双眼|眼睛|手指|指关节|手掌|小手|双手|拇指|手部|身体|身躯"
 )
 
 

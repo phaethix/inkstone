@@ -462,10 +462,24 @@ def partial_edge_reach(*texts: str) -> bool:
     return bool(_PARTIAL_EDGE_REACH.search(blob))
 
 
+_HAND_DETAIL_CLOSEUP = re.compile(
+    r"(?i)\b(?:hands?|knuckles?|fingers?|thumbs?|palms?)\b|指关节|指头|手指"
+)
+_CAMERA_HAND_BOILERPLATE = re.compile(r"(?i)tight framing on the face, hands, or named object")
+
+
 def hands_only_shot(*texts: str) -> bool:
     """Hands-only or hands-and-prop crops cannot confirm a face or outfit portrait."""
     blob = " ".join(part for part in texts if part)
-    return bool(_HANDS_ONLY_SHOT.search(blob))
+    if _HANDS_ONLY_SHOT.search(blob):
+        return True
+    if re.search(r"(?i)\b(?:wide shot|extreme[_ ]wide)\b", blob) and not re.search(
+        r"(?i)extreme[_ ]close", blob
+    ):
+        return False
+    cleaned = _CAMERA_HAND_BOILERPLATE.sub(" ", blob)
+    close = bool(re.search(r"(?i)extreme[_ ]close|close[- ]?up", blob))
+    return bool(close and _HAND_DETAIL_CLOSEUP.search(cleaned))
 
 
 def _partial_hand_person(person: VisiblePerson) -> bool:

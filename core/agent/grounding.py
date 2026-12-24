@@ -1866,6 +1866,8 @@ def resolve_panel_stage(
     def _finish(stage: str) -> str:
         if action_stage_override(state, spec, canonical, shot=shot) == "adult":
             return stage or "adult"
+        if adult_stage_locked(state, canonical, person, spec):
+            return "adult"
         youth = youth_stage_from_cues(state, spec, canonical, person, shot=shot)
         if youth in {"child", "teen"} and stage in {"", "adult", "elder"}:
             return youth
@@ -1915,6 +1917,8 @@ def resolve_panel_stage(
     age = person.age if person is not None else None
     cue_text = _stage_cue_text(canonical, spec, shot, directory)
     cue = infer_stage_from_text(cue_text) or ""
+    if adult_stage_locked(state, canonical, person, spec) and cue in {"child", "teen", "elder"}:
+        cue = "adult"
     if not cue and age is not None:
         cue = stage_for_grounded_age(age)
     mapping = _bible_stage_map(state, canonical)
@@ -3901,6 +3905,9 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
         if locked:
             person.stage = locked
             continue
+        if adult_stage_locked(state, name, person):
+            person.stage = "adult"
+            continue
         named_beat = _named_beat_text(name, shot.source_beat, None)
         evidence = " ".join(
             filter(
@@ -4711,6 +4718,55 @@ def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> 
     return True
 
 
+def adult_stage_locked(
+    state: AgentState,
+    name: str,
+    person: PanelPerson | None = None,
+    spec: PagePanelSpec | None = None,
+) -> bool:
+    """True when this person already has an adult plan tag, age, or bible stage."""
+    index = _name_index(state)
+    canonical = _canonical_name(name, index) or name
+    planned = ""
+    if spec is not None:
+        planned = (
+            _planned_stages(spec, index).get(canonical)
+            or _planned_stages(spec, index).get(name)
+            or ""
+        )
+    if planned in {"child", "teen"}:
+        return False
+    if person is not None and person.age is not None:
+        if stage_for_grounded_age(person.age) in {"child", "teen", "elder"}:
+            return False
+    narrator = _narrator_bible_name(state)
+    young_identity = bool(
+        _row_is_young(state, canonical)
+        or _row_is_young(state, name)
+        or canonical == narrator
+        or name == narrator
+        or "女孩" in (canonical or "")
+        or "女孩" in (name or "")
+        or classmate_name(canonical)
+        or classmate_name(name)
+    )
+    if young_identity:
+        return False
+    if planned == "adult":
+        return True
+    if person is not None and person.age is not None:
+        if stage_for_grounded_age(person.age) == "adult":
+            return True
+    if adult_only_character(state, canonical) or adult_only_character(state, name):
+        return True
+    row = bible_row(state, canonical) or bible_row(state, name)
+    if row is not None:
+        age = _age_from_text(row.face_lock or "")
+        if age is not None and stage_for_grounded_age(age) == "adult":
+            return True
+    return False
+
+
 _TEEN_YOUTH_CUE = re.compile(
     r"(?i)(?:13\s*[–-]\s*15|age\s*1[3-5]|\bteen\b|schoolgirl|schoolboy)|"
     r"女孩|少女|十三|十四|十五"
@@ -4728,6 +4784,8 @@ def youth_stage_from_cues(
 ) -> str:
     """Teen for 13–15 / girl / schoolgirl cues; child for <=12 / child cues."""
     if spec is not None and action_stage_override(state, spec, name, shot=shot) == "adult":
+        return ""
+    if adult_stage_locked(state, name, person, spec):
         return ""
     row = bible_row(state, name)
     blob = " ".join(
@@ -4779,6 +4837,8 @@ def keep_youth_cues_stage(
     person: PanelPerson,
 ) -> bool:
     """Never leave a youth-cued person on ``stage: adult``."""
+    if adult_stage_locked(state, name, person, spec):
+        return False
     wanted = youth_stage_from_cues(state, spec, name, person, shot=shot)
     if wanted not in {"child", "teen"}:
         return False
@@ -4804,6 +4864,8 @@ def keep_past_girl_stage(
     narrator = _narrator_bible_name(state)
     canonical = _canonical_look_name(state, name)
     gender = person.gender or _character_gender(state, canonical)
+    if adult_stage_locked(state, name, person, spec):
+        return False
     if narrator and canonical != narrator and name != narrator:
         return False
     if gender == "male":
