@@ -662,11 +662,20 @@ def inventory_issues(
             issues.append(f"{name}: visible {conflict} contradicts the shot")
         if not person.focus:
             observed_stage = _observed_stage(observation.apparent_stage)
+            observed_norm = _normalized_life_stage(observed_stage)
+            person_norm = _normalized_life_stage(person.stage)
+            elderly_ok = _elderly_adult_compatible(
+                person,
+                observation,
+                observed_norm,
+                _age_range(str(observation.apparent_age)),
+            )
             if (
                 not hidden_look
                 and person.stage
                 and observed_stage
-                and observed_stage != person.stage
+                and observed_norm != person_norm
+                and not elderly_ok
             ):
                 if not tween_stages_compatible(person, observed_stage, peers):
                     if conflict != "stage":
@@ -680,7 +689,8 @@ def inventory_issues(
                 person.stage
                 and observed_stage
                 and (
-                    observed_stage == person.stage
+                    observed_norm == person_norm
+                    or elderly_ok
                     or tween_stages_compatible(person, observed_stage, peers)
                 )
             )

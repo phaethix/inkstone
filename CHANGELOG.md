@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Grounded youth stages beat elderly face locks, servant aliases no longer
+  inherit the letter-reader, clock-face numerals are not readable text, and
+  child/promoted cast stay aligned with review.** A panel grounded `child`,
+  `teen`, or `young_adult` keeps that stage and its matching outfit even when
+  the base `face_lock` describes an elderly present-day look. An adult-grounded
+  elderly servant keeps `stage: adult` in the prompt so it matches
+  `resolved_cast`, while review still accepts apparent `adult` / `elder` /
+  `elderly` at age 55–85. `作家仆人` is a servant alias, never the novelist, so
+  `老约翰` does not inherit `writer` / `letter_reader` aliases or age 41.
+  Station clock-dial numbers `1–12` and Roman `I–XII` are not fatal
+  `readable_text` defects. A `narrative_function: child` person stays `child`
+  unless the source states an adult age, and a classmate promoted into
+  `resolved_cast` is added to the panel cast so review does not reject her as
+  `extra_person`.
 - **Placeholder look locks stay out of prompts and outfit review, elderly
   adult stages accept age 55–85, empty-cast scenery drops worker demands and
   readable signs, and planned action beats keep their bible cast.** Reconcile
@@ -16,8 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never emits those placeholders, and a missing or placeholder stated outfit
   is not treated as a visible-outfit contradiction, while era wardrobe bans
   still reject hoodies and sneakers. An adult-grounded elderly servant may
-  inventory as adult or elder at apparent age 55–85, and the prompt emits
-  `stage: elder` instead of a conflicting `stage: adult`. A scenery-only
+  inventory as adult or elder at apparent age 55–85, and the prompt keeps
+  `stage: adult` aligned with `resolved_cast`. A scenery-only
   panel with an empty cast is not rejected for missing painters or workers,
   and a mentioned sign is rewritten as a blank unmarked wooden board. Panel
   grounding adds bible characters the planned action names by alias or unique

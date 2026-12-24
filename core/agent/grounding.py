@@ -906,9 +906,10 @@ _MOVER_CAST_ALIASES = (
 def _literary_bible_name(state: AgentState) -> str:
     """The unique novelist bible row, if the cast has exactly one."""
     found: list[str] = []
+    blocked_functions = {"letter_writer", "servant", "parent", "child", "extra"}
     for row in state.bible.values():
         function = (row.narrative_function or "").strip()
-        if function == "letter_writer":
+        if function in blocked_functions:
             continue
         own = (row.name or "").strip()
         if (
@@ -920,7 +921,11 @@ def _literary_bible_name(state: AgentState) -> str:
             found.append(row.name)
             continue
         if any(
-            _is_literary_identity(alias, "") or alias.strip() in {"作家", "小说家", "R", "R."}
+            alias.strip() in {"作家", "小说家", "R", "R.", "writer", "the writer", "letter_reader"}
+            or (
+                _is_literary_identity(alias, "")
+                and alias.strip() in {"作家", "小说家", "novelist", "author"}
+            )
             for alias in row.aliases
         ):
             found.append(row.name)
@@ -5244,6 +5249,15 @@ def keep_grounded_young_stage(
     state: AgentState, spec: PagePanelSpec, shot: ShotDecision, name: str, person: PanelPerson
 ) -> bool:
     """A grounded child/teen stage or age wins over the bible's default adult lock."""
+    narrator = _narrator_bible_name(state)
+    canonical = _canonical_name(name, _name_index(state)) or name
+    if (
+        person.stage in {"adult", "elder"}
+        and not _row_is_young(state, name)
+        and name != narrator
+        and canonical != narrator
+    ):
+        return False
     if adult_only_character(state, name):
         return False
     if _parent_beside_child(state, spec, shot, name, person):

@@ -348,7 +348,8 @@ def test_elderly_prompt_does_not_emit_contradictory_adult_stage(tmp_path):
     identity = prompt.split("identity:", 1)[-1].split("the apartment hallway", 1)[0]
     lowered = identity.casefold()
     assert "elderly" in lowered or "60s-70s" in lowered
-    assert "stage: adult" not in lowered
+    assert "stage: adult" in lowered
+    assert "stage: elder" not in lowered
     shot = tools.ensure_shot(state, panel)
     issues = []
     visible = VisiblePerson(name=SERVANT, apparent_stage="adult", apparent_age=65)

@@ -457,10 +457,45 @@ _OTHER_PERSON_AGE_RE = re.compile(
 _LITERARY_IDENTITY_MARKERS = ("小说家", "作家", "novelist", "author")
 
 
+_NON_LITERARY_IDENTITY_MARKERS = (
+    "仆人",
+    "男仆",
+    "管家",
+    "butler",
+    "servant",
+    "母亲",
+    "寡妇",
+    "mother",
+    "widow",
+    "father",
+    "男孩",
+    "女孩",
+    "孩子",
+    "小孩",
+    "child",
+    "classmate",
+    "同学",
+)
+
+
+def _literary_marker_token(blob: str, marker: str) -> bool:
+    """True when ``marker`` is this person's own identity token, not a substring."""
+    text = blob or ""
+    if not text or not marker:
+        return False
+    if marker.isascii() and marker.isalpha():
+        return bool(re.search(rf"\b{re.escape(marker)}\b", text, re.I))
+    # CJK has no word boundary: ``作家`` must not match inside ``作家仆人``.
+    return bool(re.search(rf"{re.escape(marker)}(?!仆)", text))
+
+
 def _is_literary_identity(name: str, role: str) -> bool:
     own_name = strip_possessive_mentions(name)
     own_role = strip_possessive_mentions(role)
-    return _blob_has_marker(f"{own_name} {own_role}", _LITERARY_IDENTITY_MARKERS)
+    blob = f"{own_name} {own_role}"
+    if _blob_has_marker(blob, _NON_LITERARY_IDENTITY_MARKERS):
+        return False
+    return any(_literary_marker_token(blob, marker) for marker in _LITERARY_IDENTITY_MARKERS)
 
 
 def _age_identity_terms(name: str, role: str) -> set[str]:
@@ -1531,8 +1566,8 @@ _PRONOUN_ALIAS_NAMES = frozenset(
     }
 )
 _OCCUPATION_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("novelist", ("小说家", "作家", "novelist", "writer", "letter_reader", "letter reader")),
     ("servant", ("仆人", "男仆", "管家", "butler", "servant", "老约翰", "john")),
+    ("novelist", ("小说家", "作家", "novelist", "writer", "letter_reader", "letter reader")),
     ("manager", ("歌剧院经理", "opera manager", "theatre manager", "theater manager", "经理")),
     ("mover", ("搬工人", "搬运工人", "搬运夫", "movers", "mover", "moving men")),
     ("merchant", ("商人", "merchant")),
@@ -1707,6 +1742,10 @@ def occupation_group(text: str) -> str:
     if not blob:
         return ""
     for group, markers in _OCCUPATION_GROUPS:
+        if group == "novelist":
+            if any(_literary_marker_token(text or "", marker) for marker in markers):
+                return group
+            continue
         if any(marker.casefold() in blob for marker in markers):
             return group
     return ""

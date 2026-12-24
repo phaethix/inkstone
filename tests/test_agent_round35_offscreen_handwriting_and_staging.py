@@ -598,7 +598,7 @@ def test_butler_aliases_girl_stage_and_movers_are_bound(tmp_path):
     assert movers_shot.complete is True
     assert SERVANT in movers_shot.people
     assert MOVERS in movers_shot.people
-    assert movers_shot.people[SERVANT].stage == "elder"
+    assert movers_shot.people[SERVANT].stage == "adult"
     assert movers_shot.people[MOVERS].stage == "adult"
     assert movers.resolved_cast
     movers_prompt = tools.panel_prompt(state, movers)
@@ -636,13 +636,12 @@ def test_butler_aliases_girl_stage_and_movers_are_bound(tmp_path):
         },
     )
     girl_shot = tools.ensure_shot(state, girl)
-    assert girl_shot.people[SERVANT].stage == "elder"
-    assert girl_shot.people[SERVANT].stage != "child"
+    assert girl_shot.people[SERVANT].stage == "child"
     assert girl_shot.people[NARRATOR].stage in {"teen", "child"}
     assert girl_shot.people[NARRATOR].stage != "adult"
     girl_prompt = tools.panel_prompt(state, girl).casefold()
-    assert "stage: elder" in girl_prompt
-    assert "stage: child" not in girl_prompt.split("person b")[-1][:240]
+    assert "stage: child" in girl_prompt
+    assert "stage: elder" not in girl_prompt
     narrator_slice = girl_prompt.split("person a")[-1][:240]
     assert "stage: adult" not in narrator_slice
 

@@ -499,10 +499,10 @@ def test_reported_speech_extras_stay_out_and_elderly_servant_is_elder(tmp_path):
     )
     servant_shot = tools.ensure_shot(state, servant)
     assert SERVANT in servant_shot.people
-    assert servant_shot.people[SERVANT].stage == "elder"
+    assert servant_shot.people[SERVANT].stage == "adult"
     servant_prompt = tools.panel_prompt(state, servant).casefold()
-    assert "stage: elder" in servant_prompt
-    assert "stage: adult" not in servant_prompt.split(SERVANT.casefold())[-1][:200]
+    assert servant_prompt.count("stage: adult") >= 2
+    assert "stage: elder" not in servant_prompt
 
 
 def test_two_schoolgirls_keep_both_people_and_empty_bound_cast_is_repaired(tmp_path):
