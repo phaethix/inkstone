@@ -831,7 +831,7 @@ _LETTER_WRITER_MARKERS = (
 _LETTER_AUTHOR_RE = re.compile(
     r"写信人|写信|信(?:件)?的作者"
     r"|(?i:\bletter[-\s]writer\b)"
-    r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?letters?\b)"
+    r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?(?:anonymous\s+)?letters?\b)"
     r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
     r"|(?i:\bwrites the letters?\b)"
 )
@@ -1234,9 +1234,12 @@ def infer_narrative_function(
     name: str = "",
     role: str = "",
     explicit: str = "",
+    aliases: Iterable[str] | None = None,
 ) -> str:
     """Infer a short narrative_function tag when markers are clear."""
     text = (explicit or "").strip()
+    if text == "narrator":
+        text = "letter_writer"
     allowed = {
         "letter_reader",
         "letter_writer",
@@ -1247,21 +1250,34 @@ def infer_narrative_function(
         "child",
         "extra",
     }
-    inferred = _infer_narrative_function_from_markers(name=name, role=role)
+    inferred = _infer_narrative_function_from_markers(name=name, role=role, aliases=aliases)
     if text in allowed:
-        # A grieving mother's stored "child" tag is the dead son, not her stage.
-        if text == "child" and inferred == "letter_writer":
+        # A stored parent/child/extra tag must not hide the letter author or
+        # the 13-year-old narrator clone. The widow mother stays parent.
+        if inferred == "letter_writer" and text in {
+            "child",
+            "parent",
+            "extra",
+            "protagonist",
+            "love_interest",
+        }:
             return "letter_writer"
         return text
     return inferred
 
 
-def _infer_narrative_function_from_markers(*, name: str = "", role: str = "") -> str:
+def _infer_narrative_function_from_markers(
+    *,
+    name: str = "",
+    role: str = "",
+    aliases: Iterable[str] | None = None,
+) -> str:
     name_blob = strip_possessive_mentions(name)
     # "作家的女邻居" describes the neighbour, not the novelist. Remove the
     # possessive modifier before matching. Letter-author language is read on
     # the raw role first: stripping "信的" would leave only "作者".
     role_blob = strip_possessive_mentions(role)
+    alias_blob = " ".join(alias for alias in (aliases or ()) if alias)
     blob = f"{name_blob} {role_blob}"
     # Reader before writer: a role that says "收信人, 叙述者" is the recipient,
     # not the author. "narrator"/"叙述者" is deliberately not a writer marker:
@@ -1275,17 +1291,29 @@ def _infer_narrative_function_from_markers(*, name: str = "", role: str = "") ->
         role_blob, _PARENT_FUNCTION_MARKERS
     ):
         return "parent"
-    if _LETTER_AUTHOR_RE.search(name or "") or _LETTER_AUTHOR_RE.search(role or ""):
+    if (
+        _LETTER_AUTHOR_RE.search(name or "")
+        or _LETTER_AUTHOR_RE.search(role or "")
+        or _LETTER_AUTHOR_RE.search(alias_blob)
+    ):
         return "letter_writer"
     if _blob_has_marker(name_blob, _LETTER_WRITER_MARKERS):
         return "letter_writer"
     if _blob_has_marker(role_blob, _LETTER_WRITER_MARKERS):
         return "letter_writer"
+    if _blob_has_marker(alias_blob, _LETTER_WRITER_MARKERS):
+        return "letter_writer"
     if (name or "").strip().casefold() in _ENGLISH_NARRATOR_WRITER_NAMES:
+        return "letter_writer"
+    if youth_narrator_clone_identity(name=name, role=role, aliases=aliases):
+        return "letter_writer"
+    if _narrator_alias_identity(name=name, aliases=aliases):
         return "letter_writer"
     if _blob_has_marker(blob, _SERVANT_FUNCTION_MARKERS):
         return "servant"
-    if _blob_has_marker(blob, _PARENT_FUNCTION_MARKERS):
+    if _blob_has_marker(blob, _PARENT_FUNCTION_MARKERS) and not youth_narrator_clone_identity(
+        name=name, role=role, aliases=aliases
+    ):
         return "parent"
     child_blob = _RELATIONAL_CHILD_RE.sub(" ", blob)
     if _blob_has_marker(child_blob, _CHILD_FUNCTION_MARKERS):
@@ -1429,6 +1457,7 @@ _NARRATOR_VARIANT_NAMES = frozenset(
         "叙述者",
         "瘦小的女儿",
         "尚未长成的瘦小的女儿",
+        "小女儿",
         "十三岁的我",
         "narrator",
         "letter writer",
@@ -1447,6 +1476,7 @@ _NARRATOR_KEEP_ORDER = (
     "十三岁的我",
     "瘦小的女儿",
     "尚未长成的瘦小的女儿",
+    "小女儿",
 )
 _SINGLETON_NARRATOR_FUNCTIONS = frozenset({"letter_writer", "narrator"})
 _PRONOUN_ALIAS_NAMES = frozenset(
@@ -1515,6 +1545,88 @@ def narrator_variant_name(name: str) -> bool:
     return bool(re.fullmatch(r"尚未长成的?瘦小的女儿", stem))
 
 
+_YOUTH_NARRATOR_CLONE_NAMES = frozenset(
+    {
+        "小女儿",
+        "瘦小的女儿",
+        "尚未长成的瘦小的女儿",
+        "十三岁的我",
+    }
+)
+_NARRATOR_ALIAS_MARKERS = (
+    "letter_writer",
+    "letter-writer",
+    "letter writer",
+    "十三岁的我",
+    "陌生女人（叙述者）",
+    "陌生女人(叙述者)",
+)
+
+
+def youth_narrator_clone_identity(
+    *,
+    name: str = "",
+    role: str = "",
+    gender: str = "",
+    aliases: Iterable[str] | None = None,
+) -> bool:
+    """True for the 13-year-old neighbor girl who is the narrator, not her mother."""
+    if classmate_identity(name, role):
+        return False
+    if (gender or "").strip() == "male":
+        return False
+    stem = identity_stem(name) or (name or "").strip()
+    if stem in _YOUTH_NARRATOR_CLONE_NAMES or (name or "").strip() in _YOUTH_NARRATOR_CLONE_NAMES:
+        return True
+    if re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇|妈妈", stem):
+        return False
+    blob = " ".join(part for part in (name, role, *(aliases or ())) if part)
+    if re.search(r"(?i)\b(?:son|boy)\b|儿子|男孩", blob) and not re.search(
+        r"(?i)\b(?:daughter|girl)\b|女儿|女孩", blob
+    ):
+        return False
+    youth = bool(re.search(r"(?i)\b13-year-old\b|十三岁|\bthin daughter\b|瘦小的女儿", blob))
+    daughter = bool(re.search(r"(?i)\b(?:daughter|girl|neighbor|neighbour)\b|女儿|女孩|邻居", blob))
+    widow_daughter = bool(
+        re.search(
+            r"(?i)daughter of the accountant'?s widow|accountant's widow|"
+            r"writer'?s neighbor|writer'?s neighbour",
+            blob,
+        )
+        or "会计员的寡妇" in blob
+    )
+    return bool(youth and daughter and widow_daughter)
+
+
+def _narrator_alias_identity(*, name: str = "", aliases: Iterable[str] | None = None) -> bool:
+    """True when aliases identify the letter-writing narrator, not a classmate."""
+    if classmate_identity(name, ""):
+        return False
+    blob = " ".join(alias for alias in (aliases or ()) if alias)
+    if not blob:
+        return False
+    if any(marker.casefold() in blob.casefold() for marker in _NARRATOR_ALIAS_MARKERS):
+        return True
+    return bool(
+        narrator_variant_name(name)
+        and re.search(r"(?i)letter.?writer|十三岁的我|陌生女人（叙述者）", blob)
+    )
+
+
+def _mother_identity_row(name: str = "", role: str = "") -> bool:
+    """True when this row is the widow/mother, not the narrator or her daughter."""
+    if youth_narrator_clone_identity(name=name, role=role):
+        return False
+    if narrator_variant_name(name):
+        return False
+    stem = identity_stem(name) or (name or "").strip()
+    if re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇|妈妈", stem):
+        return True
+    if re.search(r"(?i)\b(?:daughter|girl)\b|女儿|女孩", f"{name} {role}"):
+        return False
+    return bool(re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇|妈妈", f"{name} {role}"))
+
+
 def classmate_identity(name: str = "", role: str = "") -> bool:
     return bool(re.search(r"同学|classmate", f"{name} {role}", re.I))
 
@@ -1529,20 +1641,37 @@ def singleton_narrator_identity(
     """True when this row is the singleton narrator / letter-writer."""
     if classmate_identity(name, role):
         return False
-    if re.search(r"(?i)\b(?:mother|widow|parent)\b|母亲|寡妇|妈妈", f"{name} {role}"):
+    # A possessive child name such as 陌生女人的儿子 is not the narrator.
+    if re.search(r"的(?:儿子|孩子|男孩)$", (name or "").strip()):
         return False
     function = (narrative_function or "").strip()
-    if function in {"parent", "letter_reader", "servant"}:
+    if function in {"letter_reader", "servant"}:
+        return False
+    narrator_markers = bool(
+        narrator_variant_name(name)
+        or youth_narrator_clone_identity(name=name, role=role, aliases=aliases)
+        or _narrator_alias_identity(name=name, aliases=aliases)
+        or _LETTER_AUTHOR_RE.search(role or "")
+        or _LETTER_AUTHOR_RE.search(name or "")
+        or function in _SINGLETON_NARRATOR_FUNCTIONS
+    )
+    if _mother_identity_row(name, role) and not narrator_markers:
+        return False
+    if function == "parent" and not narrator_markers:
         return False
     if function in _SINGLETON_NARRATOR_FUNCTIONS:
         return True
     if narrator_variant_name(name):
         return True
+    if youth_narrator_clone_identity(name=name, role=role, aliases=aliases):
+        return True
+    if _narrator_alias_identity(name=name, aliases=aliases):
+        return True
     if function == "protagonist" and (
         narrator_variant_name(name) or _role_is_narrator_identity(role)
     ):
         return True
-    blob = " ".join(part for part in (name, role) if part)
+    blob = " ".join(part for part in (name, role, *(aliases or ())) if part)
     return bool(re.search(r"(?i)letter.?writer|陌生女人|叙述者", blob)) and not classmate_identity(
         name, role
     )
@@ -1970,6 +2099,7 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
             name=canon.canonical_name or key,
             role=canon.role,
             explicit=canon.narrative_function or "",
+            aliases=canon.aliases,
         )
         if repaired == "letter_writer" and canon.narrative_function != "letter_writer":
             canon.narrative_function = "letter_writer"
@@ -1996,6 +2126,7 @@ def collapse_duplicate_identities(state: ProjectState) -> bool:
         )
         and (canon.gender or "unknown") in {"female", "unknown", ""}
         and not classmate_identity(canon.canonical_name or key, canon.role)
+        and (canon.canonical_name or key).strip() != "女孩"
     ]
     if len(narrator_keys) >= 2:
         keep = min(
@@ -2467,6 +2598,7 @@ def ensure_canon_locks(
         name=canon.canonical_name,
         role=canon.role,
         explicit=canon.narrative_function or "",
+        aliases=canon.aliases,
     )
     stages = [
         ensure_stage_locks(

@@ -178,6 +178,7 @@ from core.comic.visual_bible import (
     strip_age_expressions,
     strip_age_phrases,
     strip_possessive_mentions,
+    youth_narrator_clone_identity,
 )
 from core.config import panel_size
 from core.harness.spec import PAGE_PLAN_SHOTS
@@ -5291,7 +5292,7 @@ def _label_in_action(label: str, action: str) -> bool:
 def _reconcile_planned_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     """Keep a planned character who is visibly acting in the shot text."""
     shot = spec.shot_decision
-    if shot is None or not shot.people:
+    if shot is None:
         return False
     action = " ".join(filter(None, (shot.action, spec.action)))
     index = grounding._name_index(state)
@@ -5382,12 +5383,21 @@ _EMPTY_OF_PEOPLE = re.compile(
     r")\b"
     r"|无人|空无一人|没有人"
 )
+_ABSENT_SUBJECT_SCENERY = re.compile(
+    r"(?i)\b(?:is not yet visible|are not yet visible|not yet visible|"
+    r"is not visible|are not visible|not visible|offscreen|off-screen|"
+    r"off-panel|not in frame|out of frame|empty chair|empty room)\b"
+)
+_ONLY_OBJECT_SCENERY = re.compile(r"(?i)\bonly the\b")
+_VISIBLE_PERSON_ACTING = re.compile(
+    r"(?i)\b(?:stands?|standing|sits?|sitting|waits?|waiting|walks?|walking|"
+    r"looks?|looking|holds?|holding|reads?|reading)\b"
+)
 
 
-def _empty_of_people_panel(spec: PagePanelSpec) -> bool:
-    """True when the drawable action states that nobody is in frame."""
+def _panel_action_blob(spec: PagePanelSpec) -> str:
     shot = spec.shot_decision
-    blob = " ".join(
+    return " ".join(
         part
         for part in (
             spec.action,
@@ -5395,7 +5405,37 @@ def _empty_of_people_panel(spec: PagePanelSpec) -> bool:
         )
         if part
     )
-    return bool(_EMPTY_OF_PEOPLE.search(blob))
+
+
+def _visible_person_acting(blob: str) -> bool:
+    """True when a person is visibly acting, ignoring absence clauses."""
+    cleaned = _ABSENT_SUBJECT_SCENERY.sub(" ", blob or "")
+    cleaned = re.sub(
+        r"(?i)\b(?:the\s+)?(?:writer|novelist|narrator|girl|woman|man|servant)\b"
+        r"[^.;]{0,40}\b(?:not yet visible|not visible|offscreen|off-panel)\b",
+        " ",
+        blob or "",
+    )
+    if not _VISIBLE_PERSON_ACTING.search(cleaned):
+        return False
+    return bool(_PERSON_IN_ACTION.search(cleaned) or _NAMED_ACTOR.search(cleaned))
+
+
+def _absent_subject_scenery_panel(spec: PagePanelSpec) -> bool:
+    """True for an empty-chair / not-yet-visible object shot with nobody acting."""
+    blob = _panel_action_blob(spec)
+    if not blob or _visible_person_acting(blob):
+        return False
+    absent = bool(_ABSENT_SUBJECT_SCENERY.search(blob))
+    only_object = bool(_ONLY_OBJECT_SCENERY.search(blob))
+    empty_place = bool(re.search(r"(?i)\bempty (?:chair|room|apartment)\b", blob))
+    return bool(absent and (only_object or empty_place))
+
+
+def _empty_of_people_panel(spec: PagePanelSpec) -> bool:
+    """True when the drawable action states that nobody is in frame."""
+    blob = _panel_action_blob(spec)
+    return bool(_EMPTY_OF_PEOPLE.search(blob) or _absent_subject_scenery_panel(spec))
 
 
 def _clear_empty_of_people_cast(state: AgentState, spec: PagePanelSpec) -> bool:
@@ -5403,29 +5443,65 @@ def _clear_empty_of_people_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     if shot is None:
         return False
-    # Object close-ups can still depict a named reader. Clear the cast only
-    # when the action itself says the frame is empty of people.
-    scenery = _empty_of_people_panel(spec)
+    blob = _panel_action_blob(spec)
+    classic_empty = bool(_EMPTY_OF_PEOPLE.search(blob))
+    scenery = classic_empty or _absent_subject_scenery_panel(spec)
     if not scenery:
         return False
-    if not shot.people and not spec.resolved_cast:
-        return False
-    shot.people = {}
+    if classic_empty:
+        if not shot.people and not spec.resolved_cast:
+            return False
+        shot.people = {}
+        if shot.binding is not None:
+            shot.binding.subjects = []
+            shot.binding.narrator = ""
+            shot.binding.narrator_at = None
+            shot.binding.narrator_span = ""
+        spec.resolved_cast = {}
+        return True
+    # Absent-subject scenery: drop offscreen and unplanned people, and never
+    # keep an auto-injected narrator. A planned person who is still staged stays.
+    planned = _planned_panel_names(state, spec)
+    kept: dict[str, PanelPerson] = {}
+    for name, person in list(shot.people.items()):
+        canonical = grounding._canonical_name(name, grounding._name_index(state)) or name
+        offscreen = (
+            grounding.depicted_role(canonical, blob) == "offscreen"
+            or grounding._explicitly_absent(canonical, blob)
+            or _person_labels_absent(state, canonical, blob)
+            or _person_labels_absent(state, name, blob)
+        )
+        if offscreen:
+            continue
+        if name in planned or canonical in planned:
+            kept[name] = person
+            continue
+        if _name_shown_in_action(state, spec, canonical, blob):
+            kept[name] = person
+    if kept == shot.people and (kept or not spec.resolved_cast):
+        if kept:
+            return False
+        if not shot.people and not spec.resolved_cast:
+            return False
+    shot.people = kept
     if shot.binding is not None:
-        shot.binding.subjects = []
-        shot.binding.narrator = ""
-        shot.binding.narrator_at = None
-        shot.binding.narrator_span = ""
-    spec.resolved_cast = {}
+        shot.binding.subjects = [
+            subject for subject in shot.binding.subjects if subject.name in kept
+        ]
+        if not kept:
+            shot.binding.narrator = ""
+            shot.binding.narrator_at = None
+            shot.binding.narrator_span = ""
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in kept.items()}
     return True
 
 
 def _retain_listed_characters(state: AgentState, spec: PagePanelSpec) -> bool:
     """Never drop a character the panel plan already listed, unless they are offscreen."""
     shot = spec.shot_decision
-    if shot is None or not shot.people:
+    if shot is None:
         return False
-    action = shot.action or spec.action
+    action = " ".join(part for part in (shot.action, spec.action) if part)
     index = grounding._name_index(state)
     present = {grounding._canonical_name(name, index) or name for name in shot.people}
     added = False
@@ -5436,16 +5512,22 @@ def _retain_listed_characters(state: AgentState, spec: PagePanelSpec) -> bool:
         )
         if not name or name in present:
             continue
-        if grounding.depicted_role(name, action) == "offscreen":
+        evidence = " ".join(
+            part
+            for part in (action, spec.source_beat, shot.source_beat if shot is not None else "")
+            if part
+        )
+        if (
+            grounding.depicted_role(name, evidence) == "offscreen"
+            or grounding._explicitly_absent(name, evidence)
+            or _person_labels_absent(state, name, evidence)
+        ):
             continue
-        depicted = " ".join(part for part in (action, spec.action, spec.shot) if part)
+        depicted = " ".join(part for part in (action, spec.shot) if part)
         visible = (
-            grounding.depicted_role(name, action) == "subject"
-            or mentions(depicted, name)
+            grounding.depicted_role(name, depicted) == "subject"
             or _function_role_in_action(state, name, depicted)
-            or any(_label_in_action(label, depicted) for label in _planned_labels(state, name))
             or _name_shown_in_action(state, spec, name, depicted)
-            or name in (shot.person_evidence or {})
             or (
                 grounding._joint_presence(depicted)
                 and (
@@ -5671,6 +5753,97 @@ def _collapse_singular_present_mother(state: AgentState, spec: PagePanelSpec) ->
         shot.binding.subjects.append(ActionSubject(name=keep))
     spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
     return True
+
+
+def _cast_name_is_narrator_clone(state: AgentState, name: str) -> bool:
+    """True when this cast key is the narrator or a youth/adult narrator clone."""
+    folded = (name or "").strip()
+    if not folded or grounding.classmate_name(folded):
+        return False
+    # ``女孩`` stays a distinct staged youth row when the bible already keeps it.
+    if folded == "女孩" and bible_row(state, "女孩") is not None:
+        narrator = grounding._narrator_bible_name(state)
+        if narrator and narrator != "女孩" and bible_row(state, narrator) is not None:
+            return False
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and folded == narrator:
+        return True
+    if narrator_variant_name(folded) or youth_narrator_clone_identity(name=folded):
+        return True
+    row = bible_row(state, folded)
+    if row is None:
+        return False
+    if (row.gender or "").strip() == "male":
+        return False
+    if youth_narrator_clone_identity(
+        name=folded,
+        role=row.role,
+        gender=row.gender,
+        aliases=row.aliases,
+    ):
+        return True
+    narrator_row = bible_row(state, narrator) if narrator else None
+    aliases = {
+        item.strip()
+        for item in (
+            *(narrator_row.aliases if narrator_row is not None else ()),
+            *(row.aliases or ()),
+        )
+        if item and item.strip()
+    }
+    return folded in aliases and folded != "女孩"
+
+
+def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Two narrator clones never share one resolved_cast / sd.people frame."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    clones = [name for name in list(shot.people) if _cast_name_is_narrator_clone(state, name)]
+    if not clones:
+        return False
+    narrator = grounding._narrator_bible_name(state)
+    keep = narrator if narrator and narrator in shot.people else ""
+    if not keep and narrator:
+        keep = narrator
+    if not keep:
+        keep = clones[0]
+    changed = False
+    if keep not in shot.people:
+        source = shot.people[clones[0]].model_copy(deep=True)
+        source.label = keep
+        shot.people[keep] = source
+        changed = True
+    for name in clones:
+        if name == keep:
+            continue
+        shot.people.pop(name, None)
+        changed = True
+        if shot.binding is not None:
+            shot.binding.subjects = [
+                subject for subject in shot.binding.subjects if subject.name != name
+            ]
+    if shot.binding is not None and all(subject.name != keep for subject in shot.binding.subjects):
+        shot.binding.subjects.append(ActionSubject(name=keep))
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        if spec.characters:
+            rewritten = []
+            seen = set()
+            for raw in spec.characters:
+                base, _, stage = (raw or "").partition("@")
+                if _cast_name_is_narrator_clone(state, base):
+                    base = keep
+                token = f"{base}@{stage}" if stage else base
+                if base in seen:
+                    continue
+                seen.add(base)
+                rewritten.append(token)
+            spec.characters = rewritten
+    return changed
 
 
 def _bed_child_bible_name(state: AgentState) -> str:
@@ -5946,6 +6119,20 @@ def _restored_person(
     )
     person.timeline = timeline
     person.label = person.label or name
+    row = bible_row(state, name)
+    if (
+        row is not None
+        and person.gender not in {"male", "female"}
+        and row.gender
+        in {
+            "male",
+            "female",
+        }
+    ):
+        person.gender = row.gender
+    planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(name) or ""
+    if planned_stage in {"child", "teen", "adult", "elder"}:
+        person.stage = planned_stage
     if not person.stage:
         person.stage = (
             infer_stage_from_text(
@@ -6134,6 +6321,10 @@ def _rebind_letter_narrator(state: AgentState, spec: PagePanelSpec) -> bool:
     narrator = grounding._narrator_bible_name(state)
     if shot is None or not narrator:
         return False
+    if _absent_subject_scenery_panel(spec) or bool(
+        _EMPTY_OF_PEOPLE.search(_panel_action_blob(spec))
+    ):
+        return False
     action = f"{spec.action or ''} {shot.action or ''}"
     blob = " ".join(filter(None, (spec.action, shot.action, spec.source_beat, shot.source_beat)))
     timeline = shot.timeline or spec.timeline or ""
@@ -6277,9 +6468,36 @@ def _pronoun_shows_person(state: AgentState, spec: PagePanelSpec, name: str, act
     return False
 
 
+def _person_labels_absent(state: AgentState, name: str, action: str) -> bool:
+    """True when every mention of this person is absent, possessive, or offscreen."""
+    blob = action or ""
+    if not blob or not name:
+        return False
+    labels = [name, *_planned_labels(state, name)]
+    hits = False
+    visible_hit = False
+    for label in dict.fromkeys(
+        label.strip() for label in labels if label and len(label.strip()) >= 2
+    ):
+        # Role sentences are descriptions, not drawable names.
+        if len(label) > 40 or ";" in label:
+            continue
+        if label.isascii():
+            pattern = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)", re.I)
+        else:
+            pattern = re.compile(re.escape(label))
+        for match in pattern.finditer(blob):
+            hits = True
+            if grounding._mention_kind(blob, match.start(), match.end()) != "offscreen":
+                visible_hit = True
+    return bool(hits and not visible_hit)
+
+
 def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, action: str) -> bool:
-    if grounding.depicted_role(name, action) == "offscreen" or grounding._explicitly_absent(
-        name, action
+    if (
+        grounding.depicted_role(name, action) == "offscreen"
+        or grounding._explicitly_absent(name, action)
+        or _person_labels_absent(state, name, action)
     ):
         return False
     if grounding.depicted_role(name, action) == "subject" or mentions(action, name):
@@ -6500,8 +6718,10 @@ def _prune_context_cast_pollution(state: AgentState, spec: PagePanelSpec) -> boo
 def _person_visible_in_panel(state: AgentState, spec: PagePanelSpec, name: str) -> bool:
     shot = spec.shot_decision
     action = " ".join(filter(None, (spec.action, shot.action if shot else "", spec.shot)))
-    if grounding.depicted_role(name, action) == "offscreen" or grounding._explicitly_absent(
-        name, action
+    if (
+        grounding.depicted_role(name, action) == "offscreen"
+        or grounding._explicitly_absent(name, action)
+        or _person_labels_absent(state, name, action)
     ):
         return False
     if mentions(action, name) or grounding.depicted_role(name, action) == "subject":
@@ -6889,6 +7109,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _honor_planned_cast_stages(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_uncast_sole_cast_action(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _retain_listed_characters(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _collapse_narrator_clone_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _clear_empty_of_people_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -7348,6 +7572,8 @@ def _with_bible_anchors(
     if filled.stage in {"adult", "elder"} and _young_stage_look(state, name, filled.outfit):
         filled.outfit = default_outfit_for_era(state.era, state.style_guide)
     filled.outfit = _prefer_shot_garment(state, name, filled, moment, sole=sole)
+    if _barefoot_action(moment):
+        filled.outfit = _strip_footwear_clauses(filled.outfit)
     if _deathbed_white_shirt(moment) and filled.stage == "child":
         filled.outfit = "white shirt"
     if (
@@ -9008,8 +9234,9 @@ _FULL_BODY_POSE = re.compile(
     r"|坐|站|躺|跪|走|跑|蹲|倚靠|往.{0,8}一靠"
 )
 _PERSON_IN_ACTION = re.compile(
-    r"(?i)\b(?:man|woman|girl|boy|child|person|people|figure|someone|narrator)\b"
-    r"|男人|女人|女孩|男孩|孩子"
+    r"(?i)\b(?:man|woman|girl|boy|child|person|people|figure|someone|narrator|"
+    r"writer|novelist|servant|butler)\b"
+    r"|男人|女人|女孩|男孩|孩子|作家|小说家|仆人"
 )
 _NAMED_ACTOR = re.compile(
     r"\b[A-Z][a-z]{1,30}\s+(?:stands?|standing|sits?|sitting|leans?|leaning|"
@@ -9256,6 +9483,18 @@ def _prune_undepicted_people(state: AgentState, spec: PagePanelSpec) -> bool:
     if shot is None or not shot.people:
         return False
     if _action_shows_person(state, spec, shot):
+        return False
+    action = _framing_text(spec)
+    planned = _planned_panel_names(state, spec)
+    if any(
+        name in shot.people
+        and (
+            _name_shown_in_action(state, spec, name, action)
+            or _function_role_in_action(state, name, action)
+            or any(_label_in_action(label, action) for label in _planned_labels(state, name))
+        )
+        for name in planned
+    ):
         return False
     if not _object_or_empty_cast_shot(spec):
         return False
@@ -9506,6 +9745,116 @@ def _redraw_correction(
     return "Correction: " + "; ".join(instructions)
 
 
+_UNDIVIDED_FRAME = "single undivided frame, no split-screen, no multi-panel collage"
+_UNREADABLE_PAPER_CLOSEUP = (
+    "blank or faint unreadable ink texture only, no legible letters, words, or cursive script"
+)
+_EMPTY_BED_RULE = (
+    "no second person lying on the bed or anywhere else in the frame; "
+    "the bed is empty or out of view"
+)
+_BAREFOOT_RULE = "barefoot, no shoes or socks"
+_FOOTWEAR_RE = re.compile(r"(?i)\b(?:shoes?|boots?|socks?|slippers?|footwear|heels?)\b")
+_LOWER_BODY_RE = re.compile(
+    r"(?i)\b(?:trousers|pants|slacks|footwear|shoes?|boots?|socks?|"
+    r"travell?ing bag|suitcase|luggage|kept at the door)\b"
+)
+_DISTANT_INVENTORY_RE = re.compile(
+    r"(?i)\b(?:cabinets?|paintings?|books?|curtained windows?|distant furniture|"
+    r"bookshelves?|wardrobes?)\b"
+)
+_PAPER_CLOSEUP_RE = re.compile(
+    r"(?i)\b(?:letter|newspaper|paper|page|envelope|stationery|manuscript)\b|信|报纸|纸"
+)
+_HANDWRITING_LINE_RE = re.compile(
+    r"(?i)\b(?:the\s+)?(?:opening|first|top)\s+line\b"
+    r"|\bwritten in a shaky slanting hand\b"
+    r"|\bshaky slanting hand\b"
+    r"|\bfresh paper\b"
+    r"|\bhandwritten letter\b"
+)
+
+
+def _barefoot_action(text: str) -> bool:
+    return bool(re.search(r"(?i)\b(?:bare feet|barefoot)\b|赤脚|光脚", text or ""))
+
+
+def _strip_footwear_clauses(outfit: str) -> str:
+    kept = []
+    for clause in re.split(r"\s*[,;]\s*", outfit or ""):
+        piece = clause.strip()
+        if not piece or _FOOTWEAR_RE.search(piece):
+            continue
+        kept.append(piece)
+    return ", ".join(kept)
+
+
+def _tight_close_shot(spec: PagePanelSpec) -> bool:
+    tokens = _effective_camera_tokens(spec)
+    if "extreme_close" in tokens:
+        return True
+    if "close" not in tokens:
+        return False
+    blob = _framing_text(spec)
+    return bool(
+        _FACIAL_DETAIL.search(_NEGATED_FACE.sub(" ", blob))
+        or _OBJECT_DETAIL.search(blob)
+        or spec.role == "detail"
+        or _letter_page_closeup(spec)
+    )
+
+
+def _strip_closeup_outfit(outfit: str) -> str:
+    kept = []
+    for clause in re.split(r"\s*[,;]\s*", outfit or ""):
+        piece = clause.strip()
+        if not piece or _LOWER_BODY_RE.search(piece):
+            continue
+        kept.append(piece)
+    return ", ".join(kept)
+
+
+def _strip_closeup_inventory(text: str, action: str = "") -> str:
+    kept = []
+    action_blob = action or ""
+    for clause in re.split(r"\s*[,;]\s*", text or ""):
+        piece = clause.strip()
+        if not piece:
+            continue
+        if _DISTANT_INVENTORY_RE.search(piece):
+            continue
+        if re.search(r"(?i)\bcandle\b", piece) and not re.search(r"(?i)\bcandle\b", action_blob):
+            continue
+        kept.append(piece)
+    return ", ".join(kept)
+
+
+def _neutralize_paper_closeup_text(text: str) -> str:
+    cleaned = text or ""
+    if not cleaned:
+        return cleaned
+    cleaned = _HANDWRITING_LINE_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;:.")
+    return cleaned
+
+
+def _paper_closeup_shot(spec: PagePanelSpec) -> bool:
+    if not _tight_close_shot(spec):
+        return False
+    blob = " ".join(
+        filter(
+            None,
+            (
+                spec.action,
+                spec.setting_ref,
+                spec.shot_decision.action if spec.shot_decision else "",
+                spec.shot_decision.setting if spec.shot_decision else "",
+            ),
+        )
+    )
+    return bool(_PAPER_CLOSEUP_RE.search(blob))
+
+
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     shot = camera_view(ensure_shot(state, spec))
     if not shot.complete:
@@ -9560,6 +9909,10 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             else:
                 row = bible_row(state, name)
                 role = row.role if row else visual.label
+                if _tight_close_shot(spec):
+                    visual.outfit = _strip_closeup_outfit(visual.outfit)
+                if _barefoot_action(f"{spec.action or ''} {shot.action or ''}"):
+                    visual.outfit = _strip_footwear_clauses(visual.outfit)
                 appearance = _appearance(
                     visual,
                     face_visible=visible,
@@ -9590,6 +9943,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if grounding.keep_planned_visible_action(spec.action, drawn_action):
         drawn_action = spec.action
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
+    if _tight_close_shot(spec):
+        drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
+        if _paper_closeup_shot(spec):
+            drawn_action = _neutralize_paper_closeup_text(drawn_action) or drawn_action
+            drawn_setting = _neutralize_paper_closeup_text(drawn_setting) or drawn_setting
     if _paper_date_reading(spec, drawn_action):
         drawn_action = _scrub_printed_numbers(drawn_action) or drawn_action
         drawn_setting = _scrub_printed_numbers(drawn_setting) or drawn_setting
@@ -9604,6 +9962,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), spec.action
     )
+    if _tight_close_shot(spec):
+        setting = _strip_closeup_inventory(setting, action) or setting
+        if _paper_closeup_shot(spec):
+            action = _neutralize_paper_closeup_text(action) or action
+            setting = _neutralize_paper_closeup_text(setting) or setting
     setting = _neutralize_possessive_refs(setting, state, shot)
     action = _neutralize_possessive_refs(action, state, shot)
     if len(shot.people) == 1:
@@ -9689,6 +10052,21 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     deathbed = _deathbed_visible_constraints(spec, shot)
     if deathbed:
         parts.append(deathbed)
+    if _tight_close_shot(spec) and _UNDIVIDED_FRAME not in parts:
+        parts.append(_UNDIVIDED_FRAME)
+    if _paper_closeup_shot(spec) and _UNREADABLE_PAPER_CLOSEUP not in parts:
+        parts.append(_UNREADABLE_PAPER_CLOSEUP)
+    prompt_blob = " ".join(parts)
+    if (
+        len(shot.people) == 1
+        and re.search(r"(?i)\bbed\b|床", prompt_blob)
+        and _EMPTY_BED_RULE not in parts
+    ):
+        parts.append(_EMPTY_BED_RULE)
+    if _barefoot_action(f"{spec.action or ''} {shot.action or ''} {action}") and (
+        _BAREFOOT_RULE not in parts
+    ):
+        parts.append(_BAREFOOT_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     return _finalize_t2i_prompt(_exclusive_paper_prompt(". ".join(parts), spec))
 
@@ -11624,6 +12002,7 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             name=row.name,
             role=row.role,
             explicit=row.narrative_function or "",
+            aliases=row.aliases,
         )
         if repaired == "letter_writer" and row.narrative_function != "letter_writer":
             row.narrative_function = "letter_writer"
@@ -11843,6 +12222,7 @@ def _collapse_singleton_narrator_rows(state: AgentState) -> None:
             name=row.name or key,
             role=row.role,
             explicit=row.narrative_function or "",
+            aliases=row.aliases,
         )
         if repaired == "letter_writer":
             row.narrative_function = "letter_writer"
@@ -11864,6 +12244,7 @@ def _collapse_singleton_narrator_rows(state: AgentState) -> None:
         )
         and (row.gender or "unknown") in {"female", "unknown", ""}
         and not grounding.classmate_name(row.name or key)
+        and (row.name or key).strip() != "女孩"
     ]
     if len(keys) < 2:
         return

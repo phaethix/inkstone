@@ -861,6 +861,7 @@ _NARRATOR_CAST_ALIASES = (
     "女孩",
     "瘦小的女儿",
     "尚未长成的瘦小的女儿",
+    "小女儿",
     "十三岁的我",
     "letter writer",
     "letter_writer",
