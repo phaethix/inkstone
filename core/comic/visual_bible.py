@@ -1854,13 +1854,14 @@ def _canon_default_age_look(canon: CharacterCanon) -> str:
 
 _PLACEHOLDER_VISUAL_FULL_RE = re.compile(
     r"(?i)^(?:n\s*/?\s*a\.?|na|none|null|nil|unknown|unspecified|not\s+specified|"
-    r"not\s+stated|not\s+described|same as above|untouched|"
-    r"待定|未知|无|不适用|未详述|-+|—+)$"
+    r"not\s+stated|not\s+described|same as above|as above|see above|ditto|untouched|"
+    r"待定|未知|无|不适用|未详述|同上|如上|-+|—+)$"
 )
 _PLACEHOLDER_VISUAL_META_RE = re.compile(
     r"(?i)\b(?:no explicit(?:\s+source)? description|left empty|not specified|"
-    r"not described|unspecified|no description|not stated|same as above)\b"
-    r"|未详述|未描述|留空|不详"
+    r"not described|unspecified|no description|not stated|same as above|"
+    r"as above|see above|ditto)\b"
+    r"|未详述|未描述|留空|不详|同上|如上"
 )
 
 
@@ -2436,7 +2437,8 @@ _VACUOUS_OUTFIT_RE = re.compile(
     r"\bkeep simple period-neutral clothing\b|"
     r"\bmatching the story setting and era\b|"
     r"\buntouched\b|\bno explicit(?:\s+source)? description\b|"
-    r"\bsame as above\b|\bunspecified\b"
+    r"\bsame as above\b|\bas above\b|\bsee above\b|\bditto\b|\bunspecified\b|"
+    r"同上|如上"
 )
 
 

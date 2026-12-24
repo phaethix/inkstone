@@ -37,7 +37,7 @@ Shape carries pace: wide reads slow, tall reads fast, small reads as a beat betw
 
 Judge the shot by what the reader must understand, not by variety for its own sake: nine different shots is noise.
 
-`action` describes visible change: who moves, what direction, what it costs them. "She feels afraid" is not drawable; "she backs into the doorframe, hand flat on the wood" is.
+`action` describes visible change: who moves, what direction, what it costs them. "She feels afraid" is not drawable; "she backs into the doorframe, hand flat on the wood" is. Do not specify unrenderable micro-anatomical details such as a bitten fingernail, and do not require exact bokeh optics such as a fifth candle's out-of-focus reflection on a cheek. Name the drawable pose, setting, and key props instead.
 
 When a character has more than one life stage, write `Name@stage` on every panel that shows them. If the suffix is missing, infer the stage from the panel timeline and any stated age or youth cue in that panel's action or source beat.
 

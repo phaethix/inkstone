@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Grounded person-evidence cast stays in the shot, bereaved mothers stay
+  adult, written letters keep illegible ink, and dangling bible placeholders
+  are stripped.** A character with grounded `person_evidence` who is visibly
+  depicted is promoted into `resolved_cast`, `sd.people`, and `plan_chars`.
+  First-person `母亲` evidence binds to the narrator unless the beat names
+  the narrator's own mother, in which case both stay and offscreen
+  dialogue-only names are dropped. A bereaved-mother beat forces the narrator
+  to `adult` on the present timeline, and an adult prompt never emits a girl
+  or teen `face_lock`. Written-letter redraws keep abstract illegible ink
+  instead of blank paper, review ignores bitten-nail and fifth-candle
+  reflection minutiae when the core shot is present, and look locks such as
+  `as above` / `同上` are treated as placeholders.
 - **Grounded youth stages beat elderly face locks, servant aliases no longer
   inherit the letter-reader, clock-face numerals are not readable text, and
   child/promoted cast stay aligned with review.** A panel grounded `child`,
