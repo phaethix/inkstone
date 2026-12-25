@@ -209,7 +209,11 @@ or claim that no person is visible merely because the face or full figure is
 out of frame. Verify hair, outfit, face, stage, and age against the shot's
 resolved people fields, which are the same appearance strings sent to the
 image generator. An unnamed figure the action itself
-stages is supported. A reflection in glass or a mirror is not a person. In a
+stages is supported. A reflection in glass or a mirror is not a person.
+Inanimate objects depicting a figure—such as a statue, Buddha statue, figurine,
+doll, bust, mannequin, sculpture, painting, or portrait—are props, not human
+cast members. Never include them in visible_people and never flag them as extra
+cast or set cast_supported/people_match false. In a
 wide or extreme-wide public venue, distant anonymous background figures are
 atmosphere, not extra people; still require every named foreground subject and
 reject any unrequested foreground or focal person. Do not set cast_supported
@@ -245,7 +249,9 @@ Focus on clear visual story fidelity: the named subjects, pose, setting, key
 props and mood. Do not set action_matches false solely because a bitten
 fingernail is not visible, or because an exact candle count or an out-of-focus
 cheek reflection of a fifth candle is missing, when candles, towel, bed, letter
-and the grounded action are already visible."""
+and the grounded action are already visible. Do not flag micro-pose grip or
+touch-pressure distinctions (such as a hand gripping or placed firmly vs resting
+lightly on the same object) as a defect when the hand is on the stated object."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -498,6 +504,54 @@ def stage_claim_defect(defect: str) -> bool:
     return bool(_STAGE_CLAIM_DEFECT.search(defect or ""))
 
 
+_INANIMATE_PROP_NOUN = re.compile(
+    r"(?i)\b(?:statue|buddha(?:\s+statue)?|figurine|doll|bust|mannequin|sculpture|"
+    r"portrait|painting|idol|carving)\b|雕像|佛像|玩偶|人偶|塑像|肖像|油画"
+)
+_INANIMATE_PROP_CAST_DEFECT = re.compile(
+    r"(?i)(?:cast\s+includes|not\s+part\s+of\s+the\s+stated\s+cast|extra\s+(?:cast|person|figure)|"
+    r"unlisted\s+(?:cast|person|figure|character)|unauthorized\s+(?:cast|person|figure))"
+)
+_MICRO_POSE_PRESSURE_DEFECT = re.compile(
+    r"(?i)(?:rest(?:s|ing)?\s+lightly|lightly\s+(?:resting|placed|touching))\b.{0,120}"
+    r"\b(?:grip(?:s|ping)?\s+firmly|grips?\s+.{0,32}firmly|firmly\s+(?:placed|gripping|holding|resting)|"
+    r"holds?\s+firmly|press(?:es|ing)?\s+firmly)"
+    r"|(?:grip(?:s|ping)?\s+firmly|grips?\s+.{0,32}firmly|firmly\s+(?:placed|gripping|holding|resting))\b"
+    r".{0,120}\b(?:rest(?:s|ing)?\s+lightly|lightly\s+(?:resting|placed|touching))"
+)
+
+
+def is_inanimate_prop(person: VisiblePerson) -> bool:
+    """Statues, figurines, dolls, and portraits are props, not human cast."""
+    name = (person.name or "").strip()
+    if _INANIMATE_PROP_NOUN.search(name):
+        return True
+    blob = " ".join(part for part in (person.name, person.action, person.outfit) if part)
+    return bool(
+        re.search(
+            r"(?i)\b(?:small\s+)?(?:doll|figurine|buddha\s+statue|statue|mannequin|bust)\s+(?:in|on|inside)\b",
+            blob,
+        )
+    )
+
+
+def _inanimate_prop_cast_defect(defect: str) -> bool:
+    blob = defect or ""
+    return bool(_INANIMATE_PROP_NOUN.search(blob) and _INANIMATE_PROP_CAST_DEFECT.search(blob))
+
+
+def _micro_pose_pressure_defect(defect: str) -> bool:
+    blob = defect or ""
+    if not _MICRO_POSE_PRESSURE_DEFECT.search(blob):
+        return False
+    if re.search(
+        r"(?i)\b(?:missing|absent|wrong\s+(?:person|outfit|setting|age|stage)|extra\s+person|barefoot|sneakers)\b",
+        blob,
+    ):
+        return False
+    return True
+
+
 def is_reflection(person: VisiblePerson) -> bool:
     blob = " ".join(
         part
@@ -683,7 +737,18 @@ def inventory_issues(
     if categories is None:
         categories = set()
     extras_action = " ".join(part for part in (action, shot.action, shot.setting) if part)
-    defects = [defect for defect in inspection.defects if not _self_accepting_defect(defect)]
+    defects = [
+        defect
+        for defect in inspection.defects
+        if not _self_accepting_defect(defect)
+        and not _inanimate_prop_cast_defect(defect)
+        and not _micro_pose_pressure_defect(defect)
+    ]
+    inspection.defects = [
+        defect
+        for defect in inspection.defects
+        if not _inanimate_prop_cast_defect(defect) and not _micro_pose_pressure_defect(defect)
+    ]
     if action_background_extras(extras_action):
         defects = [
             defect for defect in defects if not authorized_background_defect(defect, extras_action)
@@ -714,7 +779,9 @@ def inventory_issues(
             and "visible outfit contradicts" not in (defect or "").casefold()
             and not _hands_only_outfit_noise(defect)
         ]
-    framed = [person for person in visible if not is_reflection(person)]
+    framed = [
+        person for person in visible if not is_reflection(person) and not is_inanimate_prop(person)
+    ]
     public_wide = wide_public_shot(shot, action or shot.action, shot.setting)
     seen: dict[str, VisiblePerson] = {}
     unnamed: list[VisiblePerson] = []
