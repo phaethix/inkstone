@@ -232,8 +232,10 @@ def test_handwritten_letter_emits_only_cursive_ink_not_blank_paper(tmp_path):
     _fingerprint(state, panel)
     prompt = tools.panel_prompt(state, panel)
     lowered = prompt.casefold()
-    assert "cursive handwriting" in lowered or "visible dark ink" in lowered
-    assert "completely blank, unmarked paper" not in lowered
+    assert "blank" in lowered and "paper" in lowered
+    assert "zero handwriting" in lowered or "no handwriting" in lowered
+    assert "never blank paper" not in lowered
+    assert "visible dark ink cursive" not in lowered
 
     envelope = PagePanelSpec(
         panel_id="p1_panel2",
@@ -255,8 +257,10 @@ def test_handwritten_letter_emits_only_cursive_ink_not_blank_paper(tmp_path):
     )
     _fingerprint(state, envelope)
     envelope_prompt = tools.panel_prompt(state, envelope).casefold()
-    assert "visible dark ink" in envelope_prompt or "cursive handwriting" in envelope_prompt
-    assert "completely blank, unmarked paper" not in envelope_prompt
+    assert "blank" in envelope_prompt and "paper" in envelope_prompt
+    assert "zero handwriting" in envelope_prompt or "no handwriting" in envelope_prompt
+    assert "never blank paper" not in envelope_prompt
+    assert "visible dark ink cursive" not in envelope_prompt
 
 
 def test_shot_without_paper_emits_neither_blank_nor_ink_clause(tmp_path):

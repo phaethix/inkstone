@@ -460,7 +460,8 @@ def test_hands_only_letter_review_prompt_cleanup_and_memory_outfit():
     )
     prompt = tools.panel_prompt(state, panel)
     assert "hands only, no face, hair, or outfit portrait" in prompt
-    assert "completely blank, unmarked paper" not in prompt
+    assert "blank" in prompt.casefold() and "paper" in prompt.casefold()
+    assert "zero handwriting" in prompt.casefold() or "no handwriting" in prompt.casefold()
     assert "The is slanted" not in prompt
     assert "on the of the letter" not in prompt
     assert "no address it" not in prompt

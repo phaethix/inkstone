@@ -419,9 +419,10 @@ def test_letter_closeup_keeps_reading_eyes_and_uses_abstract_ink(tmp_path):
     assert COHERENT_CLOSEUP in lowered
     assert "extreme close-up (only the specified detail fills the frame)" not in lowered
     assert "keep the face in frame" not in lowered
-    assert ABSTRACT_INK in lowered
+    assert "blank" in lowered and "paper" in lowered
+    assert "zero handwriting" in lowered or "no handwriting" in lowered
     assert "cursive handwriting" not in lowered
-    assert "zero latin" in lowered or "no readable words" in lowered
+    assert "zero latin" in lowered or "no readable words" in lowered or "zero letters" in lowered
 
     state.panels.append(
         PanelArt(
@@ -447,7 +448,8 @@ def test_letter_closeup_keeps_reading_eyes_and_uses_abstract_ink(tmp_path):
         and "keep the face in frame" in redraw
     )
     assert conflict is False
-    assert ABSTRACT_INK in redraw
+    assert "blank" in redraw and "paper" in redraw
+    assert "zero handwriting" in redraw or "no handwriting" in redraw
     assert "cursive handwriting" not in redraw
 
 

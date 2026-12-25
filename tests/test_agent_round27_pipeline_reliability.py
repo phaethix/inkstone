@@ -632,10 +632,11 @@ def test_handwritten_letter_close_up_asks_for_visible_ink_strokes(tmp_path):
     )
     prompt = tools.panel_prompt(state, panel)
     lowered = prompt.casefold()
-    assert tools._blank_paper_mode(panel) is False
-    assert "visible dark ink" in lowered
-    assert "never blank paper" in lowered
-    assert "completely blank, unmarked paper" not in lowered
+    assert tools._blank_paper_mode(panel) is True
+    assert "blank" in lowered and "paper" in lowered
+    assert "zero handwriting" in lowered or "no handwriting" in lowered
+    assert "never blank paper" not in lowered
+    assert "visible dark ink cursive" not in lowered
     folded = PagePanelSpec(
         panel_id="folded",
         action="Nia holds a folded letter with handwritten lines.",

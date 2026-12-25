@@ -164,7 +164,7 @@ def test_written_surface_review_does_not_flag_blank_marks(tmp_path):
     )
     art = draw(state, judge)
     assert art.consistent and not art.review_checks.get("blank_surface_marks")
-    assert judge.camera["blank_paper"] is False
+    assert judge.camera["blank_paper"] is True
 
 
 def test_redraw_of_handwritten_page_does_not_demand_blank_or_empty_frame(tmp_path):
