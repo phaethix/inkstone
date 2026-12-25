@@ -1493,11 +1493,90 @@ def _strip_injected_hold_from_setting(text: str) -> str:
     return blob.strip(" ,;:.-")
 
 
+_DOUBLED_WORD_RE = re.compile(
+    r"(?i)\b(the|a|an|of|to|in|on|at|with|and|or|from|by|for|his|her|their)\s+\1\b"
+)
+_SPEECH_BUBBLE_TERM_RE = re.compile(
+    r"(?i)\b(?:speech|dialogue|dialog|word|thought)\s+(?:bubbles?|balloons?)\b"
+    r"|\bcaption\s+box(?:es)?\b"
+    r"|对话气泡|气泡框|对话框|旁白框|文字框|气泡"
+)
+_NEGATIVE_SPEECH_BUBBLE_RE = re.compile(
+    r"(?i)^\s*(?:no|without|zero|never|avoid)\s+(?:any\s+)?"
+    r"(?:speech|dialogue|dialog|word|thought)\s+(?:bubbles?|balloons?)"
+    r"|^\s*(?:no|without|zero|never|avoid)\s+(?:any\s+)?caption\s+box(?:es)?"
+)
+
+
+def _dedupe_doubled_words(text: str) -> str:
+    """Collapse consecutive duplicated articles/function words like `the the` -> `the`."""
+    blob = text or ""
+    if not blob:
+        return blob
+    prev = None
+    while prev != blob:
+        prev = blob
+        blob = _DOUBLED_WORD_RE.sub(r"\1", blob)
+    return blob
+
+
+def _strip_speech_bubble_clauses(text: str) -> str:
+    """Remove positive clauses asking for speech bubbles / word balloons / caption boxes."""
+    blob = (text or "").strip()
+    if not blob or not _SPEECH_BUBBLE_TERM_RE.search(blob):
+        return blob
+    kept_sentences: list[str] = []
+    for sentence in re.split(r"(?<=[;；.。])\s*", blob):
+        piece = sentence.strip()
+        if not piece:
+            continue
+        if not _SPEECH_BUBBLE_TERM_RE.search(piece) or _NEGATIVE_SPEECH_BUBBLE_RE.search(piece):
+            kept_sentences.append(piece)
+            continue
+        subclauses = [part.strip() for part in re.split(r"\s*[,，]\s*", piece) if part.strip()]
+        kept_subs: list[str] = []
+        for sub in subclauses:
+            if _SPEECH_BUBBLE_TERM_RE.search(sub) and not _NEGATIVE_SPEECH_BUBBLE_RE.search(sub):
+                cleaned_sub = re.sub(
+                    r"(?i)\b(?:with|and|while|where|as)?\s*"
+                    r"(?:a\s+)?(?:small\s+|tiny\s+|large\s+)?"
+                    r"(?:speech|dialogue|dialog|word|thought)\s+(?:bubbles?|balloons?)[^,;.]*",
+                    " ",
+                    sub,
+                )
+                cleaned_sub = re.sub(
+                    r"(?i)\b(?:with|and|while|where|as)?\s*"
+                    r"(?:a\s+)?(?:small\s+|tiny\s+|large\s+)?"
+                    r"caption\s+box(?:es)?[^,;.]*",
+                    " ",
+                    cleaned_sub,
+                )
+                cleaned_sub = re.sub(
+                    r"(?:带有|配有|加上|出现)?[^，。；,;]*(?:对话气泡|气泡框|对话框|旁白框|文字框|气泡)[^，。；,;]*",
+                    " ",
+                    cleaned_sub,
+                )
+                cleaned_sub = re.sub(r"\s+", " ", cleaned_sub).strip(" ,;:.，。；")
+                if cleaned_sub and not _SPEECH_BUBBLE_TERM_RE.search(cleaned_sub):
+                    kept_subs.append(cleaned_sub)
+                continue
+            kept_subs.append(sub)
+        if kept_subs:
+            rebuilt = ", ".join(kept_subs).strip(" ,;")
+            if rebuilt:
+                kept_sentences.append(rebuilt)
+    cleaned = " ".join(kept_sentences)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"(?:;\s*){2,}", "; ", cleaned)
+    return cleaned.strip(" ,;")
+
+
 def _finalize_t2i_prompt(prompt: str) -> str:
     """ASCII-normalize punctuation on the assembled prompt; keep identity names."""
     cleaned = _normalize_t2i_punctuation(prompt or "")
     cleaned = _collapse_blank_paper_clauses(cleaned)
     cleaned = _strip_blank_paper_ink_texture(cleaned)
+    cleaned = _dedupe_doubled_words(cleaned)
     return _dedupe_prompt_clauses(cleaned)
 
 
@@ -2068,9 +2147,43 @@ def _extreme_close_shot(spec: PagePanelSpec) -> bool:
     return "extreme_close" in tokens or "extreme_close" in (spec.shot or "")
 
 
+_FULL_BED_SCENE_RE = re.compile(
+    r"(?i)\bfour\s+corners\s+of\s+the\s+bed\b"
+    r"|\bfour\s+candles\b.{0,48}\b(?:four\s+corners|bed)\b"
+    r"|\b(?:at\s+the\s+)?four\s+corners\b.{0,48}\b(?:bed|candles?)\b"
+    r"|\b(?:child'?s|narrow)\s+bed\b"
+    r"|\bdeathbed\b"
+    r"|床四角|四角的蜡烛|儿童床|窄小的床"
+)
+_SETTING_EYES_FACE_RE = re.compile(
+    r"(?i)\b(?:closed\s+eyes?|eyes?\b[^.;]{0,36}\bclosed|clever\s+black\s+eyes?|"
+    r"his\s+eyes?|her\s+eyes?|their\s+eyes?|facial\s+expression|face\s+in\s+profile|"
+    r"pale\s+face|closed\s+eyelids?)\b"
+    r"|闭着的?眼|闭上眼|合上眼|眼睛|面容|脸庞"
+)
+
+
+def _scene_forbids_hands_only_crop(spec: PagePanelSpec, shot: ShotDecision | None = None) -> bool:
+    """True when setting or action depicts eyes/face or a full-bed/four-corner framing."""
+    active_shot = shot if shot is not None else spec.shot_decision
+    setting_blob = " ".join(
+        part for part in (spec.setting_ref, active_shot.setting if active_shot else "") if part
+    )
+    action_blob = " ".join(
+        part for part in (spec.action, active_shot.action if active_shot else "") if part
+    )
+    combined = _CAMERA_FACE_BOILERPLATE.sub(" ", f"{setting_blob} {action_blob}")
+    combined = _NEGATED_FACE.sub(" ", combined)
+    if _FULL_BED_SCENE_RE.search(combined):
+        return True
+    return bool(_SETTING_EYES_FACE_RE.search(combined))
+
+
 def _prop_focus_extreme_close(spec: PagePanelSpec, shot: ShotDecision | None = None) -> bool:
     """Extreme-close prop or hands-on-prop framing keeps the holder in the crop."""
     if not _extreme_close_shot(spec):
+        return False
+    if _scene_forbids_hands_only_crop(spec, shot):
         return False
     blob = _shot_focus_blob(spec, shot)
     if _cast_wants_face_focus(shot, blob):
@@ -6095,12 +6208,18 @@ def _prompt_emits_scenery_only(state: AgentState, spec: PagePanelSpec, shot: Sho
     framed_action = f"{shot.action} {spec.action}"
     if _wide_or_establishing(spec):
         framed_action = _strip_wide_closeup_rules(framed_action) or framed_action
-    face_focus = _cast_wants_face_focus(shot, framed_action)
+    forbids_hands_only = _scene_forbids_hands_only_crop(spec, shot)
+    face_focus = _cast_wants_face_focus(shot, framed_action) or forbids_hands_only
     wide = _wide_or_establishing(spec)
-    hands_on_prop = _prop_focus_extreme_close(spec, shot) and bool(shot.people or spec.characters)
+    hands_on_prop = (
+        (not forbids_hands_only)
+        and _prop_focus_extreme_close(spec, shot)
+        and bool(shot.people or spec.characters)
+    )
     hands_only = (
         (not wide)
         and (not face_focus)
+        and (not forbids_hands_only)
         and (
             hands_on_prop
             or _hands_only_frame(framed_action)
@@ -8794,10 +8913,13 @@ def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, act
     if (
         grounding.depicted_role(name, action) == "offscreen"
         or grounding._explicitly_absent(name, action)
-        or _person_labels_absent(state, name, action)
+        or _person_labels_absent(state, name, action, spec=spec)
     ):
         return False
     if grounding.depicted_role(name, action) == "subject" or mentions(action, name):
+        return True
+    person_tag = _shot_person_tag(spec.shot_decision, name)
+    if person_tag and _label_in_action(person_tag, action):
         return True
     if grounding._joint_presence(action) and (
         grounding.classmate_name(name)
@@ -9436,7 +9558,9 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             ):
                 person.stage = "adult"
                 kept_young = True
-            if _inset_hand_only(f"{spec.action or ''} {spec.shot_decision.action or ''}"):
+            if _inset_hand_only(
+                f"{spec.action or ''} {spec.shot_decision.action or ''}"
+            ) and not _scene_forbids_hands_only_crop(spec, spec.shot_decision):
                 if person.stage in {"child", "teen", ""}:
                     person.stage = "adult"
                 person.depicted_role = "hands_only"
@@ -10164,6 +10288,13 @@ def _person_staged_for_cast_drop(
 ) -> bool:
     """True when drop must keep this person: evidenced, depicted, or still staged."""
     if _background_cast_label(name):
+        return True
+    person_tag = _shot_person_tag(spec.shot_decision, name)
+    if (
+        person_tag
+        and _label_in_action(person_tag, action)
+        and not _person_labels_absent(state, name, action, spec=spec)
+    ):
         return True
     if (
         _person_has_evidence(state, spec, name)
@@ -11549,6 +11680,92 @@ def _prompt_requests_decorative_cursive(spec: PagePanelSpec, prompt: str = "") -
     )
 
 
+_TWO_HANDS_GRIP_PEEPHOLE_RE = re.compile(
+    r"(?i)\b(?:two|both)\s+hands?\b[^.;]{0,48}\b(?:grip(?:ping)?|hold(?:ing)?|grasp(?:ing)?|clutch(?:ing)?)\b"
+    r"[^.;]{0,48}\b(?:peephole|rim|hole)\b"
+    r"|\b(?:grip(?:ping)?|hold(?:ing)?|grasp(?:ing)?|clutch(?:ing)?)\b[^.;]{0,24}\b(?:the\s+)?peephole\s+rim\b[^.;]{0,36}\b(?:with\s+)?(?:two|both)\s+hands?\b"
+)
+_SINGLE_HAND_WALL_PEEPHOLE_RE = re.compile(
+    r"(?i)\b(?:trembling\s+hand|a\s+hand|one\s+hand|her\s+hand|his\s+hand)\b[^.;]{0,48}\b(?:wall|corridor|doorframe)\b"
+)
+_EXPLICIT_CONTRADICTION_RE = re.compile(
+    r"(?i)\b(?:instead\s+of|rather\s+than|contradicts?\s+the\s+(?:action|shot)|"
+    r"does\s+not\s+show|fails?\s+to\s+show)\b"
+)
+_REQUIRED_HELD_PROPS = (
+    (
+        "newspaper",
+        re.compile(r"(?i)\bnewspaper\b|报纸"),
+        re.compile(
+            r"(?i)\b(?:no|without|missing|not\s+holding)\s+(?:a\s+|the\s+)?newspaper\b"
+            r"|\bempty\s+hands?\b"
+        ),
+    ),
+    (
+        "letter",
+        re.compile(r"(?i)\bletter\b|信纸|信封"),
+        re.compile(
+            r"(?i)\b(?:no|without|missing|not\s+holding)\s+(?:a\s+|the\s+)?letter\b"
+            r"|\bempty\s+hands?\b"
+        ),
+    ),
+    (
+        "doorway",
+        re.compile(
+            r"(?i)\bdoorway\s+visible\s+through\b"
+            r"|\bthrough\s+(?:the\s+)?peephole\b[^.;]{0,48}\bdoorway\b"
+        ),
+        re.compile(r"(?i)\bno\s+doorway\b|\bdoorway\s+(?:is\s+)?not\s+visible\b"),
+    ),
+)
+
+
+def _observed_action_contradicts_shot(
+    required: str,
+    observed: str,
+    note: str = "",
+    *,
+    cast_count: int = 1,
+) -> str:
+    """Return a defect reason when the reviewer's own observation clearly contradicts the shot."""
+    req = (required or "").strip()
+    obs = (observed or "").strip()
+    note_text = (note or "").strip()
+    if not req or not (obs or note_text):
+        return ""
+    seen_blob = f"{obs} {note_text}".strip()
+    if _SINGLE_HAND_WALL_PEEPHOLE_RE.search(req) and _TWO_HANDS_GRIP_PEEPHOLE_RE.search(seen_blob):
+        return (
+            "observed action contradicts the shot: "
+            "two hands gripping peephole rim instead of single hand against wall"
+        )
+    for prop_name, req_re, neg_re in _REQUIRED_HELD_PROPS:
+        if req_re.search(req) and neg_re.search(seen_blob):
+            return f"observed action contradicts the shot: missing required {prop_name}"
+    if _EXPLICIT_CONTRADICTION_RE.search(seen_blob):
+        for prop_name, req_re, _neg_re in _REQUIRED_HELD_PROPS:
+            if req_re.search(req) and re.search(
+                rf"(?i)\b(?:instead\s+of|rather\s+than|does\s+not\s+show|fails?\s+to\s+show)\b"
+                rf"[^.;]{{0,48}}\b{prop_name}\b",
+                seen_blob,
+            ):
+                return f"observed action contradicts the shot: reviewer notes {prop_name} mismatch"
+        if re.search(
+            r"(?i)\b(?:instead\s+of|rather\s+than)\b[^.;]{0,48}"
+            r"\b(?:wall|corridor|peephole|hand|sitting|standing|holding|reading)\b",
+            seen_blob,
+        ):
+            return "observed action contradicts the shot"
+    if cast_count == 1:
+        req_sit = bool(re.search(r"(?i)\b(?:sits?|sitting|seated)\b", req))
+        req_stand = bool(re.search(r"(?i)\b(?:stands?|standing)\b", req))
+        obs_sit = bool(re.search(r"(?i)\b(?:sits?|sitting|seated)\b", obs))
+        obs_stand = bool(re.search(r"(?i)\b(?:stands?|standing)\b", obs))
+        if req_sit and not req_stand and obs_stand and not obs_sit:
+            return "observed action contradicts the shot: standing instead of seated"
+    return ""
+
+
 def _observation_affirms_action(required: str, observed: str) -> bool:
     """True when the reviewer's own seen text already states the required action."""
     need = (required or "").casefold()
@@ -12383,6 +12600,8 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """An object or detail extreme close-up is not a character portrait."""
     if not _detail_frame(spec):
         return False
+    if _scene_forbids_hands_only_crop(spec, shot):
+        return False
     text = f"{spec.action} {shot.action} {spec.setting_ref}"
     if _action_depicts_visible_person(spec) and not _hands_only_frame(text):
         return False
@@ -12585,7 +12804,11 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
         cues = [_LETTER_EYES_CLOSEUP_RULE]
     else:
         cues = [_CAMERA_FRAMING[t] for t in tokens if t in PAGE_PLAN_SHOTS]
-        if _detail_frame(spec) and not _action_depicts_visible_person(spec):
+        if (
+            _detail_frame(spec)
+            and not _action_depicts_visible_person(spec)
+            and not _scene_forbids_hands_only_crop(spec, shot)
+        ):
             cues.append(
                 "crop tightly to the named detail; do not pull back to a "
                 "half-body or full-body view; "
@@ -12947,8 +13170,10 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     _sync_shot_framing(state, spec)
     shot = camera_view(spec.shot_decision or shot)
     tags, neutral = drawing_references(state, shot)
-    planned_action = neutral(spec.action) or spec.action
-    visible_action = _drawable_scene_text(neutral(shot.action), planned_action)
+    planned_action = _strip_speech_bubble_clauses(neutral(spec.action) or spec.action)
+    visible_action = _strip_speech_bubble_clauses(
+        _drawable_scene_text(neutral(shot.action), planned_action)
+    )
     visible_action = _preserve_action_clause(visible_action, planned_action)
     if _fragment_of_planned_action(visible_action, spec.action):
         visible_action = spec.action
@@ -12969,12 +13194,18 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     framed_action = f"{shot.action} {spec.action}"
     if _wide_or_establishing(spec):
         framed_action = _strip_wide_closeup_rules(framed_action) or framed_action
-    face_focus = _cast_wants_face_focus(shot, framed_action)
+    forbids_hands_only = _scene_forbids_hands_only_crop(spec, shot)
+    face_focus = _cast_wants_face_focus(shot, framed_action) or forbids_hands_only
     wide = _wide_or_establishing(spec)
-    hands_on_prop = _prop_focus_extreme_close(spec, shot) and bool(shot.people or spec.characters)
+    hands_on_prop = (
+        (not forbids_hands_only)
+        and _prop_focus_extreme_close(spec, shot)
+        and bool(shot.people or spec.characters)
+    )
     hands_only = (
         (not wide)
         and (not face_focus)
+        and (not forbids_hands_only)
         and (
             hands_on_prop
             or _hands_only_frame(framed_action)
@@ -13090,6 +13321,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             _strip_uncast_from_action(state, spec, action),
             planned_action or action,
         )
+    action = _strip_speech_bubble_clauses(action) or action
+    drawn_action = _strip_speech_bubble_clauses(drawn_action) or drawn_action
     action = _strip_off_panel_clauses(action) or action
     action = (
         _strip_uncast_tags_and_absence(action, _uncast_person_labels(state, spec), shot) or action
@@ -13145,18 +13378,20 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
-    correction = _redraw_correction(
-        state.panel(spec.panel_id),
-        action,
-        setting,
-        identities,
-        blank,
-        script_rule=_script_rule(state),
-        framing=spec.shot,
-        scenery=scenery or (object_crop and not hands_crop),
-        hands_only=hands_only or hands_crop,
-        face_focus=face_focus,
-        written_ink=bool(_WRITTEN_INK_PAGE.search(_paper_scene_text(spec))),
+    correction = _strip_speech_bubble_clauses(
+        _redraw_correction(
+            state.panel(spec.panel_id),
+            action,
+            setting,
+            identities,
+            blank,
+            script_rule=_script_rule(state),
+            framing=spec.shot,
+            scenery=scenery or (object_crop and not hands_crop),
+            hands_only=hands_only or hands_crop,
+            face_focus=face_focus,
+            written_ink=bool(_WRITTEN_INK_PAGE.search(_paper_scene_text(spec))),
+        )
     )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
@@ -14419,12 +14654,28 @@ def _usable_english_action_text(text: str) -> bool:
     return _usable_english_scene_text(text) and not _collapsed_action_prose(text)
 
 
-async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
+async def _translate_cjk_for_prompt(
+    chat, spec: PagePanelSpec, state: AgentState | None = None
+) -> PagePanelSpec:
     """Ask the chat model to rewrite leftover CJK before T2I prompt assembly."""
     shot = spec.shot_decision
     action = (shot.action if shot and shot.grounded else spec.action) or ""
     setting = (shot.setting if shot and shot.grounded else spec.setting_ref) or ""
-    planned_action = spec.action
+    planned_action = spec.action or ""
+    if (
+        shot is not None
+        and shot.people
+        and (_CJK_RUN.search(action) or _CJK_RUN.search(setting) or _CJK_RUN.search(planned_action))
+    ):
+        _tags, neutral = drawing_references(state, camera_view(shot))
+        if _CJK_RUN.search(action):
+            action = neutral(action)
+        if _CJK_RUN.search(setting):
+            setting = neutral(setting)
+        if _CJK_RUN.search(planned_action):
+            planned_action = neutral(planned_action)
+    action = _strip_speech_bubble_clauses(action) or action
+    planned_action = _strip_speech_bubble_clauses(planned_action) or planned_action
     local_action = _drawable_scene_text(action, planned_action)
     if local_action and _collapsed_action_prose(local_action) and planned_action:
         if not _collapsed_action_prose(planned_action):
@@ -14448,6 +14699,8 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
         if drawn.shot_decision is not None:
             drawn.shot_decision.setting = local_setting
         drawn.setting_ref = local_setting
+    if state is not None and drawn.shot_decision is not None and drawn.shot_decision.grounded:
+        drawn.shot_decision.inputs = grounding.fingerprint(state, drawn, drawn.shot_decision)
     if not needs_model or chat is None:
         return drawn
 
@@ -14524,6 +14777,8 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
         if drawn.shot_decision is not None:
             drawn.shot_decision.setting = local_setting
         drawn.setting_ref = local_setting
+    if state is not None and drawn.shot_decision is not None and drawn.shot_decision.grounded:
+        drawn.shot_decision.inputs = grounding.fingerprint(state, drawn, drawn.shot_decision)
     return drawn
 
 
@@ -14537,7 +14792,7 @@ async def _draw(
     prompt_spec = spec
     remaining = state.remaining_chats()
     if chat is not None and (remaining is None or remaining > 0):
-        prompt_spec = await _translate_cjk_for_prompt(chat, spec)
+        prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
     size = panel_size()
     try:
@@ -16981,6 +17236,8 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         "Copy source_beat verbatim for each shot, including who owns any visible body part. "
         "Describe only this scene's source-stated clothing in action; put all "
         "lettering in caption/dialogue/sfx, never in action or setting. "
+        "Never mention speech bubbles, dialogue bubbles, word balloons, "
+        "thought bubbles, or caption boxes in action or setting. "
         "Every panel is one single continuous scene: do not plan Split:, "
         "split-panel, or inset-panel compositions inside a single panel. "
         "Every page is one continuous scene: do not use split_timeline or a "
@@ -17727,7 +17984,15 @@ async def _compare_art(
     ):
         inspection.observations_match = True
         inspection.people_match = True
-    if report.action_consistent is False and _observation_affirms_action(
+    action_contradiction = _observed_action_contradicts_shot(
+        camera.action or spec.action,
+        report.visible_action,
+        report.note,
+        cast_count=len(camera.people),
+    )
+    if action_contradiction:
+        report.action_consistent = False
+    elif report.action_consistent is False and _observation_affirms_action(
         camera.action or spec.action, report.visible_action
     ):
         report.action_consistent = True
@@ -17916,7 +18181,11 @@ async def _compare_art(
         report.action_consistent = True
         inspection.action_matches = True
         inspection.observations_match = True
-    if report.action_consistent is False:
+    if action_contradiction:
+        report.action_consistent = False
+        defects.add("action_or_framing_mismatch")
+        issues.append(action_contradiction)
+    elif report.action_consistent is False:
         defects.add("action_or_framing_mismatch")
         issues.append("the observed action contradicts the shot")
     issues.extend(_look_lock_issues(state, camera, report.visible_people, spec=spec))

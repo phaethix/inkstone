@@ -94,24 +94,41 @@ def camera_view(shot: ShotDecision) -> ShotDecision:
     return shot.model_copy(update=updates)
 
 
+_STAGE_SUFFIX = re.compile(r"@(?:child|teen|adult|elder|\d+)$", re.I)
+
+
+def _bare_name(label: str) -> str:
+    return _STAGE_SUFFIX.sub("", (label or "").strip()).strip()
+
+
 def drawing_references(
-    state: AgentState, shot: ShotDecision
+    state: AgentState | None, shot: ShotDecision
 ) -> tuple[dict[str, str], Callable[[str], str]]:
     """Keep matching keys in review; translate identifiers only at the image boundary."""
     tags = {
         name: f"person {ascii_uppercase[i] if i < len(ascii_uppercase) else i + 1}"
         for i, name in enumerate(shot.people)
     }
-    labels = set(tags) | {p.label for p in shot.people.values()} | {_short_name(k) for k in tags}
-    for row in [*state.characters, *state.bible.values()]:
-        if _inventory_name(row.name, shot, state):
-            labels.update(row.aliases)
-    refs = {}
-    canonical = (
-        {name.casefold() for name in tags}
-        | {_short_name(name) for name in tags}
-        | {person.label.casefold() for person in shot.people.values() if person.label}
-    )
+    labels: set[str] = set()
+    canonical: set[str] = set()
+    for name, person in shot.people.items():
+        bare = _bare_name(name)
+        for item in (name, bare, _short_name(name), _short_name(bare)):
+            if item:
+                labels.add(item)
+                canonical.add(item.casefold())
+        if person.label:
+            bare_lbl = _bare_name(person.label)
+            for item in (person.label, bare_lbl):
+                if item:
+                    labels.add(item)
+                    canonical.add(item.casefold())
+    if state is not None:
+        for row in [*state.characters, *state.bible.values()]:
+            if _inventory_name(row.name, shot, state):
+                labels.add(row.name)
+                labels.update(row.aliases)
+    refs: dict[str, str] = {}
     for label in labels:
         if not label or is_pronoun_alias(label):
             continue
@@ -125,14 +142,22 @@ def drawing_references(
         if _ROLE_NOUN.fullmatch(key) and key.casefold() not in canonical:
             continue
         if name := _inventory_name(label, shot, state):
-            refs[label.casefold()] = tags[name]
+            refs[key.casefold()] = tags[name]
+            bare_key = _bare_name(key)
+            if bare_key and bare_key.casefold() != key.casefold():
+                refs.setdefault(bare_key.casefold(), tags[name])
             if key.isascii() and len(key) <= 2:
                 refs[f"{key.casefold()}."] = tags[name]
 
     # One substitution pass: a short alias cannot overwrite a longer key
     # or turn the tag just emitted for another subject into its own.
+    # Match optional @stage suffixes directly so Name@teen becomes person X
+    # in one step rather than losing the name or leaving a dangling stage tag.
+    stage_opt = r"(?:@(?:child|teen|adult|elder|\d+))?"
     patterns = [
-        rf"(?<!\w){re.escape(label)}(?!\w)" if label.isascii() else re.escape(label)
+        rf"(?<!\w){re.escape(label)}{stage_opt}(?!\w)"
+        if label.isascii()
+        else rf"{re.escape(label)}{stage_opt}"
         for label in sorted(refs, key=len, reverse=True)
     ]
     identifiers = re.compile("|".join(patterns), re.I) if patterns else None
@@ -151,12 +176,13 @@ def drawing_references(
             return re.sub(r"@(?:child|teen|adult|elder)\b", "", rewritten, flags=re.I)
         pieces = []
         last = 0
-        for match in identifiers.finditer(text):
+        for match in identifiers.finditer(text or ""):
             start = match.start()
             prefix = text[last:start]
-            label = match.group(0)
-            tag = refs.get(label.casefold(), label)
-            if not label.isascii():
+            matched = match.group(0)
+            base_matched = _bare_name(matched)
+            tag = refs.get(matched.casefold()) or refs.get(base_matched.casefold()) or matched
+            if not base_matched.isascii():
                 held = possessive.search(prefix)
                 if held:
                     prefix = prefix[: held.start()]
@@ -169,7 +195,7 @@ def drawing_references(
             pieces.append(prefix)
             pieces.append(tag)
             last = match.end()
-        pieces.append(text[last:])
+        pieces.append((text or "")[last:])
         rewritten = "".join(pieces)
         rewritten = re.sub(
             r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b",
