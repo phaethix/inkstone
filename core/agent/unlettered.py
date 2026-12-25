@@ -8,9 +8,10 @@ _QUOTED = re.compile(
 )
 _LETTERING_REQUEST = re.compile(
     r"(?i)\b(?:captions?|subtitles?|sentences?|lettering|text|words?|speech balloons?|"
-    r"dialogue|legible|readable|inscription|salutation|title card|says|reads?\s*:)\b"
+    r"dialogue|sfx|onomatopoeia|sound[- ]?effects?|legible|readable|inscription|salutation|"
+    r"title card|says|reads?\s*:)\b"
     r"|\b(?:write|render|draw|show|print|add|display)\b.*\bletters?\b"
-    r"|字幕|旁白|台词|题字|文字|字样|可读|写着|最后一句"
+    r"|字幕|旁白|台词|拟声词|音效字|题字|文字|字样|可读|写着|最后一句"
 )
 _WRITING = re.compile(
     r"\b(?:letter|letters|handwrit(?:ing|ten)|hand-written|written|writing|paper|"

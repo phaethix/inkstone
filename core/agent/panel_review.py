@@ -251,7 +251,11 @@ fingernail is not visible, or because an exact candle count or an out-of-focus
 cheek reflection of a fifth candle is missing, when candles, towel, bed, letter
 and the grounded action are already visible. Do not flag micro-pose grip or
 touch-pressure distinctions (such as a hand gripping or placed firmly vs resting
-lightly on the same object) as a defect when the hand is on the stated object."""
+lightly on the same object) as a defect when the hand is on the stated object.
+Each image must be a single undivided continuous scene. If the image is divided
+into stacked or side-by-side sub-panels, an inset frame, or a multi-panel
+collage with internal borders or gutters, set action_matches false and report
+the split-frame multi-panel collage in defects."""
     facts = shot.model_dump(exclude={"inputs", "caption", "binding", "source_beat"})
     messages = [
         {"role": "system", "content": instructions},
@@ -715,6 +719,22 @@ def _self_accepting_defect(text: str) -> bool:
     )
 
 
+_SPLIT_FRAME_OBSERVED = re.compile(
+    r"(?i)(?:\btop\s*:.{0,240}\bbottom\s*:"
+    r"|\bleft\s*:.{0,240}\bright\s*:"
+    r"|\b(?:smaller|lower|upper|second|inset|stacked|side[- ]by[- ]side|separate)\s+"
+    r"(?:sub[- ]?)?panels?\b"
+    r"|\b(?:two|three|multiple)\s+(?:stacked\s+|side[- ]by[- ]side\s+|separate\s+)?"
+    r"(?:sub[- ]?)?panels?\b"
+    r"|\b(?:split[- ]frame|split[- ]screen|multi[- ]panel|panel\s+collage|comic\s+collage)\b)"
+)
+
+
+def _split_frame_observed(text: str) -> bool:
+    """True when the observed action describes a multi-panel or split-frame collage."""
+    return bool(_SPLIT_FRAME_OBSERVED.search(text or ""))
+
+
 def _hands_only_outfit_noise(text: str) -> bool:
     blob = (text or "").casefold()
     garment = bool(re.search(r"\b(?:jacket|sleeve|coat|cuff|outfit|wardrobe|tweed)\b", blob))
@@ -877,6 +897,9 @@ def inventory_issues(
     if not inspection.cast_supported and not atmosphere_only:
         categories.add("cast_mismatch")
         issues.append("depicted cast is not supported by the source and framing")
+    if _split_frame_observed(action):
+        categories.add("action_or_framing_mismatch")
+        issues.append("image is a split-frame or multi-panel collage instead of a single scene")
     if not action.strip() or not inspection.action_matches:
         categories.add("action_or_framing_mismatch")
         issues.append("visible action missing or different from the shot")

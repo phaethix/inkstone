@@ -420,6 +420,10 @@ Request a redraw when:
   movers, servants, passersby, a crowd, workers, passengers or a moving cart,
   are NOT unauthorized cast extras. Do not set extra_person for those figures.
   Still reject an unrequested foreground or focal person.
+- the image is divided into multiple panels, stacked or side-by-side
+  sub-panels, an inset vignette, or a split-frame comic collage with internal
+  borders or gutters instead of one single undivided continuous scene. Set
+  action_consistent to false and report the split-frame collage in issues;
 - reconcile age and stage against the structured visible_people inventory. Do
   not reject a child-inventoried subject by claiming they were drawn as an adult.
 - readable characters on architectural fixtures, door plaques, signs or labels
@@ -1926,10 +1930,22 @@ def _cjk_visual_keywords(text: str, *, setting: bool = False) -> str:
         bits.append("lies down")
     if re.search(r"睡", blob):
         bits.append("sleeps")
+    if re.search(r"双臂抱紧|抱紧自己|抱紧双臂|抱臂", blob):
+        bits.append("hugging herself tightly with both arms")
+    if re.search(r"窥视孔|小窗孔", blob):
+        bits.append("peering through a brass peephole in the closed door")
+    if re.search(r"抱书|拿着.{0,4}书", blob):
+        bits.append("holding a closed book")
+    if re.search(r"静坐|坐", blob):
+        bits.append("sitting quietly")
     if re.search(r"站", blob):
         bits.append("stands")
-    if re.search(r"门", blob):
+    if re.search(r"冰冷.{0,4}门道|黑咕隆咚.{0,4}门道|门道", blob):
+        bits.append("in a cold dark doorway hallway")
+    elif re.search(r"门", blob):
         bits.append("at the door")
+    if re.search(r"寒风|冷风", blob):
+        bits.append("with cold wind blowing from outside")
     if re.search(r"书房", blob):
         bits.append("in the study")
     if re.search(r"卧室", blob):
@@ -12265,12 +12281,17 @@ _SPLIT_ACTION_RE = re.compile(
     r"(?i)\b(?:diagonal\s+split|split[- ]screen|split\s+panel|collage|triptych|"
     r"multi[- ]?(?:panel|scene))\b"
 )
+_SUBPANEL_WRAPPER_RE = re.compile(
+    r"(?i)(?:\bin\s+)?(?:a\s+|the\s+)?(?:smaller\s+|larger\s+|separate\s+|second\s+)?"
+    r"(?:upper|lower|top|bottom|left|right|inset|mini|sub)[- ]?(?:panel|frame|vignette)\b[,;:\s]*"
+)
 _SPLIT_PREFIX_RE = re.compile(r"(?i)^\s*split\s*:\s*")
 
 
 def _one_scene_action(text: str) -> str:
     """Keep one continuous scene; drop a split-panel layout wrapper."""
     cleaned = _SPLIT_PREFIX_RE.sub("", text or "")
+    cleaned = _SUBPANEL_WRAPPER_RE.sub("", cleaned)
     cleaned = _SPLIT_ACTION_RE.sub("single scene", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;")
 
@@ -12525,15 +12546,34 @@ def _with_color_lock(style: str, *, scene: str = "") -> str:
     return f"{text}, {lock}"
 
 
+_STYLE_META_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:sfx|onomatopoeia|sound[- ]?effects?|source\s+language|never\s+translate|"
+    r"romanize|art[- ]direction\s+fields|style_guide|scene_prompt|l1_prompt|"
+    r"image[- ]model\s+prompting|letterboxing|panel\s+geometry|manga\s+terms)\b"
+)
+
+
 def _sanitize_style_guide(text: str) -> str:
-    """A single panel prompt must not advertise split layouts or a wardrobe menu."""
+    """Keep one-panel style prose free of split layouts, SFX/meta notes, and wardrobe menus."""
     cleaned = re.sub(
         r"\([^)]*\)",
-        lambda match: "" if _COMPOSITION_STYLE_RE.search(match.group(0)) else match.group(0),
+        lambda match: (
+            ""
+            if _COMPOSITION_STYLE_RE.search(match.group(0))
+            or _STYLE_META_CLAUSE_RE.search(match.group(0))
+            else match.group(0)
+        ),
         text or "",
     )
+    clauses = [
+        part.strip(" ,;.-")
+        for part in re.split(r"[,;。；\n]|\.\s+", cleaned)
+        if part.strip(" ,;.-") and not _STYLE_META_CLAUSE_RE.search(part)
+    ]
+    cleaned = ", ".join(clauses)
     cleaned = _COMPOSITION_STYLE_RE.sub("", cleaned)
     cleaned = _WARDROBE_CATALOG_RE.sub("", cleaned)
+    cleaned = re.sub(r"(?i)\bsfx\b", "", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
@@ -13787,7 +13827,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), planned_action
     )
-    action = _preserve_action_clause(action, planned_action or action)
+    action = _one_scene_action(action)
+    action = _preserve_action_clause(action, _one_scene_action(planned_action) or action)
     if _tight_close_shot(spec):
         setting = _strip_closeup_inventory(setting, action) or setting
         if _paper_closeup_shot(spec):

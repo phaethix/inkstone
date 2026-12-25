@@ -3236,6 +3236,31 @@ def _mention_kind(text: str, start: int, end: int) -> str:
     if _ABSENCE_CLAUSE.search(_local_clause(text, start, end)):
         return "offscreen"
     after = text[end:]
+    # Chinese compound possessive without 的: e.g. 作家房间, 作家房门, 作家公寓.
+    if not text[start:end].isascii() and re.match(
+        r"^(?:房门|房间|门口|门前|门外|门后|门内|门|公寓|书桌|书房|屋内|室内|走廊|"
+        r"窗口|窗外|家里|家中|信封|来信|笔迹|手稿|仆人)",
+        after,
+    ):
+        return "offscreen"
+    # Person located behind a closed door or on the far side of a door/peephole.
+    if re.match(
+        r"(?i)^\s*(?:(?:is|remains|stays|waits|waiting|standing|sitting|living|inside)\s+){0,2}"
+        r"(?:behind\s+(?:a|the|his|her|their)\s+(?:closed\s+)?door"
+        r"|on\s+the\s+(?:other|far)\s+side\s+of\s+(?:a|the|his|her|their)\s+"
+        r"(?:closed\s+)?(?:door|peephole|wall)"
+        r"|beyond\s+(?:a|the|his|her|their)\s+(?:closed\s+)?door)\b",
+        after[:96],
+    ) or re.match(r"^(?:在)?(?:关着的)?门(?:后|外|内|另一侧|对面)", after[:24]):
+        return "offscreen"
+    before_local = text[max(0, start - 64) : start]
+    if re.search(
+        r"(?i)\b(?:peering|peeping|listening|waiting)\s+"
+        r"(?:through\s+(?:a|the)\s+(?:brass\s+)?peephole\s+)?"
+        r"(?:toward|towards|for)\s+(?:the\s+)?$",
+        before_local,
+    ):
+        return "offscreen"
     possessive = re.match(r"(?:['’]s|的)", after)
     if possessive:
         rest = after[possessive.end() :]
