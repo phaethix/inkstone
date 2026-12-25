@@ -9387,19 +9387,81 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
             continue
         if visible:
             continue
-    if not dropped:
-        return False
-    for name in dropped:
-        shot.people.pop(name, None)
-        if shot.binding is not None:
-            shot.binding.subjects = [
-                subject for subject in shot.binding.subjects if subject.name != name
-            ]
-    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
     if dropped:
+        for name in dropped:
+            shot.people.pop(name, None)
+            if shot.binding is not None:
+                shot.binding.subjects = [
+                    subject for subject in shot.binding.subjects if subject.name != name
+                ]
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
         shot.action = _strip_offscreen_action(shot.action or spec.action, dropped, state)
         spec.action = _strip_offscreen_action(spec.action, dropped, state) or spec.action
-    return True
+    cast_names = set(shot.people)
+    ots_changed = False
+    for attr_obj, attr_name in ((shot, "action"), (spec, "action")):
+        current_act = getattr(attr_obj, attr_name) or ""
+        cleaned_act = _strip_uncast_ots_framing(current_act, cast_names, state)
+        if cleaned_act and cleaned_act != current_act:
+            setattr(attr_obj, attr_name, cleaned_act)
+            ots_changed = True
+    return bool(dropped or ots_changed)
+
+
+_UNCAST_OTS_EN_RE = re.compile(
+    r"(?i)(^|[,;，；.]\s*)over\s+(?:the\s+)?([^,;，；.\n]{1,32}?)(?:'s|’s)\s+shoulder\s*[,;，；:]?\s*"
+)
+_UNCAST_OTS_ZH_RE = re.compile(
+    r"(^|[，。；,;]\s*)(?:越过|从)\s*([^，。；,;\n]{1,20}?)的肩(?:膀|头|后)\s*[，,、;；]?\s*"
+)
+
+
+def _strip_uncast_ots_framing(action: str, cast_names: set[str], state: AgentState) -> str:
+    """Drop over-the-shoulder framing naming a known character absent from the panel cast."""
+    text = action or ""
+    if not text or not cast_names:
+        return text
+    cast_row_ids = {id(row) for name in cast_names if (row := bible_row(state, name)) is not None}
+    cast_folded = {name.casefold() for name in cast_names}
+    for name in cast_names:
+        for label in _planned_labels(state, name):
+            if label:
+                cast_folded.add(label.casefold())
+
+    def _is_uncast_known_person(raw_name: str) -> bool:
+        candidate = raw_name.split("@", 1)[0].strip()
+        if not candidate or candidate.casefold() in cast_folded:
+            return False
+        row = bible_row(state, candidate)
+        if row is not None:
+            return id(row) not in cast_row_ids and row.name.casefold() not in cast_folded
+        for card in state.characters:
+            names = [card.name, *(card.aliases or [])]
+            if any(n and n.casefold() == candidate.casefold() for n in names):
+                return card.name.casefold() not in cast_folded
+        return False
+
+    stripped = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal stripped
+        if _is_uncast_known_person(match.group(2)):
+            stripped = True
+            return match.group(1) or ""
+        return match.group(0)
+
+    updated = _UNCAST_OTS_EN_RE.sub(_replace, text)
+    updated = _UNCAST_OTS_ZH_RE.sub(_replace, updated)
+    if not stripped:
+        return text
+    if len(cast_names) == 1:
+        updated = re.sub(r"(?i)\s+between\s+them\b", "", updated)
+    updated = re.sub(r"\s+", " ", updated).strip(" ,;，；")
+    if updated and updated[0].islower():
+        updated = updated[0].upper() + updated[1:]
+    return updated or text
 
 
 def _strip_offscreen_action(action: str, dropped: list[str], state: AgentState) -> str:
@@ -10789,7 +10851,7 @@ def _appearance(
         parts.append(_TEEN_STAGE_CUE)
     if distant:
         parts.append("distant figure, era-appropriate silhouette")
-    elif person.age is not None:
+    elif person.age is not None and 0 < person.age < 120:
         time = "present-day" if person.timeline == "present" else person.timeline
         parts.append(
             f"age: about {person.age} ({time})" if reviewing else f"about {person.age} years old"
@@ -10812,6 +10874,8 @@ def _appearance(
             parts.append(f"{field}: {value}")
         elif reviewing and field == "hair":
             parts.append("hair: not stated (do not infer a color)")
+        elif reviewing and field == "outfit":
+            parts.append("outfit: not stated (any era-appropriate clothing is acceptable)")
         elif elderly and field == "face" and not distant:
             parts.append(f"face: {_elderly_face_cue(person)}")
         elif elderly and field == "hair":
@@ -11484,6 +11548,42 @@ def _newspaper_print_text(text: str) -> bool:
     return not remainder
 
 
+_NEWSPAPER_META_RE = re.compile(
+    r"(?i)\b(?:newspaper|folded\s+paper|broadsheet)\b"
+    r"|\b(?:print(?:ed)?\s+(?:columns?|lines?|text)|masthead|headline|date\s+on\s+(?:the\s+)?(?:newspaper|paper))\b"
+    r"|报纸(?:上|的|表面)?(?:的)?(?:印刷|文字|标题|日期|栏目|字样)"
+)
+
+
+def _newspaper_meta_description(text: str) -> bool:
+    """True for an unquoted meta-description of newspaper print rather than transcribed words."""
+    blob = (text or "").strip()
+    if not blob or not _NEWSPAPER_META_RE.search(blob):
+        return False
+    if _BLOCKING_READABLE_RE.search(blob):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", blob)
+    if any(
+        _READABLE_LATIN_RE.search(item)
+        or _READABLE_CJK_RE.search(item)
+        or re.search(r"\d{2,}", item)
+        for item in quoted
+        if not _NEWSPAPER_PRINT_RE.search(item)
+    ):
+        return False
+    if re.search(r"\b[A-Z]{2,}\b", blob) or re.search(r"\d{2,}", blob):
+        return False
+    return bool(
+        re.search(
+            r"(?i)\b(?:text|print(?:ed)?|lines?|columns?|letters?|words?|headline|masthead|"
+            r"header|title|date|marks?|texture|faint|small|tiny|indistinct|blurred|blurry|"
+            r"unreadable|illegible|gray|grey|on\s+(?:the\s+)?(?:newspaper|paper))\b"
+            r"|印刷|文字|标题|日期|栏目|纹理|模糊|不可读",
+            blob,
+        )
+    )
+
+
 def _newspaper_print_complaint(text: str) -> bool:
     """True when a readable-text complaint only describes indistinct newspaper print."""
     blob = (text or "").strip()
@@ -11491,7 +11591,11 @@ def _newspaper_print_complaint(text: str) -> bool:
         return False
     if _BLOCKING_READABLE_RE.search(blob):
         return False
-    if _newspaper_print_text(blob) or _NEWSPAPER_PRINT_RE.search(blob):
+    if (
+        _newspaper_print_text(blob)
+        or _NEWSPAPER_PRINT_RE.search(blob)
+        or _newspaper_meta_description(blob)
+    ):
         return not re.search(r"\b[A-Z]{2,}\b", blob)
     return blob.casefold() in {
         "readable text",
@@ -12062,6 +12166,7 @@ def _readable_strings(lines: list[str] | None) -> list[str]:
             not text
             or _MARK_DESCRIPTION_RE.search(text)
             or _decorative_cursive_text(text)
+            or _newspaper_meta_description(text)
             or _unsubstantiated_readable_text_defect(text)
             or text.casefold()
             in {
