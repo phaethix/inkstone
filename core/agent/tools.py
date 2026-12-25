@@ -5456,8 +5456,22 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     return outfit
 
 
+_SHOT_GARMENT_STOP = (
+    r"(?:in|on|at|of|off|to|from|by|with|into|onto|over|under|through|"
+    r"across|along|around|near|beside|behind|between|against|toward|towards|"
+    r"and|or|but|while|as|that|which|who|whose|when|where|"
+    r"his|her|their|my|your|our|the|a|an|"
+    r"is|are|was|were|be|been|being|has|have|had|"
+    r"wear|wears|wore|wearing|dressed|clad|"
+    r"step|steps|stepped|stepping|walk|walks|walked|walking|"
+    r"stand|stands|stood|standing|sit|sits|sat|sitting|"
+    r"hold|holds|held|holding|pull|pulls|pulled|pulling|"
+    r"open|opens|opened|opening|enter|enters|entered|entering|"
+    r"leave|leaves|left|leaving|cross|crosses|crossed|crossing)"
+)
 _SHOT_GARMENT = re.compile(
-    r"(?i)\b((?:a|an|the)\s+(?:[\w'-]+\s+){0,4}"
+    rf"(?i)\b((?:a|an|the|his|her|their)\s+"
+    rf"(?:(?!{_SHOT_GARMENT_STOP}\b)[\w'-]+\s+){{0,4}}"
     r"(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|"
     r"vest|tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|"
     r"apron|pinafore))\b"
@@ -5507,7 +5521,14 @@ def _shot_garment(name: str, moment: str, *, sole: bool) -> str:
     match = _SHOT_GARMENT.search(window)
     if not match:
         return ""
-    return (match.group(1) or match.group(2) or "").strip()
+    garment = (match.group(1) or match.group(2) or "").strip()
+    if match.group(1):
+        poss = re.match(r"(?i)^(?:his|her|their)\s+(.+)$", garment)
+        if poss:
+            rest = poss.group(1).strip()
+            article = "an" if rest[:1].lower() in {"a", "e", "i", "o", "u"} else "a"
+            garment = f"{article} {rest}"
+    return garment
 
 
 def _prefer_shot_garment(
@@ -7536,7 +7557,13 @@ def _is_co_cast_young_narrator_row(state: AgentState, name: str, narrator: str) 
     if re.search(r"(?i)\b(?:mother|widow|parent|son|boy)\b|母亲|寡妇|妈妈|儿子|男孩", blob):
         return False
     return bool(
-        re.search(r"(?i)\bnarrator\b|叙述者", row.role or "")
+        re.search(
+            r"(?i)(?:\bnarrator\b|\bletter[- ]?writer\b|"
+            r"\b(?:version|self|form)\s+of\s+(?:the\s+)?"
+            r"(?:(?:letter[- ]?)?writer|woman|unknown\s+woman|protagonist)\b|"
+            r"叙述者|写信人)",
+            row.role or "",
+        )
         and _YOUNG_NARRATOR_ROLE_RE.search(blob)
     )
 
@@ -7570,19 +7597,21 @@ def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> boo
         if name == keep:
             continue
         dropped = shot.people.pop(name, None)
-        if (
-            dropped is not None
-            and dropped.stage in {"child", "teen"}
-            and shot.people[keep].stage in {"", "adult"}
-            and any(
-                (raw or "").partition("@")[0] == name
-                and (raw or "").partition("@")[2] in {"child", "teen"}
-                for raw in (spec.characters or ())
-            )
-        ):
-            shot.people[keep].stage = dropped.stage
+        if dropped is not None:
+            if (
+                dropped.stage in {"child", "teen"}
+                and shot.people[keep].stage in {"", "adult"}
+                and any(
+                    (raw or "").partition("@")[0] == name
+                    and (raw or "").partition("@")[2] in {"child", "teen"}
+                    for raw in (spec.characters or ())
+                )
+            ):
+                shot.people[keep].stage = dropped.stage
             if dropped.outfit and not shot.people[keep].outfit:
                 shot.people[keep].outfit = dropped.outfit
+            if dropped.hair and not shot.people[keep].hair:
+                shot.people[keep].hair = dropped.hair
         changed = True
         if shot.binding is not None:
             shot.binding.subjects = [
@@ -12014,6 +12043,28 @@ def _readable_strings(lines: list[str] | None) -> list[str]:
         ):
             kept.append(text)
     return kept
+
+
+def _unsubstantiated_readable_text_defect(defect: str) -> bool:
+    """Vague readable-text claim with zero transcribed/quoted text and no comic text box."""
+    text = defect or ""
+    if not re.search(
+        r"(?i)\b(?:readable|legible)\b|\btext\s*/\s*characters\b|"
+        r"\b(?:readable|legible)\s+(?:text|characters|letters|words|lettering)\b|"
+        r"可读(?:文字|字符)",
+        text,
+    ):
+        return False
+    if re.search(
+        r"(?i)\b(?:speech\s+(?:bubble|balloon)|dialogue\s+(?:bubble|balloon)|"
+        r"caption(?:\s+box)?|subtitle|watermark)\b|字幕|气泡|旁白框",
+        text,
+    ):
+        return False
+    quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", text)
+    if any(_readable_strings([item]) for item in quoted):
+        return False
+    return not re.search(r"\b[A-Z]{2,}\b", text)
 
 
 def _indecipherable_mark_defect(defect: str) -> bool:
@@ -18143,6 +18194,11 @@ async def _compare_art(
         for defect in inspection.defects
         if not _omitted_source_prop(defect, camera)
         and not _indecipherable_mark_defect(defect)
+        and not (
+            not inspection.readable_text
+            and not report.readable_text
+            and _unsubstantiated_readable_text_defect(defect)
+        )
         and not _decorative_cursive_text(defect)
         and not (
             _prompt_requests_decorative_cursive_lines(spec, art.prompt)
@@ -18225,7 +18281,15 @@ async def _compare_art(
             inspection.observations_match = True
             if report.action_consistent is False:
                 report.action_consistent = True
-        if all(_indecipherable_mark_defect(defect) for defect in raw_defects):
+        if all(
+            _indecipherable_mark_defect(defect)
+            or (
+                not inspection.readable_text
+                and not report.readable_text
+                and _unsubstantiated_readable_text_defect(defect)
+            )
+            for defect in raw_defects
+        ):
             inspection.observations_match = True
         if (
             _extreme_wide_shot(state, camera, spec)
