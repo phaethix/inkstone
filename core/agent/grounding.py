@@ -3548,7 +3548,11 @@ def _restore_scenery_action(spec: PagePanelSpec, shot: ShotDecision) -> bool:
         return False
     folded_depicted = depicted.rstrip(".。").casefold()
     folded_beat = beat.casefold()
-    if folded_depicted not in folded_beat and folded_beat not in depicted.casefold():
+    if (
+        spec.characters
+        and folded_depicted not in folded_beat
+        and folded_beat not in depicted.casefold()
+    ):
         return False
     shot.action = visual_text(planned) or planned
     return True
