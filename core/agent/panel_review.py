@@ -197,8 +197,11 @@ or period. Dense CJK-style manuscript strokes are cjk even when individual
 characters are unreadable. Looped or connected marks that are not recognizable
 Latin letterforms are abstract, not latin_cursive. Abstract marks are not a
 script defect, but any marks on a required blank surface are a defect. A
-handwritten or otherwise marked page is not a blank surface. Never treat a
-written letter or inked manuscript page as a required blank surface. A visible body part
+handwritten or otherwise marked page is not a blank surface. A letter,
+manuscript, or page close-up is a required blank surface: faint abstract paper
+texture is allowed, but cursive, handwriting, script lines, and readable text
+are defects. A medium shot of a written letter is not a required blank surface.
+A visible body part
 required by the action is a depicted person. On an extreme-close prop or
 hands-on-prop shot, visible hands holding the named letter, paper, envelope,
 bell, or other prop count as the named person; do not set cast_supported false

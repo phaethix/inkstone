@@ -77,11 +77,12 @@ def test_scrawled_envelope_pages_ask_for_visible_ink_not_blank_paper(tmp_path):
     panel.shot_decision.inputs = grounding.fingerprint(state, panel, panel.shot_decision)
     prompt = tools.panel_prompt(state, panel)
     lowered = prompt.casefold()
-    assert tools._blank_paper_mode(panel) is False
-    assert tools._handwritten_ink_page(panel) is True
-    assert "completely blank, unmarked paper" not in lowered
-    assert "visible dark ink" in lowered
-    assert "never blank paper" in lowered
+    assert tools._blank_paper_mode(panel) is True
+    assert tools._handwritten_ink_page(panel) is False
+    assert "blank" in lowered and "paper" in lowered
+    assert "zero handwriting" in lowered or "no handwriting" in lowered
+    assert "never blank paper" not in lowered
+    assert "visible dark ink cursive" not in lowered
 
 
 def test_hands_only_close_up_does_not_ask_for_an_upper_torso_face_crop(tmp_path):

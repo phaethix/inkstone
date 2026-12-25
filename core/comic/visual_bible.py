@@ -1101,7 +1101,28 @@ def repair_outfit_lock(
                 canonical_name, gender=gender, era=era, style_guide=style_guide
             )
         return default_outfit_for_era(era, style_guide)
-    return text
+    return _strip_dangling_outfit_clause(text)
+
+
+_DANGLING_OUTFIT_RE = re.compile(
+    r"(?i)\b(?:as if|as though|because|when|while|and|or|but|with|to|the|a|an|"
+    r"described as|described|implying|as)\s*[.]?$"
+)
+
+
+def _strip_dangling_outfit_clause(text: str) -> str:
+    """Drop a mid-sentence outfit clause that was cut off before it finished."""
+    blob = (text or "").strip()
+    if not blob:
+        return blob
+    separator = ";" if ";" in blob else ","
+    clauses = [part.strip(" ,;，；") for part in re.split(r"[;；]", blob) if part.strip(" ,;，；")]
+    while clauses and _DANGLING_OUTFIT_RE.search(clauses[-1]):
+        clauses.pop()
+    if not clauses:
+        return ""
+    joiner = "; " if separator == ";" else ", "
+    return joiner.join(clauses)
 
 
 def wardrobe_banline_for_bible(bible: VisualBible) -> str:

@@ -353,18 +353,15 @@ def test_written_letter_prompt_keeps_illegible_ink_not_blank_or_legible(tmp_path
     blob = f"{panel.action} {shot.action}"
     assert "legible" not in blob.casefold()
     assert "从来也没有认识过" not in blob
-    assert "unreadable handwritten ink lines" in blob.casefold()
-    assert tools._blank_paper_mode(panel) is False
+    assert "unreadable handwritten ink lines" not in blob.casefold()
+    assert tools._blank_paper_mode(panel) is True
     prompt = tools.panel_prompt(state, panel)
     lowered = prompt.casefold()
-    assert "blank or faint unreadable ink texture only" not in lowered
-    assert "no legible letters, words, or cursive script" not in lowered
-    assert "completely blank, unmarked paper" not in lowered
-    assert "blank cream paper" not in lowered
-    assert (
-        "abstract illegible dark ink lines suggesting handwriting; "
-        "zero readable letters, words, or recognizable characters"
-    ) in lowered
+    assert "blank" in lowered and "paper" in lowered
+    assert "zero handwriting" in lowered or "no handwriting" in lowered
+    assert "never blank paper" not in lowered
+    assert "visible dark ink cursive" not in lowered
+    assert "abstract illegible dark ink lines suggesting handwriting" not in lowered
     assert "从来也没有认识过" not in prompt
 
 
@@ -388,7 +385,7 @@ def test_written_letter_review_keeps_hands_and_ink_marks(tmp_path):
         shot="extreme_close",
         role="detail",
     )
-    visible = "two hands holding an opened letter and envelope with dark ink lines"
+    visible = "two hands holding an opened letter and envelope on blank cream paper"
     judge = _Judge(
         people=[
             dict(

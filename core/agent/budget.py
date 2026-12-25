@@ -162,6 +162,8 @@ class CountingChat(ChatProvider):
 
     The count happens before the call: a call that raised may still have been
     billable, and a budget that only counts successes is not a budget.
+    An exhausted HTTP 429 is not a completed chat turn, so that charge is
+    refunded and does not consume ``chat_budget``.
     """
 
     def __init__(self, inner: ChatProvider, state: AgentState) -> None:
@@ -183,15 +185,31 @@ class CountingChat(ChatProvider):
             name = "director" if self.state._worker_chat_start is None else "worker"
         self.state._chat_passes.append(name)
 
+    def _refund_rate_limit(self) -> None:
+        if self.state.chat_calls > 0:
+            self.state.chat_calls -= 1
+        if self.state._chat_passes:
+            self.state._chat_passes.pop()
+
     async def chat_function_call(self, messages, tools, tool_choice, **kwargs):
         # Only the application-selected function name, never provider output or arguments.
         choice = tool_choice if isinstance(tool_choice, dict) else {}
         self._charge(choice.get("function", {}).get("name", "chat"))
-        return await self.inner.chat_function_call(messages, tools, tool_choice, **kwargs)
+        try:
+            return await self.inner.chat_function_call(messages, tools, tool_choice, **kwargs)
+        except Exception as exc:
+            if is_rate_limit_error(exc):
+                self._refund_rate_limit()
+            raise
 
     async def chat_tool_call(self, messages, tools, **kwargs):
         self._charge("decide")
-        return await self.inner.chat_tool_call(messages, tools, **kwargs)
+        try:
+            return await self.inner.chat_tool_call(messages, tools, **kwargs)
+        except Exception as exc:
+            if is_rate_limit_error(exc):
+                self._refund_rate_limit()
+            raise
 
     def __getattr__(self, name: str):
         # Only reached for attributes this wrapper does not define. Guard the

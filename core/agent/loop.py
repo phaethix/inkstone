@@ -247,6 +247,8 @@ async def run_comic_agent(
             _finish_stop(state, worker_stop, state_path)
             break
         if state.status != "running":
+            if state.status in {"awaiting_user", "paused"}:
+                state.summary = summarize(state)
             break
 
     if state.status == "running":
