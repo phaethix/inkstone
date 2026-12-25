@@ -1659,6 +1659,12 @@ def has_unplanned_text(text: str, readable: list[str], required: set[str]) -> bo
         ):
             continue
         if not quoted and not readable:
-            return True
+            if re.search(
+                r"(?i)\b(?:speech\s+(?:bubble|balloon)|dialogue\s+(?:bubble|balloon)|"
+                r"caption(?:\s+box)?|subtitle|watermark)\b|字幕|气泡|旁白框",
+                clause,
+            ):
+                return True
+            continue
         lines.extend(quoted)
     return any(line.strip() and line.strip() not in required for line in lines)

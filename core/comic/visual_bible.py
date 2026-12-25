@@ -1693,7 +1693,25 @@ def youth_narrator_clone_identity(
         r"(?i)\b(?:daughter|girl)\b|女儿|女孩", blob
     ):
         return False
-    youth = bool(re.search(r"(?i)\b13-year-old\b|十三岁|\bthin daughter\b|瘦小的女儿", blob))
+    youth = bool(
+        re.search(
+            r"(?i)\b(?:(?:13|thirteen)-year-old|thin daughter|little girl|young(?:er)?\s+girl|"
+            r"child|teen(?:age)?|girl)\b|十三岁|瘦小的女儿|小女儿|年少|童年|少女",
+            blob,
+        )
+    )
+    narrator_version = bool(
+        re.search(
+            r"(?i)(?:\b(?:version|self|form)\s+of\s+(?:the\s+)?"
+            r"(?:(?:letter[- ]?)?writer|narrator|unknown\s+woman|woman|protagonist)\b|"
+            r"\byoung(?:er)?\s+(?:narrator|letter[- ]?writer|unknown\s+woman)\b|"
+            r"叙述者的?(?:年少|童年|少女|十三岁)|"
+            r"(?:年轻|年少|童年|十三岁)时的?(?:叙述者|陌生女人|写信人))",
+            blob,
+        )
+    )
+    if youth and narrator_version:
+        return True
     daughter = bool(re.search(r"(?i)\b(?:daughter|girl|neighbor|neighbour)\b|女儿|女孩|邻居", blob))
     widow_daughter = bool(
         re.search(
