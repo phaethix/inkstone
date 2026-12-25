@@ -270,12 +270,22 @@ def _short_name(name: str) -> str:
     return re.sub(r"\s*[(（][^()（）]*[)）]$", "", name.strip()).strip().casefold()
 
 
+_STAGE_SUFFIX_RE = re.compile(r"@(?:child|teen|adult|elder|\d+)$", re.I)
+
+
+def _strip_stage_suffix(name: str) -> str:
+    return _STAGE_SUFFIX_RE.sub("", (name or "").strip()).strip()
+
+
 def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) -> str | None:
     """Resolve only unique labels. A role or an arbitrary substring is not a name."""
     label = label.strip()
     if label in shot.people:
         return label
-    key = label.casefold()
+    bare_label = _strip_stage_suffix(label)
+    if bare_label and bare_label in shot.people:
+        return bare_label
+    key = (bare_label or label).casefold()
     if not key or is_pronoun_alias(key):
         return None
     matches = set()
@@ -289,8 +299,9 @@ def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) ->
     }
     for name, person in shot.people.items():
         full = name.strip().casefold()
-        short = _short_name(name)
-        if key == full:
+        bare_name = _strip_stage_suffix(name).casefold()
+        short = _short_name(bare_name or name)
+        if key in (full, bare_name):
             matches.add(name)
             continue
         # The locator may have added a role to a bare directory key. Never
