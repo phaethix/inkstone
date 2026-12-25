@@ -1325,6 +1325,20 @@ def _requires_blank_paper(spec: PagePanelSpec, note: str = "") -> bool:
     return surface_is_blank(action, setting, source, flagged=flagged, extra=extra)
 
 
+_LAYOUT_PAGE_REF_RE = re.compile(
+    r"(?i)(?:\b(?:inside|on|at|across|along|from|to|of|near)\s+the\s+page(?:['’]s)?\s+"
+    r"(?:left|right|top|bottom|upper|lower|center|centre|middle|margin|edge|corner|border|gutter|layout|grid|width|height)\b"
+    r"|\bpage(?:['’]s)\s+(?:left|right|top|bottom|upper|lower|center|centre|middle|margin|edge|corner|border|gutter|layout)\b"
+    r"|\b(?:comic|manga|manhua|inset|splash|full|half|double|panel)\s+page(?:['’]s)?\b"
+    r"|\bpage\s+\d+\b)"
+)
+
+
+def _strip_layout_page_refs(text: str) -> str:
+    """Strip comic-page layout phrases like 'inside the page's left edge' before paper checks."""
+    return _LAYOUT_PAGE_REF_RE.sub(" ", text or "")
+
+
 def _shot_has_paper_prop(spec: PagePanelSpec, note: str = "") -> bool:
     """Blank-paper boilerplate belongs only on a shot that actually shows paper."""
     shot = spec.shot_decision
@@ -1333,6 +1347,7 @@ def _shot_has_paper_prop(spec: PagePanelSpec, note: str = "") -> bool:
     else:
         parts = (spec.action, spec.setting_ref, spec.lettering_notes, note)
     blob = " ".join(part for part in parts if part)
+    blob = _strip_layout_page_refs(blob)
     blob = re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
     return bool(_PAPER_PROP.search(blob))
 
@@ -2063,7 +2078,7 @@ def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
     parts = [spec.action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
     if shot and shot.grounded:
         parts.extend((unquoted(shot.action), unquoted(shot.setting), shot.source_beat))
-    blob = " ".join(part for part in parts if part)
+    blob = _strip_layout_page_refs(" ".join(part for part in parts if part))
     return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
 
 
@@ -2461,6 +2476,16 @@ def _handwritten_ink_candidate(spec: PagePanelSpec, note: str = "") -> bool:
 
 def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
     """Letter, manuscript, or page close-ups stay blank so unlettered art has no script."""
+    shot = spec.shot_decision
+    if _deathbed_action_panel(spec, shot or ShotDecision()):
+        action_blob = _strip_layout_page_refs(
+            " ".join(filter(None, (spec.action, shot.action if shot else "", spec.setting_ref)))
+        )
+        if not re.search(
+            r"(?i)\b(?:letters?|manuscripts?|envelopes?|stationery)\b|信纸|信封|手稿",
+            action_blob,
+        ):
+            return False
     text = _paper_scene_text(spec, note)
     if _NEWSPAPER_PROP.search(text):
         return False
@@ -7624,6 +7649,49 @@ def _is_co_cast_young_narrator_row(state: AgentState, name: str, narrator: str) 
     )
 
 
+_GENERIC_YOUTH_NARRATOR_PLACEHOLDER_RE = re.compile(
+    r"(?i)^(?:the\s+)?(?:young\s+|teen(?:age)?\s+|little\s+)?(?:girl|schoolgirl|daughter)$"
+    r"|^女孩$|^少女$|^小女孩$"
+)
+
+
+def _is_uncatalogued_narrator_girl_clone(
+    state: AgentState,
+    spec: PagePanelSpec,
+    shot: ShotDecision,
+    name: str,
+    narrator: str,
+) -> bool:
+    """True for an uncatalogued generic 'Girl' placeholder duplicating the narrator."""
+    if not name or name == narrator or grounding.classmate_name(name):
+        return False
+    if bible_row(state, name) is not None:
+        return False
+    if not _GENERIC_YOUTH_NARRATOR_PLACEHOLDER_RE.match(name.strip()):
+        return False
+    person = shot.people.get(name)
+    if person is None:
+        return False
+    if (person.gender or "").strip() == "male":
+        return False
+    if (person.stage or "").strip() in {"adult", "elderly"}:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    if grounding._joint_presence(action):
+        return False
+    ev = (shot.person_evidence or {}).get(name)
+    if isinstance(ev, dict):
+        ev_text = f"{ev.get('seen', '')} {ev.get('stage', '')}"
+        if grounding._FIRST_PERSON.search(ev_text):
+            return True
+    if narrator in shot.people:
+        if narrator not in (shot.person_evidence or {}):
+            return True
+        if person.stage in {"child", "teen"} and shot.people[narrator].stage in {"child", "teen"}:
+            return True
+    return False
+
+
 def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     """Two narrator clones never share one resolved_cast / sd.people frame."""
     shot = spec.shot_decision
@@ -7633,7 +7701,10 @@ def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> boo
     clones = [name for name in list(shot.people) if _cast_name_is_narrator_clone(state, name)]
     if narrator and narrator in shot.people:
         for name in list(shot.people):
-            if name not in clones and _is_co_cast_young_narrator_row(state, name, narrator):
+            if name not in clones and (
+                _is_co_cast_young_narrator_row(state, name, narrator)
+                or _is_uncatalogued_narrator_girl_clone(state, spec, shot, name, narrator)
+            ):
                 clones.append(name)
     if not clones:
         return False
@@ -7664,7 +7735,13 @@ def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> boo
                 )
             ):
                 shot.people[keep].stage = dropped.stage
-            if dropped.outfit and not shot.people[keep].outfit:
+            keep_ev = (shot.person_evidence or {}).get(keep)
+            drop_ev = (shot.person_evidence or {}).pop(name, None)
+            if keep_ev is None and drop_ev is not None:
+                shot.person_evidence[keep] = drop_ev
+                if dropped.outfit:
+                    shot.people[keep].outfit = dropped.outfit
+            elif dropped.outfit and not shot.people[keep].outfit:
                 shot.people[keep].outfit = dropped.outfit
             if dropped.hair and not shot.people[keep].hair:
                 shot.people[keep].hair = dropped.hair
@@ -8522,7 +8599,7 @@ def _strip_uncast_from_action(state: AgentState, spec: PagePanelSpec, text: str)
     kept = [
         clause for clause in clauses if not _clause_names_uncast_person(state, spec, sole, clause)
     ]
-    cleaned = " ".join(kept).strip()
+    cleaned = _strip_solo_orphaned_two_person_clauses(" ".join(kept).strip())
     return _preserve_action_clause(cleaned, text)
 
 
@@ -8622,7 +8699,22 @@ def _rebind_letter_narrator(state: AgentState, spec: PagePanelSpec) -> bool:
             shot.people.pop(extra, None)
         changed = True
     elif first_person and narrator not in shot.people and not classmates:
-        if narrator in planned or not shot.people:
+        placeholders = [
+            name
+            for name in list(shot.people)
+            if _is_uncatalogued_narrator_girl_clone(state, spec, shot, name, narrator)
+        ]
+        if placeholders:
+            _rename_shot_person(spec, placeholders[0], narrator)
+            if (
+                placeholders[0] in (shot.person_evidence or {})
+                and narrator not in shot.person_evidence
+            ):
+                shot.person_evidence[narrator] = shot.person_evidence.pop(placeholders[0])
+            for extra in placeholders[1:]:
+                shot.people.pop(extra, None)
+            changed = True
+        elif narrator in planned or not shot.people:
             shot.people[narrator] = _restored_person(state, spec, shot, narrator)
             changed = True
     if first_person and narrator in shot.people:
@@ -8804,6 +8896,43 @@ def _strip_absent_character_mentions(text: str, labels: list[str]) -> str:
     return cleaned or blob
 
 
+_ORPHAN_SOLO_OTS_RE = re.compile(
+    r"(?i)(^|[,;.]\s*)(?:from\s+behind|behind|over)\s+(?:the\s+)+shoulder\s*[,;:]?\s*"
+)
+_ORPHAN_SOLO_COLLISION_RE = re.compile(
+    r"(?i)(?:[,;]\s*)?\b(?:"
+    r"their\s+(?:torsos?|bodies|shoulders?|chests?|faces?)\s+"
+    r"(?:near-?colliding|colliding|almost\s+colliding|inches\s+apart|pressing)"
+    r"|near-?colliding"
+    r"|(?:the\s+)+forward\s+stride\s+is\s+broken"
+    r")\b[^,;.]*[,;]?"
+)
+
+
+def _strip_solo_orphaned_two_person_clauses(text: str) -> str:
+    """Drop orphaned OTS/collision fragments left after removing a second person."""
+    original = text or ""
+    if not original:
+        return original
+    cleaned = _dedupe_doubled_words(original)
+    cleaned = _ORPHAN_SOLO_OTS_RE.sub(r"\1", cleaned)
+    cleaned = _ORPHAN_SOLO_COLLISION_RE.sub(" ", cleaned)
+    cleaned = _dedupe_doubled_words(cleaned)
+    if cleaned == original:
+        return original
+    cleaned = re.sub(r"\s+([,;:.])", r"\1", cleaned)
+    cleaned = re.sub(r"([,;])\s*([,;])+", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ;,")
+    if (
+        cleaned
+        and cleaned[0].islower()
+        and original[:1].isupper()
+        and not cleaned.startswith("person ")
+    ):
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
+
+
 def _strip_dropped_cast_from_action(text: str, labels: list[str]) -> str:
     """Remove absent mentions and leftover tags for people no longer in the shot."""
     cleaned = _strip_absent_character_mentions(text, labels)
@@ -8815,7 +8944,7 @@ def _strip_dropped_cast_from_action(text: str, labels: list[str]) -> str:
             continue
         if label.isascii():
             cleaned = re.sub(
-                rf"(?i)(?<!\w){re.escape(label)}(?:['’]s)\s+",
+                rf"(?i)(?<!\w)(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
                 "the ",
                 cleaned,
             )
@@ -8823,6 +8952,7 @@ def _strip_dropped_cast_from_action(text: str, labels: list[str]) -> str:
         else:
             cleaned = cleaned.replace(f"{label}的", "")
             cleaned = cleaned.replace(label, " ")
+    cleaned = _dedupe_doubled_words(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"\s+,", ",", cleaned)
     return cleaned.strip(" ;,")
@@ -8867,9 +8997,16 @@ def _strip_uncast_tags_and_absence(text: str, labels: list[str], shot: ShotDecis
         if len(label) > 40 or ";" in label or label.casefold().startswith("person "):
             continue
         if label.isascii():
-            cleaned = re.sub(rf"(?i)(?<!\w){re.escape(label)}(?:['’]s)\s+", "the ", cleaned)
+            cleaned = re.sub(
+                rf"(?i)(?<!\w)(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
+                "the ",
+                cleaned,
+            )
         else:
             cleaned = cleaned.replace(f"{label}的", "")
+    cleaned = _dedupe_doubled_words(cleaned)
+    if shot is not None and len(shot.people) == 1:
+        cleaned = _strip_solo_orphaned_two_person_clauses(cleaned) or cleaned
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.strip(" ;,")
 
@@ -9428,11 +9565,19 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
         if cleaned_act and cleaned_act != current_act:
             setattr(attr_obj, attr_name, cleaned_act)
             ots_changed = True
+    if ots_changed and len(cast_names) == 1 and spec.shot:
+        shot_tokens = [
+            tok.strip()
+            for tok in re.split(r"[,;]+", spec.shot)
+            if tok.strip() and tok.strip().casefold() != "over_shoulder"
+        ]
+        if shot_tokens:
+            spec.shot = ", ".join(shot_tokens)
     return bool(dropped or ots_changed)
 
 
 _UNCAST_OTS_EN_RE = re.compile(
-    r"(?i)(^|[,;，；.]\s*)over\s+(?:the\s+)?([^,;，；.\n]{1,32}?)(?:'s|’s)\s+shoulder\s*[,;，；:]?\s*"
+    r"(?i)(^|[,;，；.]\s*)(?:over|(?:from\s+)?behind)\s+(?:the\s+)?([^,;，；.\n]{1,32}?)(?:'s|’s)\s+shoulder\s*[,;，；:]?\s*"
 )
 _UNCAST_OTS_ZH_RE = re.compile(
     r"(^|[，。；,;]\s*)(?:越过|从)\s*([^，。；,;\n]{1,20}?)的肩(?:膀|头|后)\s*[，,、;；]?\s*"
@@ -9476,9 +9621,14 @@ def _strip_uncast_ots_framing(action: str, cast_names: set[str], state: AgentSta
     updated = _UNCAST_OTS_EN_RE.sub(_replace, text)
     updated = _UNCAST_OTS_ZH_RE.sub(_replace, updated)
     if not stripped:
+        if len(cast_names) == 1:
+            solo = _strip_solo_orphaned_two_person_clauses(text)
+            if solo and solo != text:
+                return solo
         return text
     if len(cast_names) == 1:
         updated = re.sub(r"(?i)\s+between\s+them\b", "", updated)
+        updated = _strip_solo_orphaned_two_person_clauses(updated) or updated
     updated = re.sub(r"\s+", " ", updated).strip(" ,;，；")
     if updated and updated[0].islower():
         updated = updated[0].upper() + updated[1:]
@@ -13286,13 +13436,27 @@ def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
     tokens = _effective_camera_tokens(spec)
     if "extreme_close" not in tokens and "close" not in tokens:
         return False
-    shot_action = spec.shot_decision.action if spec.shot_decision else ""
-    blob = " ".join(filter(None, (action, spec.action, shot_action)))
-    letter = bool(re.search(r"(?i)\b(?:letter|page|信纸|信页)\b", blob))
+    shot = spec.shot_decision
+    if _deathbed_action_panel(spec, shot or ShotDecision()):
+        return False
+    shot_action = shot.action if shot else ""
+    blob = _strip_layout_page_refs(" ".join(filter(None, (action, spec.action, shot_action))))
+    letter = bool(
+        re.search(
+            r"(?i)\b(?:letter|letter\s+page|page\s+of\s+the\s+letter|"
+            r"opened\s+page|handwritten\s+page|stationery)\b|信纸|信页",
+            blob,
+        )
+    )
+    eye_blob = re.sub(
+        r"(?i)\b(?:closed\s+eyes?|eyes?\s+closed|eyes?\s+shut|shut\s+eyes?)\b|合上|闭着",
+        " ",
+        blob,
+    )
     eyes = bool(
         re.search(
             r"(?i)\b(?:reading eyes|eyes soften|eyes?|expression|surprised)\b|眼|表情",
-            blob,
+            eye_blob,
         )
     )
     return letter and eyes
@@ -13666,15 +13830,17 @@ def _neutralize_paper_closeup_text(text: str) -> str:
 def _paper_closeup_shot(spec: PagePanelSpec) -> bool:
     if not _tight_close_shot(spec):
         return False
-    blob = " ".join(
-        filter(
-            None,
-            (
-                spec.action,
-                spec.setting_ref,
-                spec.shot_decision.action if spec.shot_decision else "",
-                spec.shot_decision.setting if spec.shot_decision else "",
-            ),
+    blob = _strip_layout_page_refs(
+        " ".join(
+            filter(
+                None,
+                (
+                    spec.action,
+                    spec.setting_ref,
+                    spec.shot_decision.action if spec.shot_decision else "",
+                    spec.shot_decision.setting if spec.shot_decision else "",
+                ),
+            )
         )
     )
     return bool(_PAPER_CLOSEUP_RE.search(blob))
