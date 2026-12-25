@@ -28,7 +28,14 @@ _COLLECTIVE = re.compile(
 )
 _JOIN = re.compile(r"(?i)[,，(（]|\s+[—–]\s+|\s+(?:with|and|plus|amid|among|alongside)\s+")
 _LEADING_INSET_LABEL = re.compile(
-    r"(?i)^\s*(?:an?\s+)?inset(?:\s+(?:memory|flashback|scene))?\s*[:：-]\s*"
+    r"(?i)^\s*(?:an?\s+)?inset"
+    r"(?:\s+(?:memory|flashback|scene|detail|panel|shot|view|tight|extreme|close(?:[- ]?up)?)){0,3}"
+    r"\s*[:：-]\s*"
+)
+_BACKGROUND_EXTRA_GROUP = re.compile(
+    r"(?i)^(?:(?:the|some|several|unnamed|anonymous|distant|background|other)\s+)*"
+    r"(?:movers|workers|porters|servants|carriers|waiters|passengers|guards|soldiers|staff|crew)$"
+    r"|^(?:背景|远处|无名|几名|几个)?(?:搬运夫|搬运工|工人|仆人们|侍者们|乘客们)$"
 )
 _ROLE_NOUN = re.compile(
     r"(?i)^(?:friends?|companions?|partners?|men|women|man|woman|boys?|girls?|"
@@ -84,13 +91,20 @@ def camera_view(shot: ShotDecision) -> ShotDecision:
         if _COLLECTIVE.fullmatch(name.strip())
         and not (p.focus or p.age is not None or p.face or p.hair or p.outfit)
     }
+    bg_groups = {
+        name
+        for name, p in shot.people.items()
+        if _BACKGROUND_EXTRA_GROUP.fullmatch(name.strip())
+        and not (p.focus or p.face or p.hair or p.outfit)
+    }
+    drop_people = groups | bg_groups
     updates = {
         "action": _single_scene(shot.action, groups),
         "setting": _single_scene(shot.setting, groups),
     }
-    if groups:
+    if drop_people:
         for field in ("people", "person_evidence", "evidence", "look_spans"):
-            updates[field] = {k: v for k, v in getattr(shot, field).items() if k not in groups}
+            updates[field] = {k: v for k, v in getattr(shot, field).items() if k not in drop_people}
     return shot.model_copy(update=updates)
 
 

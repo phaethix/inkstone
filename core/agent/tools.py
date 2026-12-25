@@ -6313,7 +6313,12 @@ def _prompt_emits_scenery_only(state: AgentState, spec: PagePanelSpec, shot: Sho
             or _hands_only_frame(framed_action)
             or _inset_hand_only(framed_action)
             or _hand_detail_closeup(framed_action)
-            or (_detail_frame(spec) and body_part_visible(framed_action) and not _face_shot(spec))
+            or (
+                _detail_frame(spec)
+                and body_part_visible(framed_action)
+                and not _face_shot(spec)
+                and not _non_hand_body_detail(framed_action)
+            )
         )
     )
     object_crop = _object_detail_crop(spec, shot) or scenery or hands_only
@@ -9807,6 +9812,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _drop_absent_possessive_unmentioned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _reconcile_grounded_outfit_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_shot_off_panel_text(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_shot_absent_and_uncast_text(state, spec):
@@ -12530,12 +12537,93 @@ def _sanitize_style_guide(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;.-")
 
 
+_LEADING_CJK_WEAR_RE = re.compile(r"^(?:穿着|身穿|身着|穿)\s*(?=[A-Za-z])")
+_CONFLICTING_GARMENT_TERMS = (
+    ("jumper", re.compile(r"(?i)\bjumper\b")),
+    ("sweater", re.compile(r"(?i)\bsweater\b")),
+    ("hoodie", re.compile(r"(?i)\bhoodie\b")),
+    ("sweatshirt", re.compile(r"(?i)\bsweatshirt\b")),
+    ("cardigan", re.compile(r"(?i)\bcardigan\b")),
+)
+_PRE_1935_EXTRA_FORBIDDEN = ("sweatshirts", "ribbed-cuff knit jumpers")
+_NON_HAND_BODY_DETAIL_RE = re.compile(
+    r"(?i)\b(?:bare\s+feet|barefoot|feet|foot|toes|ankles?|legs?|knees?|shins?|calves|"
+    r"chest|torso|waist|hips|shift|nightgown|dress|skirt|blouse|pinafore|smock)\b"
+    r"|赤脚|光脚|双脚|两脚|脚踝|小腿|双腿|胸口|衣裳"
+)
+
+
+def _non_hand_body_detail(text: str) -> bool:
+    """Feet, legs, torso, or garment detail shots are not hands-only crops."""
+    return bool(_NON_HAND_BODY_DETAIL_RE.search(text or ""))
+
+
+def _reconcile_grounded_outfit_action(spec: PagePanelSpec) -> bool:
+    """Clean stray CJK wear prefixes and drop conflicting action garment clauses."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    changed = False
+    for person in shot.people.values():
+        cleaned = _LEADING_CJK_WEAR_RE.sub("", (person.outfit or "").strip())
+        if cleaned != (person.outfit or ""):
+            person.outfit = cleaned
+            changed = True
+    for person in (spec.resolved_cast or {}).values():
+        cleaned = _LEADING_CJK_WEAR_RE.sub("", (person.outfit or "").strip())
+        if cleaned != (person.outfit or ""):
+            person.outfit = cleaned
+            changed = True
+    grounded_outfits = [
+        person.outfit.strip()
+        for name, person in shot.people.items()
+        if (person.outfit or "").strip()
+        and (shot.evidence or {}).get(name, {}).get("outfit", "unspecified") != "unspecified"
+    ]
+    if not grounded_outfits:
+        return changed
+    outfit_blob = " ".join(grounded_outfits).casefold()
+    beat_blob = f"{spec.source_beat or ''} {shot.source_beat or ''}".casefold()
+    conflicting = [
+        pattern
+        for _term, pattern in _CONFLICTING_GARMENT_TERMS
+        if not pattern.search(outfit_blob) and not pattern.search(beat_blob)
+    ]
+    if not conflicting:
+        return changed
+
+    def _strip_conflicting_clauses(text: str) -> str:
+        if not text:
+            return text
+        if not any(pat.search(text) for pat in conflicting):
+            return text
+        clauses = [c.strip() for c in re.split(r"\s*;\s*", text) if c.strip()]
+        kept = [c for c in clauses if not any(pat.search(c) for pat in conflicting)]
+        return "; ".join(kept) if kept else text
+
+    new_shot_action = _strip_conflicting_clauses(shot.action or "")
+    if new_shot_action != (shot.action or ""):
+        shot.action = new_shot_action
+        changed = True
+    new_spec_action = _strip_conflicting_clauses(spec.action or "")
+    if new_spec_action != (spec.action or ""):
+        spec.action = new_spec_action
+        changed = True
+    return changed
+
+
 def _era_wardrobe_line(state: AgentState, spec: PagePanelSpec) -> str:
     """Era and the run's own forbidden list, never a fixed wardrobe list."""
     era = (state.era or "").strip()
     forbidden = [
         item.strip() for item in (state.era_forbidden_wardrobe or []) if item and item.strip()
     ]
+    if _pre_1935_era(era, state.style_guide):
+        seen_lower = {item.casefold() for item in forbidden}
+        for extra in _PRE_1935_EXTRA_FORBIDDEN:
+            if extra.casefold() not in seen_lower:
+                forbidden.append(extra)
+                seen_lower.add(extra.casefold())
     if not era and not forbidden:
         return ""
     shot = spec.shot_decision
@@ -12974,6 +13062,8 @@ def _object_detail_crop(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     if _scene_forbids_hands_only_crop(spec, shot):
         return False
     text = f"{spec.action} {shot.action} {spec.setting_ref}"
+    if _non_hand_body_detail(text) and not _hands_only_frame(text):
+        return False
     if _action_depicts_visible_person(spec) and not _hands_only_frame(text):
         return False
     if _hands_only_frame(text):
@@ -13598,7 +13688,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             or _hands_only_frame(framed_action)
             or _inset_hand_only(framed_action)
             or _hand_detail_closeup(framed_action)
-            or (_detail_frame(spec) and body_part_visible(framed_action) and not _face_shot(spec))
+            or (
+                _detail_frame(spec)
+                and body_part_visible(framed_action)
+                and not _face_shot(spec)
+                and not _non_hand_body_detail(framed_action)
+            )
         )
     )
     object_crop = _object_detail_crop(spec, shot) or scenery or hands_only
@@ -13842,6 +13937,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if (
         shot.people
         and not _paper_closeup_shot(spec)
+        and not object_crop
+        and not hands_only
+        and not _non_hand_body_detail(f"{spec.action or ''} {shot.action or ''}")
         and ("close" in close_tokens or "extreme_close" in close_tokens)
         and "head-and-shoulders" not in " ".join(parts)
     ):
