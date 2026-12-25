@@ -277,6 +277,21 @@ def _strip_stage_suffix(name: str) -> str:
     return _STAGE_SUFFIX_RE.sub("", (name or "").strip()).strip()
 
 
+_LEADING_ARTICLE_RE = re.compile(r"(?i)^the\s+")
+
+
+def _strip_leading_article(name: str) -> str:
+    return _LEADING_ARTICLE_RE.sub("", (name or "").strip()).strip()
+
+
+def _name_forms(name: str) -> set[str]:
+    base = (name or "").strip().casefold()
+    if not base:
+        return set()
+    stripped = _strip_leading_article(base)
+    return {base, stripped} if stripped else {base}
+
+
 def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) -> str | None:
     """Resolve only unique labels. A role or an arbitrary substring is not a name."""
     label = label.strip()
@@ -288,20 +303,21 @@ def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) ->
     key = (bare_label or label).casefold()
     if not key or is_pronoun_alias(key):
         return None
+    key_forms = _name_forms(key)
     matches = set()
     directory = [*state.bible.values(), *state.characters] if state else []
     known = {row.name.strip().casefold() for row in directory}
     owners = {
         row.name.strip().casefold()
         for row in directory
-        if _short_name(row.name) == key
-        or any(alias.strip().casefold() == key for alias in row.aliases)
+        if bool(_name_forms(_short_name(row.name)) & key_forms)
+        or any(bool(_name_forms(alias) & key_forms) for alias in row.aliases)
     }
     for name, person in shot.people.items():
         full = name.strip().casefold()
         bare_name = _strip_stage_suffix(name).casefold()
         short = _short_name(bare_name or name)
-        if key in (full, bare_name):
+        if key_forms & (_name_forms(full) | _name_forms(bare_name)):
             matches.add(name)
             continue
         # The locator may have added a role to a bare directory key. Never
@@ -309,7 +325,10 @@ def _inventory_name(label: str, shot: ShotDecision, state: AgentState | None) ->
         canonical = short if short in known and full not in known else full
         if owners - {canonical}:
             continue
-        if key in (short, person.label.strip().casefold()) or canonical in owners:
+        if (
+            bool(key_forms & (_name_forms(short) | _name_forms(person.label)))
+            or canonical in owners
+        ):
             row = BibleCharacter(name=canonical)
             if state and (
                 alias_is_blocked(state, name, row) or alias_is_blocked(state, label, row)
@@ -344,6 +363,7 @@ _BACKGROUND_EXTRA_LABELS = (
 _SUPPORTING_FIGURE_LABELS = (
     (re.compile(r"(?i)\buniversity students?\b|大学生"), "university students"),
     (re.compile(r"(?i)\bschoolgirls?\b|女同学"), "schoolgirls"),
+    (re.compile(r"(?i)\bschoolmates?\b"), "schoolmates"),
     (re.compile(r"(?i)\bclassmates?\b|同学"), "classmates"),
     (re.compile(r"(?i)\bstudents?\b|学生"), "students"),
     (re.compile(r"(?i)\byoung man\b|年轻人"), "young man"),
@@ -360,19 +380,29 @@ _SUPPORTING_FIGURE_LABELS = (
     (re.compile(r"(?i)\bworkers?\b|工人|搬家工人"), "workers"),
     (re.compile(r"(?i)\bmovers?\b|搬运夫"), "movers"),
     (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
+    (re.compile(r"(?i)\bbystanders?\b"), "bystanders"),
     (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
 )
 _SUPPORTING_FIGURE_NOUN = re.compile(
-    r"(?i)\b(?:university students?|schoolgirls?|classmates?|students?|"
-    r"young man|young woman|friends?|companions?|guests?|visitors?|"
-    r"neighbou?rs?|drivers?|waiters?|porters?|servants?|workers?|movers?|"
-    r"passers[- ]?by|crowd)\b"
+    r"(?i)\b(?:university students?|schoolgirls?|schoolboys?|schoolmates?|classmates?|students?|"
+    r"young man|young woman|friends?|companions?|peers?|colleagues?|acquaintances?|"
+    r"guests?|visitors?|neighbou?rs?|drivers?|waiters?|porters?|servants?|attendants?|"
+    r"workers?|movers?|passers[- ]?by|bystanders?|onlookers?|pedestrians?|commuters?|"
+    r"strangers?|crowd|unnamed|unknown|anonymous)\b"
     r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|路人|人群|同伴"
 )
+_GENERIC_UNNAMED_ROLE_RE = re.compile(
+    r"(?i)^(?:(?:the|a|an|her|his|their|other|second|third|another|nearby|background|"
+    r"unnamed|unknown|anonymous|young|female|male|teen(?:age)?|fellow)\s+)*"
+    r"(?:schoolmate|classmate|schoolgirl|schoolboy|student|friend|companion|peer|"
+    r"mover|worker|passer[- ]?by|bystander|onlooker|pedestrian|neighbor|neighbour|"
+    r"guest|visitor|servant|driver|waiter|porter|stranger|girl|boy|woman|man|"
+    r"teen|teenager|youth|person|figure|extra)s?$"
+)
 _AUTHORIZED_SUPPORTING_DEFECT = re.compile(
-    r"(?i)\b(?:unrequested foreground|focal figure|classmate|schoolgirl|student|"
-    r"university student|young man|young woman|companion|guest|visitor|"
-    r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|crowd|"
+    r"(?i)\b(?:unrequested foreground|focal figure|schoolmate|classmate|schoolgirl|student|"
+    r"university student|young man|young woman|friend|companion|guest|visitor|"
+    r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|bystander|crowd|"
     r"unconfirmed cast|visible inventory does not confirm)\b"
     r"|同学|学生|大学生|年轻人"
 )
@@ -513,15 +543,15 @@ def is_action_supporting_figure(person: VisiblePerson, action: str = "") -> bool
     extras = action_supporting_figures(action)
     if not extras:
         return False
+    label = person.name.strip().casefold()
+    if label in _UNKNOWN_PERSON or _GENERIC_UNNAMED_ROLE_RE.fullmatch(label):
+        return True
     blob = " ".join(
         part
         for part in (person.name, person.action, person.outfit, person.face, person.hair)
         if part
     )
     if _SUPPORTING_FIGURE_NOUN.search(blob):
-        return True
-    label = person.name.strip().casefold()
-    if label in _UNKNOWN_PERSON:
         return True
     return any(token in label for token in extras.split(", ") if token)
 

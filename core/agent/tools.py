@@ -4995,12 +4995,21 @@ def _held_object(text: str) -> bool:
 _IN_HAND = re.compile(r"(?i)\bin (?:(?:his|her|their|the|a|an)\s+)?hands?\b")
 _PASSIVE_HELD = re.compile(r"(?i)\b(?:held|carried|clutched|gripped)\b(?!\s+back\b)")
 _SCENE_SETTING = re.compile(
-    r"(?i)\b(?:sitting|standing|crouched|kneeling|lying)\s+(?:at|in|on|by)\b"
+    r"(?i)\b(?:seated|sitting|standing|crouched|kneeling|lying|leaning|hunched|"
+    r"perched|resting|reclining|slumped)\s+(?:at|in|on|by|beside|near|against)\b"
+    r"|\b(?:at|by|beside|near)\s+(?:a|an|the)\s+(?:(?:small|large|wooden|narrow|candlelit|old)\s+)*"
+    r"(?:writing\s+)?(?:table|desk|bed|chair|bench|door|doorway|window|staircase|stairs|wall|counter|mantel)\b"
     r"|\b(?:desk|table)\s+with\b"
+    r"|\bwriting\s+(?:table|desk)\b"
+    r"|\bat\s+hand\b"
     r"|\b(?:apartment|room)\s+interior\b"
     r"|\binterior\s+with\b"
     r"|\b(?:candlelight|lamplight)\b"
     r"|\bsewn\s+onto\b"
+)
+_WEARABLE_ACCESSORY_RE = re.compile(
+    r"(?i)\b(?:satchel|hat|cap|gloves?|scarf|shawl|cloak|coat|cape|"
+    r"handbag|purse|bag|umbrella|parasol|spectacles|glasses)\b"
 )
 _LOCOMOTION = re.compile(
     r"(?i)\b(?:climb(?:s|ing|ed)?|walk(?:s|ing|ed)?|ran|run(?:s|ning)?|"
@@ -5063,7 +5072,18 @@ def _held_prop_clause(clause: str) -> bool:
 
 def _outfit_transient_clause(clause: str) -> bool:
     """Held props and pose/location clauses are not a permanent outfit."""
-    return _held_prop_clause(clause) or bool(_SCENE_SETTING.search(clause or ""))
+    text = (clause or "").strip()
+    if _SCENE_SETTING.search(text):
+        return True
+    if _held_prop_clause(text):
+        if _WEARABLE_ACCESSORY_RE.search(text) and not re.search(
+            r"(?i)\b(?:feather\s+duster|duster|candle|letter|book|pen|lamp|cup|glass|tray)\b",
+            text,
+        ):
+            if re.search(r"(?i)\b(?:satchel|gloves?|scarf|shawl|bag|handbag|purse)\b", text):
+                return False
+        return True
+    return False
 
 
 def _transient_look_clause(clause: str) -> bool:
@@ -5300,6 +5320,11 @@ def _outfit_stage_fallback(
         text = (value or "").strip()
         if key_stage.strip().lower() == stage and text and not _is_placeholder_lock(text):
             return text
+    if stage not in YOUNG:
+        for fallback_key in ("adult@present", "adult", "adult@past", "default@present", "default"):
+            text = (outfits.get(fallback_key) or "").strip()
+            if text and not _is_placeholder_lock(text):
+                return text
     row = bible_row(state, name)
     gender = person.gender if person.gender in {"male", "female"} else ""
     if not gender and row is not None and row.gender in {"male", "female"}:
@@ -10664,9 +10689,12 @@ def _appearance(
         parts.append(f"gender: {person.gender} (locked)")
     if elderly and not distant:
         parts.append(_elderly_face_cue(person))
-    fields = ("outfit",) if distant else ("face", "hair", "outfit")
+    fields = ("hair", "outfit") if distant else ("face", "hair", "outfit")
     for field in fields:
-        value = _english_identity_look(getattr(person, field) or "")
+        raw_val = getattr(person, field) or ""
+        if field == "outfit" and raw_val:
+            raw_val = strip_transient_look("outfit", raw_val)
+        value = _english_identity_look(raw_val)
         if value and _is_placeholder_lock(value):
             value = ""
         if value:
@@ -10675,7 +10703,7 @@ def _appearance(
             parts.append("hair: not stated (do not infer a color)")
         elif elderly and field == "face" and not distant:
             parts.append(f"face: {_elderly_face_cue(person)}")
-        elif elderly and field == "hair" and not distant:
+        elif elderly and field == "hair":
             parts.append("hair: white-gray hair")
     return "; ".join(part for part in parts if part)
 
@@ -11766,11 +11794,85 @@ def _observed_action_contradicts_shot(
     return ""
 
 
-def _observation_affirms_action(required: str, observed: str) -> bool:
+_ACTION_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "in",
+        "on",
+        "at",
+        "to",
+        "of",
+        "for",
+        "with",
+        "by",
+        "from",
+        "as",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "his",
+        "her",
+        "their",
+        "its",
+        "he",
+        "she",
+        "they",
+        "him",
+        "them",
+        "who",
+        "that",
+        "this",
+        "close",
+        "shot",
+        "medium",
+        "wide",
+        "view",
+        "frame",
+        "framing",
+        "angle",
+        "high",
+        "low",
+        "tight",
+        "camera",
+        "person",
+        "very",
+        "just",
+        "into",
+        "over",
+        "under",
+        "near",
+        "beside",
+        "behind",
+    }
+)
+_DIRECT_ACTION_CONTRADICTION_RE = re.compile(
+    r"(?i)\b(?:instead\s+of|rather\s+than|missing\s+from|swapped|wrong\s+(?:person|action|pose|prop)|"
+    r"contradicts?|not\s+(?:visible|shown|present)|absent|does\s+not\s+show|fails?\s+to\s+show|"
+    r"no\s+[a-z][a-z\s-]{1,24}\s+(?:visible|shown|present))\b"
+)
+
+
+def _observation_affirms_action(
+    required: str,
+    observed: str,
+    visible_people: list[VisiblePerson] | None = None,
+) -> bool:
     """True when the reviewer's own seen text already states the required action."""
     need = (required or "").casefold()
-    seen = (observed or "").casefold()
+    seen_parts = [observed or ""]
+    for person in visible_people or ():
+        if getattr(person, "action", ""):
+            seen_parts.append(person.action)
+    seen = " ".join(part for part in seen_parts if part).casefold()
     if not need or not seen:
+        return False
+    if _DIRECT_ACTION_CONTRADICTION_RE.search(seen):
         return False
     phrases = []
     for clause in re.split(r"[.;]", need):
@@ -11782,7 +11884,12 @@ def _observation_affirms_action(required: str, observed: str) -> bool:
         need,
     ):
         phrases.append(match.group(0))
-    return any(phrase in seen for phrase in phrases)
+    if any(phrase in seen for phrase in phrases):
+        return True
+    need_tokens = {tok for tok in re.findall(r"[a-z]{4,}", need) if tok not in _ACTION_STOPWORDS}
+    seen_tokens = set(re.findall(r"[a-z]{4,}", seen))
+    overlap = need_tokens & seen_tokens
+    return len(overlap) >= 3
 
 
 _CLOCK_FACE_NUMERAL_RE = re.compile(
@@ -13069,11 +13176,27 @@ def _strip_closeup_full_body_cues(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip(" ,;:.")
 
 
+_UPPER_BODY_GARMENT_RE = re.compile(
+    r"(?i)\b(?:jacket|coat|overcoat|tailcoat|waistcoat|vest|shirt|blouse|smock|"
+    r"suit|dress|gown|livery|sweater|cardigan|collar|tie|cravat|cape|shawl|robe|tunic)\b"
+)
+
+
 def _strip_closeup_outfit(outfit: str) -> str:
     kept = []
     for clause in re.split(r"\s*[,;]\s*", outfit or ""):
         piece = clause.strip()
-        if not piece or _LOWER_BODY_RE.search(piece):
+        if not piece:
+            continue
+        if _LOWER_BODY_RE.search(piece):
+            if _UPPER_BODY_GARMENT_RE.search(piece):
+                subparts = [
+                    sub.strip()
+                    for sub in re.split(r"\s+\b(?:and|with)\b\s+", piece, flags=re.I)
+                    if sub.strip() and not _LOWER_BODY_RE.search(sub)
+                ]
+                if subparts:
+                    kept.append(" and ".join(subparts))
             continue
         kept.append(piece)
     return ", ".join(kept)
@@ -15389,18 +15512,75 @@ def _apply_recon_stages(state: AgentState, canons) -> None:
                     narrative_function=row.narrative_function,
                 ),
             )
+        adult_stages = [
+            s for s in canon.stages if (s.stage or "").strip().lower() in {"adult", "elder"}
+        ]
+        adult_outfits = {
+            s.outfit_lock.strip().casefold() for s in adult_stages if s.outfit_lock.strip()
+        }
+        adult_hairs = {s.hair_lock.strip().casefold() for s in adult_stages if s.hair_lock.strip()}
+
+        def _normalized_stage_key(
+            stage,
+            *,
+            _adult_stages=adult_stages,
+            _adult_outfits=adult_outfits,
+            _adult_hairs=adult_hairs,
+            _row=row,
+        ) -> str:
+            key = _stage_key(stage)
+            st, _, tl = key.partition("@")
+            if st in {"child", "teen"} and tl == "past":
+                age_look = (getattr(stage, "age_look", "") or "").strip()
+                explicit_adult_look = bool(
+                    re.search(
+                        r"(?i)\b(?:same\s+adult|adult\s+(?:man|woman)|young\s+man|"
+                        r"novelist|writer|twenty[- ]?(?:one|two|three|four|five|"
+                        r"six|seven|eight|nine)?|2[0-9]|3[0-9]|4[0-9])\b",
+                        age_look,
+                    )
+                )
+                same_as_adult = bool(
+                    _adult_stages
+                    and stage.outfit_lock.strip().casefold() in _adult_outfits
+                    and (
+                        not stage.hair_lock.strip()
+                        or stage.hair_lock.strip().casefold() in _adult_hairs
+                    )
+                    and not grounding._YOUTH_ROLE_OR_LOOK_RE.search(
+                        f"{stage.outfit_lock} {_stage_face_from_canon(stage)}"
+                    )
+                )
+                adult_func = (_row.narrative_function or "").strip().lower() in {
+                    "letter_reader",
+                    "servant",
+                    "parent",
+                }
+                if (
+                    explicit_adult_look
+                    or same_as_adult
+                    or (
+                        adult_func
+                        and not grounding._YOUTH_ROLE_OR_LOOK_RE.search(
+                            f"{stage.outfit_lock} {_stage_face_from_canon(stage)}"
+                        )
+                    )
+                ):
+                    return "adult@past"
+            return key
+
         stage_outfits = {
-            _stage_key(stage): stage.outfit_lock.strip()
+            _normalized_stage_key(stage): stage.outfit_lock.strip()
             for stage in canon.stages
             if stage.outfit_lock.strip() and not _is_placeholder_lock(stage.outfit_lock)
         }
         stage_hair = {
-            _stage_key(stage): stage.hair_lock.strip()
+            _normalized_stage_key(stage): stage.hair_lock.strip()
             for stage in canon.stages
             if stage.hair_lock.strip() and not _is_placeholder_lock(stage.hair_lock)
         }
         stage_faces = {
-            _stage_key(stage): _stage_face_from_canon(stage)
+            _normalized_stage_key(stage): _stage_face_from_canon(stage)
             for stage in canon.stages
             if _stage_face_from_canon(stage)
         }
@@ -15622,6 +15802,60 @@ def _sanitize_bible_looks(state: AgentState) -> None:
                 field: _remap_stage_keys(quotes, age)
                 for field, quotes in (row.stage_evidence or {}).items()
             }
+        has_adult_present = any(
+            k.split("@", 1)[0].strip().lower() in {"adult", "elder"}
+            for m in (row.stage_outfits, row.stage_hair, row.stage_faces)
+            for k in (m or {})
+        )
+        if has_adult_present:
+            adult_outfit_val = (
+                (
+                    (row.stage_outfits or {}).get("adult@present")
+                    or (row.stage_outfits or {}).get("adult")
+                    or row.outfit_lock
+                    or ""
+                )
+                .strip()
+                .casefold()
+            )
+            adult_hair_val = (
+                (
+                    (row.stage_hair or {}).get("adult@present")
+                    or (row.stage_hair or {}).get("adult")
+                    or row.hair_lock
+                    or ""
+                )
+                .strip()
+                .casefold()
+            )
+            adult_func = (row.narrative_function or "").strip().lower() in {
+                "letter_reader",
+                "servant",
+                "parent",
+            }
+            adult_role = bool(grounding._ADULT_ONLY_PAST_ROLE_RE.search(f"{row.name} {row.role}"))
+            for bad_key in ("child@past", "teen@past"):
+                b_outfit = ((row.stage_outfits or {}).get(bad_key) or "").strip()
+                b_hair = ((row.stage_hair or {}).get(bad_key) or "").strip()
+                b_face = ((row.stage_faces or {}).get(bad_key) or "").strip()
+                if not (b_outfit or b_hair or b_face):
+                    continue
+                if grounding._YOUTH_ROLE_OR_LOOK_RE.search(f"{b_outfit} {b_face}"):
+                    continue
+                matches_adult = bool(
+                    adult_outfit_val
+                    and b_outfit.casefold() == adult_outfit_val
+                    and (not b_hair or not adult_hair_val or b_hair.casefold() == adult_hair_val)
+                )
+                if adult_func or adult_role or matches_adult:
+                    for mapping in (row.stage_faces, row.stage_hair, row.stage_outfits):
+                        if mapping and bad_key in mapping:
+                            val = mapping.pop(bad_key)
+                            mapping.setdefault("adult@past", val)
+                    for quotes in (row.stage_evidence or {}).values():
+                        if quotes and bad_key in quotes:
+                            val = quotes.pop(bad_key)
+                            quotes.setdefault("adult@past", val)
         row.hair_lock = _clean_bible_lock("hair", row.hair_lock, state.style_guide)
         row.stage_faces = {
             key: cleaned
@@ -17536,6 +17770,8 @@ def _expected_panel_stage(
     ):
         return resolved
     if timeline == "past" and planned in {"child", "teen"}:
+        if grounding._is_adult_only_in_past(state, name):
+            return "adult"
         return planned
     past_young = grounding._past_young_stage(state, name, timeline)
     if timeline == "past" and past_young and planned not in {"adult", "elder"}:
@@ -17992,21 +18228,27 @@ async def _compare_art(
     )
     if action_contradiction:
         report.action_consistent = False
-    elif report.action_consistent is False and _observation_affirms_action(
-        camera.action or spec.action, report.visible_action
-    ):
-        report.action_consistent = True
-        inspection.action_matches = True
-        inspection.observations_match = True
-        report.issues = [
-            issue
-            for issue in report.issues
-            if "contradict" not in issue.casefold() and "not supported" not in issue.casefold()
-        ]
-        if report.note and (
-            "contradict" in report.note.casefold() or "not supported" in report.note.casefold()
-        ):
-            report.note = ""
+    elif report.action_consistent is False:
+        raw_action_prose = " ".join(
+            part for part in (report.note, *report.issues, *inspection.defects) if part
+        )
+        direct_contradiction = bool(_DIRECT_ACTION_CONTRADICTION_RE.search(raw_action_prose))
+        affirmed = _observation_affirms_action(
+            camera.action or spec.action, report.visible_action, report.visible_people
+        )
+        if affirmed and not direct_contradiction:
+            report.action_consistent = True
+            inspection.action_matches = True
+            inspection.observations_match = True
+            report.issues = [
+                issue
+                for issue in report.issues
+                if "contradict" not in issue.casefold() and "not supported" not in issue.casefold()
+            ]
+            if report.note and (
+                "contradict" in report.note.casefold() or "not supported" in report.note.casefold()
+            ):
+                report.note = ""
     defects = report._defects
     issues = inventory_issues(
         camera,

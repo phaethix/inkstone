@@ -1976,9 +1976,50 @@ def _locked_plan_timeline(state: AgentState, spec: PagePanelSpec) -> str:
     return panel
 
 
+_ADULT_ONLY_PAST_ROLE_RE = re.compile(
+    r"(?i)\b(?:novelist|writer|author|butler|servant|valet|mother|father|widow|"
+    r"conductor|manager|doctor|professor|landlord|landlady|porter|driver|waiter)\b"
+    r"|作家|小说家|管家|仆人|母亲|父亲|寡妇|指挥家|经理"
+)
+_YOUTH_ROLE_OR_LOOK_RE = re.compile(
+    r"(?i)\b(?:schoolgirl|schoolboy|school\s+(?:dress|smock|blouse|uniform)|"
+    r"child(?:'s|hood)?|boy|girl|teen(?:ager)?|daughter|son|kid|infant|toddler)\b"
+    r"|女孩|少女|男孩|孩子|儿童|学生服|校服"
+)
+
+
+def _is_adult_only_in_past(state: AgentState, name: str) -> bool:
+    """True when an adult bible character should not be downgraded to child in past scenes."""
+    row = bible_row(state, name) or state.bible.get(name)
+    if row is None:
+        return False
+    role_blob = f"{row.name} {row.role}"
+    if _YOUTH_ROLE_OR_LOOK_RE.search(role_blob):
+        return False
+    adult_func = (row.narrative_function or "").strip().lower() in {
+        "letter_reader",
+        "servant",
+        "parent",
+    }
+    adult_role = bool(_ADULT_ONLY_PAST_ROLE_RE.search(role_blob))
+    if not (adult_func or adult_role):
+        return False
+    stages = bible_stages(state, name)
+    if "adult" not in stages and "elder" not in stages:
+        return False
+    for key in ("child@past", "teen@past"):
+        outfit = (row.stage_outfits or {}).get(key, "")
+        face = (row.stage_faces or {}).get(key, "")
+        if _YOUTH_ROLE_OR_LOOK_RE.search(f"{outfit} {face}"):
+            return False
+    return True
+
+
 def _past_young_stage(state: AgentState, name: str, timeline: str) -> str:
     """A past flashback keeps a bible child/teen stage tagged to that timeline."""
     if timeline != "past":
+        return ""
+    if _is_adult_only_in_past(state, name):
         return ""
     timed = _stage_for_timeline(_bible_stage_map(state, name), "past")
     return timed if timed in {"child", "teen"} else ""
@@ -2016,6 +2057,12 @@ def resolve_panel_stage(
     # stage, is the authority. Adult action cues must not rewrite that flashback
     # unless this shot names a woman, mother's, or adult hand.
     adult_override = action_stage_override(state, spec, canonical, shot=shot) == "adult"
+    if (
+        timeline == "past"
+        and planned in {"child", "teen"}
+        and (_is_adult_only_in_past(state, canonical) or _is_adult_only_in_past(state, name))
+    ):
+        return _finish("adult")
     if timeline == "past" and planned in {"child", "teen"} and not adult_override:
         return _finish(planned)
     if (
