@@ -1749,6 +1749,11 @@ def _row_is_young(state: AgentState, name: str) -> bool:
         age = _age_from_text(blob)
         if age is None or age < 20:
             return True
+    face = (row.face_lock if row is not None else "") or ""
+    if re.search(r"(?i)\b(?:adult|grown|handsome adult)\b|成年", face) and not re.search(
+        r"(?i)\b(?:child|teen|girl|boy)\b|女孩|男孩|少女|少年", face
+    ):
+        return False
     stages = bible_stages(state, name)
     if stages and stages <= {"child", "teen"}:
         return True
@@ -3135,6 +3140,13 @@ _POSSESSIVE_SKIP = re.compile(
     r"(?i)^(?:\s+(?:the|a|an|his|her|their|closed|dark|wooden|empty|open|front|"
     r"apartment|own|small|narrow|yellow|blue))+"
 )
+_POSSESSIVE_RELATION = re.compile(
+    r"(?i)\b(?:servants?|maids?|butlers?|apartments?|doors?|doorways?|"
+    r"rooms?|houses?|homes?|bags?|hall(?:way)?s?|corridors?|windows?|"
+    r"neighbou?rs?|letters?|handwriting|voices?)\b"
+    r"|仆人|公寓|门|房间|袋|走廊|邻居"
+)
+_POSSESSIVE_PHRASE_END = re.compile(r"[,;，；]| \b(?:and|while|as|who|which|with)\b ")
 
 
 def _local_clause(text: str, start: int, end: int) -> str:
@@ -3174,14 +3186,22 @@ def _mention_kind(text: str, start: int, end: int) -> str:
     possessive = re.match(r"(?:['’]s|的)", after)
     if possessive:
         rest = after[possessive.end() :]
-        nearby = _POSSESSIVE_SKIP.sub(" ", rest[:48])
+        phrase = _POSSESSIVE_PHRASE_END.split(rest, maxsplit=1)[0]
+        cut = re.search(
+            r"(?i)\b(?:her|his|their|she|he|they|i|we|person\s+[A-Z]|"
+            r"press(?:es|ing)?|lifts?|lifting|closes?|closing|stands?|"
+            r"standing|sits?|sitting|lies|lying|holds?|holding)\b",
+            phrase,
+        )
+        if cut:
+            phrase = phrase[: cut.start()]
+        nearby = _POSSESSIVE_SKIP.sub(" ", phrase[:48])
         if _BODY_NOUN.search(nearby.split(",")[0][:32]):
             return "subject"
-        clause = _local_clause(text, start, end)
-        if _OFFSCREEN_NOUN.search(nearby[:48]):
+        if _OFFSCREEN_NOUN.search(nearby[:48]) or _POSSESSIVE_RELATION.search(nearby[:48]):
             return "offscreen"
-        # "The woman's quill moves" stages the owner; a document possessive does not.
-        if nearby.strip() and (_POSE_OR_ACTION.search(clause) or _POSSESSIVE_ACTING.search(clause)):
+        # "The woman's quill moves" stages the owner; a location possessive does not.
+        if nearby.strip() and _POSSESSIVE_ACTING.search(nearby):
             return "subject"
         if nearby.strip():
             return "offscreen"
