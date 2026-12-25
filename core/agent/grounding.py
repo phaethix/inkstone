@@ -4169,7 +4169,16 @@ def _propagate_grounded_marks(state: AgentState, shot: ShotDecision) -> None:
 
 def _life_fact(rows: list[LifeCitation], moment: list[int], field: str) -> LifeCitation | None:
     """Prefer a direct statement. Never break a conflict by sentence distance."""
-    stated = [row for row in rows if getattr(row, field) not in (None, "")]
+    if field == "age":
+        stated = [
+            row
+            for row in rows
+            if isinstance(getattr(row, field), int)
+            and not isinstance(getattr(row, field), bool)
+            and 0 < getattr(row, field) < 120
+        ]
+    else:
+        stated = [row for row in rows if getattr(row, field) not in (None, "")]
     pool = [row for row in stated if row.at in moment] or stated
     if len({getattr(row, field) for row in pool}) == 1:
         return pool[0]
@@ -4849,8 +4858,10 @@ def _bind(
         owners[name] = sorted(set(item.support) & confirmed)
         accepted.update(owners[name])
         accepted.update(row.at for row in applicable if row.age is not None or row.stage)
+        if subject.age is not None and not (0 < subject.age < 120):
+            subject.age, subject.age_at = None, None
         stage = subject.stage
-        if not stage and subject.age is not None:
+        if not stage and subject.age is not None and 0 < subject.age < 120:
             stage = stage_for_grounded_age(subject.age)
         elif not stage and not invalid and item.explicit_stage_at is None and item.age_at is None:
             stage = item.stage
@@ -4956,6 +4967,9 @@ async def _ground_looks(state, chat, portraits, decisions):
 def enforce_age_stage(person: PanelPerson) -> bool:
     """A grounded age wins over a contradictory planner, bible, or life stage."""
     if person.age is None:
+        return False
+    if not (0 < person.age < 120):
+        person.age = None
         return False
     stage = stage_for_grounded_age(person.age)
     if person.stage == stage:
