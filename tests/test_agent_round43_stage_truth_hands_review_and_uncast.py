@@ -61,7 +61,7 @@ DREAM_ACTION = "The thin daughter sits alone; an imagined elderly man with glass
 DREAM_SOURCE = "我梦见的是一个戴眼镜的和蔼可亲的老年人"
 GRIEVING_ACTION = "The grieving mother sits beside her dead son's bed."
 GRIEVING_SOURCE = "这个温柔的可怜的孩子此刻就躺在那儿，躺在他那窄小的儿童床上。"
-NO_SECOND = "no second face or other person visible anywhere in the frame, doorway, or peephole"
+NO_SECOND = "no second face or other person visible anywhere in the frame"
 STAGE_RE = re.compile(r"stage:\s*(child|teen|adult|elder)")
 
 
@@ -491,6 +491,7 @@ def test_one_person_peephole_does_not_inject_uncast_novelist_face(tmp_path):
     assert "face of the famous novelist" not in lowered
     assert "famous novelist" not in lowered
     assert NO_SECOND in lowered
+    assert "peephole" in lowered
     _assert_prompt_review_stage(state, panel, GIRL, "teen")
 
 
@@ -514,4 +515,5 @@ def test_one_person_dream_does_not_inject_imagined_elderly_man(tmp_path):
     assert "elderly man" not in lowered
     assert "imagined elderly" not in lowered
     assert NO_SECOND in lowered
+    assert "doorway, or peephole" not in lowered
     _assert_prompt_review_stage(state, panel, GIRL, "teen")

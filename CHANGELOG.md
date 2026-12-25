@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Action prose keeps character tags and intact clauses, unnamed companions
+  named in the grounded action pass prompt and review, teens get an explicit
+  age cue, and stray bed or peephole guards stay out of unrelated scenes.**
+  CJK names are replaced with `person A` / `person B` before sanitizing, so
+  the action never collapses to holes such as `of holding` or `'s face`, or
+  to camera labels such as `medium shot; medium`. Unnamed classmates,
+  students, and other companions written in the action may appear in the
+  image and are not treated as extra cast. `stage: teen` carries an explicit
+  13-15 visual age cue, and a shot that names a school apron keeps that
+  garment. Leftover `not present` fragments are stripped, the empty-bed
+  guard appears only in bed scenes, and solo-person guards mention a doorway
+  or peephole only when the scene does.
 - **Medium character shots keep faces and outfits, absent or unmentioned
   people leave `sd.people`, off-panel clauses stay out of the image prompt,
   authorized background workers pass review, and blank letter paper no
