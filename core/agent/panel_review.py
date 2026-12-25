@@ -219,6 +219,13 @@ movers, servants, passersby, a crowd, workers, passengers or a moving cart, are
 not unauthorized cast extras. Do not set extra-person or cast_supported false
 for those action-staged background figures. Still reject an unrequested
 foreground or focal person.
+Unnamed supporting or companion figures explicitly written in the grounded
+action, such as a classmate, schoolgirl, student, university student, young
+man, young woman, friend, companion, guest, visitor, neighbor, driver, waiter,
+porter, servant, worker, mover, passerby or crowd, may appear even when they
+are foreground or focal. Do not set extra-person, people_match or
+cast_supported false merely because those action-authorized companions are
+visible. Still reject a person the action never stages.
 If observations_match is false, name the specific mismatched field or subject
 in defects. Do not set observations_match false with an empty defect list when
 cast, action and people already match.
@@ -322,6 +329,41 @@ _BACKGROUND_EXTRA_LABELS = (
     (re.compile(r"(?i)\bworkers?\b|工人"), "workers"),
     (re.compile(r"(?i)\bpassengers?\b|乘客"), "passengers"),
     (re.compile(r"(?i)\b(?:bystanders?|onlookers?)\b"), "bystanders"),
+)
+_SUPPORTING_FIGURE_LABELS = (
+    (re.compile(r"(?i)\buniversity students?\b|大学生"), "university students"),
+    (re.compile(r"(?i)\bschoolgirls?\b|女同学"), "schoolgirls"),
+    (re.compile(r"(?i)\bclassmates?\b|同学"), "classmates"),
+    (re.compile(r"(?i)\bstudents?\b|学生"), "students"),
+    (re.compile(r"(?i)\byoung man\b|年轻人"), "young man"),
+    (re.compile(r"(?i)\byoung woman\b"), "young woman"),
+    (re.compile(r"(?i)\bfriends?\b|朋友"), "friends"),
+    (re.compile(r"(?i)\bcompanions?\b|同伴"), "companions"),
+    (re.compile(r"(?i)\bguests?\b|客人"), "guests"),
+    (re.compile(r"(?i)\bvisitors?\b"), "visitors"),
+    (re.compile(r"(?i)\bneighbou?rs?\b|邻居"), "neighbors"),
+    (re.compile(r"(?i)\bdrivers?\b|司机"), "driver"),
+    (re.compile(r"(?i)\bwaiters?\b|侍者"), "waiter"),
+    (re.compile(r"(?i)\bporters?\b"), "porter"),
+    (re.compile(r"(?i)\bservants?\b|仆人"), "servants"),
+    (re.compile(r"(?i)\bworkers?\b|工人|搬家工人"), "workers"),
+    (re.compile(r"(?i)\bmovers?\b|搬运夫"), "movers"),
+    (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
+    (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
+)
+_SUPPORTING_FIGURE_NOUN = re.compile(
+    r"(?i)\b(?:university students?|schoolgirls?|classmates?|students?|"
+    r"young man|young woman|friends?|companions?|guests?|visitors?|"
+    r"neighbou?rs?|drivers?|waiters?|porters?|servants?|workers?|movers?|"
+    r"passers[- ]?by|crowd)\b"
+    r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|路人|人群|同伴"
+)
+_AUTHORIZED_SUPPORTING_DEFECT = re.compile(
+    r"(?i)\b(?:unrequested foreground|focal figure|classmate|schoolgirl|student|"
+    r"university student|young man|young woman|companion|guest|visitor|"
+    r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|crowd|"
+    r"unconfirmed cast|visible inventory does not confirm)\b"
+    r"|同学|学生|大学生|年轻人"
 )
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
 _HANDS_ONLY_SHOT = re.compile(
@@ -438,6 +480,41 @@ def action_background_extras(*texts: str) -> str:
     return ", ".join(found)
 
 
+def action_supporting_figures(*texts: str) -> str:
+    """English labels for unnamed companions the panel action itself names."""
+    blob = " ".join(part for part in texts if part)
+    found: list[str] = []
+    for pattern, label in _SUPPORTING_FIGURE_LABELS:
+        if pattern.search(blob) and label not in found:
+            found.append(label)
+    return ", ".join(found)
+
+
+def authorized_supporting_defect(defect: str, action: str = "") -> bool:
+    """True when a defect only complains about action-authorized companions."""
+    if not action_supporting_figures(action):
+        return False
+    return bool(_AUTHORIZED_SUPPORTING_DEFECT.search(defect or ""))
+
+
+def is_action_supporting_figure(person: VisiblePerson, action: str = "") -> bool:
+    """True when an unnamed extra is a companion the grounded action stages."""
+    extras = action_supporting_figures(action)
+    if not extras:
+        return False
+    blob = " ".join(
+        part
+        for part in (person.name, person.action, person.outfit, person.face, person.hair)
+        if part
+    )
+    if _SUPPORTING_FIGURE_NOUN.search(blob):
+        return True
+    label = person.name.strip().casefold()
+    if label in _UNKNOWN_PERSON:
+        return True
+    return any(token in label for token in extras.split(", ") if token)
+
+
 def is_action_background_extra(person: VisiblePerson, action: str = "") -> bool:
     """True when an unnamed extra is one the grounded action already stages."""
     extras = action_background_extras(action)
@@ -472,6 +549,8 @@ def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     text = action or shot.action
     allowed = staged_figure_count(text)
     if action_background_extras(text, shot.action, shot.setting):
+        allowed = max(allowed, 6)
+    if action_supporting_figures(text, shot.action, shot.setting):
         allowed = max(allowed, 6)
     if not shot.people and body_part_visible(text):
         allowed = max(allowed, 1)
@@ -573,6 +652,15 @@ def inventory_issues(
             for defect in inspection.defects
             if not authorized_background_defect(defect, extras_action)
         ]
+    if action_supporting_figures(extras_action):
+        defects = [
+            defect for defect in defects if not authorized_supporting_defect(defect, extras_action)
+        ]
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if not authorized_supporting_defect(defect, extras_action)
+        ]
     empty_cast = not shot.people
     hands_crop = hands_only_shot(action, shot.action, shot.setting)
     if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
@@ -603,6 +691,9 @@ def inventory_issues(
             atmosphere.append(person)
             continue
         if is_action_background_extra(person, extras_action):
+            atmosphere.append(person)
+            continue
+        if is_action_supporting_figure(person, extras_action):
             atmosphere.append(person)
             continue
         label = person.name.strip().casefold()
@@ -644,15 +735,20 @@ def inventory_issues(
         or missing_body
     )
     background_authorized = bool(action_background_extras(action, shot.action, shot.setting))
+    supporting_authorized = bool(action_supporting_figures(action, shot.action, shot.setting))
     atmosphere_only = (
-        (public_wide or background_authorized)
+        (public_wide or background_authorized or supporting_authorized)
         and not presence_mismatch
         and seen.keys() == shot.people.keys()
-        and (bool(atmosphere) or background_authorized)
+        and (bool(atmosphere) or background_authorized or supporting_authorized)
         and not unnamed
         and not outsiders
     )
-    if background_authorized and seen.keys() == shot.people.keys() and not outsiders:
+    if (
+        (background_authorized or supporting_authorized)
+        and seen.keys() == shot.people.keys()
+        and not outsiders
+    ):
         atmosphere_only = True
         inspection.cast_supported = True
         inspection.people_match = True
@@ -663,6 +759,7 @@ def inventory_issues(
             for defect in inspection.defects
             if not atmosphere_defect(defect)
             and not authorized_background_defect(defect, extras_action)
+            and not authorized_supporting_defect(defect, extras_action)
         ]
         if not inspection.defects:
             inspection.observations_match = True

@@ -58,10 +58,12 @@ from core.agent.panel_review import (
     _normalized_life_stage,
     _stage_visible,
     action_background_extras,
+    action_supporting_figures,
     allowed_unnamed_people,
     appearance_conflict,
     atmosphere_defect,
     authorized_background_defect,
+    authorized_supporting_defect,
     faceless_detail,
     hands_only_shot,
     has_excess_people,
@@ -69,6 +71,7 @@ from core.agent.panel_review import (
     inspect_panel,
     inventory_issues,
     is_action_background_extra,
+    is_action_supporting_figure,
     is_distant_atmosphere,
     is_reflection,
     keep_review_defect,
@@ -1524,6 +1527,11 @@ _CJK_VISUAL_PHRASES = (
     ("给你把门打开", "opens the door"),
     ("挡了你的道", "blocks the way"),
     ("想走进门去", "walks toward the door"),
+    ("走进房间", "walks into the room"),
+    ("走进", "walks into"),
+    ("火车站", "train station"),
+    ("售票窗口", "ticket window"),
+    ("售票窗", "ticket window"),
     ("下了车", "steps down from the car"),
     ("我跟一个女同学去散了一会儿步", "walks with a classmate"),
     ("散了一会儿步", "walks for a while"),
@@ -1925,6 +1933,8 @@ def _keep_english_or_translate(text: str, fallback: str = "", *, setting: bool =
                     chosen = residual
                 else:
                     chosen = english_fallback
+        if not setting and _collapsed_action_prose(chosen) and english_fallback:
+            chosen = english_fallback
         if setting:
             chosen = _strip_injected_hold_from_setting(chosen)
             return chosen if _usable_setting_text(chosen) else english_fallback
@@ -2490,10 +2500,17 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
                 "other figures only as the action stages them; no other people"
             )
         extras = action_background_extras(framed, action, shot.action, shot.setting)
+        supporting = action_supporting_figures(framed, action, shot.action, shot.setting)
         if extras:
             return (
                 f"foreground named characters are strictly: {named}; "
                 f"distant unnamed background {extras} in the action are allowed"
+            )
+        if supporting:
+            return (
+                f"named characters in the image: {named}; "
+                f"unnamed supporting figures described in the action may appear: {supporting}; "
+                "no other people"
             )
         if wide_public_shot(shot, f"{framed} {action}", shot.setting):
             return (
@@ -2503,7 +2520,7 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
             )
         only = "the only people in the image are: " + named
         if len(shot.people) == 1:
-            return only + ". " + _NO_SECOND_PERSON
+            return only + ". " + _solo_person_guard(f"{framed} {action} {shot.setting}")
         return only
     if (
         body_part_visible(framed)
@@ -5297,8 +5314,9 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
 _SHOT_GARMENT = re.compile(
     r"(?i)\b((?:a|an|the)\s+(?:[\w'-]+\s+){0,4}"
     r"(?:shirt|blouse|coat|jacket|trousers|pants|skirt|suit|cardigan|"
-    r"vest|tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl))\b"
-    r"|((?:[\u4e00-\u9fff]{0,4})(?:衬衫|外套|长裙|短裙|长裤|罩衫|袍子|毛衣))"
+    r"vest|tunic|sweater|hoodie|scarf|gown|robe|dress|cloak|cape|smock|shawl|"
+    r"apron|pinafore))\b"
+    r"|((?:[\u4e00-\u9fff]{0,4})(?:衬衫|外套|长裙|短裙|长裤|罩衫|袍子|毛衣|罩裙))"
 )
 
 
@@ -5356,6 +5374,12 @@ def _prefer_shot_garment(
     sole: bool,
 ) -> str:
     outfit = (person.outfit or "").strip()
+    if sole and _SCHOOL_APRON.search(moment or ""):
+        return (
+            "a patched school apron"
+            if re.search(r"(?i)\bpatched\b|补", moment or "")
+            else "a school apron"
+        )
     garment = _shot_garment(name, moment, sole=sole)
     if not garment:
         return outfit
@@ -8025,6 +8049,7 @@ def _preserve_action_clause(cleaned: str, original: str) -> str:
         return cleaned
     if (
         not text
+        or _collapsed_action_prose(text)
         or _CAMERA_ONLY_ACTION.match(text)
         or text.rstrip("; ").casefold()
         in {
@@ -8036,9 +8061,13 @@ def _preserve_action_clause(cleaned: str, original: str) -> str:
             "extreme_close",
         }
     ):
+        if _collapsed_action_prose(source):
+            return text or source
         prefix = text.rstrip("; ").strip()
         if prefix and original and prefix.casefold() not in original.casefold():
-            return f"{prefix}; {original}"
+            if _collapsed_action_prose(prefix) or _CAMERA_ONLY_ACTION.match(prefix):
+                return f"{prefix}; {original}" if prefix else original
+            return original
         return original
     return cleaned
 
@@ -8577,12 +8606,16 @@ def _strip_shot_absent_and_uncast_text(state: AgentState, spec: PagePanelSpec) -
     if spec.action:
         cleaned = _strip_uncast_tags_and_absence(spec.action, labels, shot)
         cleaned = _strip_off_panel_clauses(cleaned) or cleaned
+        cleaned = _strip_negation_fragments(cleaned) or cleaned
+        cleaned = _preserve_action_clause(cleaned, spec.action)
         if cleaned != spec.action:
             spec.action = cleaned
             changed = True
     if shot is not None and shot.action:
         cleaned = _strip_uncast_tags_and_absence(shot.action, labels, shot)
         cleaned = _strip_off_panel_clauses(cleaned) or cleaned
+        cleaned = _strip_negation_fragments(cleaned) or cleaned
+        cleaned = _preserve_action_clause(cleaned, spec.action or shot.action)
         if cleaned != shot.action:
             shot.action = cleaned
             changed = True
@@ -10485,6 +10518,8 @@ def _appearance(
     elderly = _elderly_subject(person, name=name, role=role)
     if person.stage:
         parts.append(f"stage: {person.stage}")
+    if (person.stage or "") == "teen" and not distant:
+        parts.append(_TEEN_STAGE_CUE)
     if distant:
         parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None:
@@ -11993,9 +12028,77 @@ _FACE_FOCUS_WORDS = re.compile(
     r"(?i)\b(?:eyes?|face|mouth|gaze|expressions?|surprised|soften(?:s|ed)?)\b"
     r"|眼|眼神|脸|表情|嘴"
 )
-_NO_SECOND_PERSON = (
-    "no second face or other person visible anywhere in the frame, doorway, or peephole"
+_NO_SECOND_PERSON = "no second face or other person visible anywhere in the frame"
+_DOORWAY_OR_PEEPHOLE = re.compile(r"(?i)\b(?:doorways?|peepholes?)\b|门道|门口|窥视")
+_BED_SCENE = re.compile(r"(?i)\b(?:beds?|bedrooms?|cots?|deathbeds?|sickbeds?)\b|床|病床|卧室")
+_TEEN_STAGE_CUE = (
+    "young teenager around 13-15 years old, youthful adolescent facial proportions, "
+    "slight teenage build, clearly a school-age teen rather than an adult in their twenties"
 )
+_SCHOOL_APRON = re.compile(r"(?i)\b(?:patched\s+)?school\s+apron\b|校服罩裙|罩裙")
+_NEGATION_FRAGMENT = re.compile(
+    r"(?i)(?:"
+    r"\s*[—–-]\s*(?:(?:he|she|they|him|her)\s+)?"
+    r"(?:(?:is|are|was|were|does|do|did)\s+)?"
+    r"(?:not present|does not appear|do not appear|doesn't appear|don't appear|"
+    r"is not present|are not present)\s*[—–-]?"
+    r"|"
+    r"\s*\(\s*(?:(?:he|she|they|him|her)\s+)?"
+    r"(?:(?:is|are|was|were|does|do|did)\s+)?"
+    r"(?:not present|does not appear|do not appear|doesn't appear|don't appear|"
+    r"is not present|are not present)\s*\)"
+    r")"
+)
+_CAMERA_TOKEN_WORDS = re.compile(
+    r"(?i)\b(?:extreme[_ -]?wide|extreme[_ -]?close(?:-up)?|wide(?:\s+shot)?|"
+    r"medium(?:\s+shot)?|close(?:-up)?(?:\s+shot)?|low_angle|high_angle|"
+    r"over_shoulder|dutch|low angle(?:\s+\([^)]*\))?|high angle(?:\s+\([^)]*\))?|"
+    r"over-the-shoulder(?:\s+shot)?)\b"
+)
+_BARE_ACTION_VERB = re.compile(
+    r"(?i)^\s*(?:walks?|walking|stands?|standing|sits?|sitting|looks?|looking)\s*$"
+)
+
+
+def _solo_person_guard(scene: str) -> str:
+    """Solo-cast exclusivity; mention doorway or peephole only when the scene does."""
+    blob = scene or ""
+    extras: list[str] = []
+    if re.search(r"(?i)\bdoorways?\b|门道|门口", blob):
+        extras.append("doorway")
+    if re.search(r"(?i)\bpeepholes?\b|窥视", blob):
+        extras.append("peephole")
+    if extras == ["doorway", "peephole"]:
+        return _NO_SECOND_PERSON + ", doorway, or peephole"
+    if extras:
+        return _NO_SECOND_PERSON + ", or " + extras[0]
+    return _NO_SECOND_PERSON
+
+
+def _collapsed_action_prose(text: str) -> bool:
+    """True when sanitizing left only camera labels or a bare verb."""
+    blob = (text or "").strip()
+    if not blob:
+        return True
+    stripped = _CAMERA_TOKEN_WORDS.sub(" ", blob)
+    stripped = re.sub(r"[,;:]+", " ", stripped)
+    stripped = re.sub(r"\s+", " ", stripped).strip(" .")
+    if not stripped:
+        return True
+    return bool(_BARE_ACTION_VERB.match(stripped) or _CAMERA_ONLY_ACTION.match(blob))
+
+
+def _strip_negation_fragments(text: str) -> str:
+    """Drop leftover absence fragments such as '—he is not present—'."""
+    blob = text or ""
+    if not blob or not _NEGATION_FRAGMENT.search(blob):
+        return blob
+    cleaned = _NEGATION_FRAGMENT.sub(" ", blob)
+    cleaned = re.sub(r"\s*[—–]\s*[—–]\s*", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.strip(" ;,—–-")
+
+
 _UNCAST_FIGURE = re.compile(
     r"(?i)\b(?:the face of the famous novelist|famous novelist|"
     r"imagined elderly man(?: with glasses)?|elderly man(?: with glasses)?|"
@@ -12523,10 +12626,16 @@ def _redraw_correction(
     instructions = []
     framed = action
     if identities:
+        supporting = action_supporting_figures(framed, action, setting)
         if staged_figure_count(framed):
             instructions.append(
                 "show exactly the specified named people once each, "
                 "plus only figures the action stages"
+            )
+        elif supporting:
+            instructions.append(
+                "show exactly the specified named people once each, "
+                "plus the unnamed supporting figures described in the action: " + supporting
             )
         elif wide_public_shot(
             ShotDecision(action=action, setting=setting), f"{action} {setting}", setting
@@ -12838,7 +12947,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     _sync_shot_framing(state, spec)
     shot = camera_view(spec.shot_decision or shot)
     tags, neutral = drawing_references(state, shot)
-    visible_action = _drawable_scene_text(neutral(shot.action), spec.action)
+    planned_action = neutral(spec.action) or spec.action
+    visible_action = _drawable_scene_text(neutral(shot.action), planned_action)
+    visible_action = _preserve_action_clause(visible_action, planned_action)
     if _fragment_of_planned_action(visible_action, spec.action):
         visible_action = spec.action
     parts = [style]
@@ -12921,11 +13032,17 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         drawn_action = _blank_paper_wording(drawn_action)
         drawn_setting = _blank_paper_wording(drawn_setting)
     drawn_action = _one_scene_action(drawn_action)
-    drawn_action = _drawable_scene_text(drawn_action, spec.action)
+    drawn_action = _drawable_scene_text(neutral(drawn_action), neutral(spec.action) or spec.action)
+    drawn_action = _strip_negation_fragments(drawn_action) or drawn_action
+    drawn_action = _preserve_action_clause(
+        drawn_action, neutral(spec.action) or spec.action or drawn_action
+    )
     if _fragment_of_planned_action(drawn_action, spec.action):
         drawn_action = spec.action
     if grounding.keep_planned_visible_action(spec.action, drawn_action):
         drawn_action = spec.action
+    drawn_action = _strip_negation_fragments(neutral(drawn_action)) or drawn_action
+    drawn_action = _preserve_action_clause(drawn_action, planned_action or drawn_action)
     drawn_setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
     if _tight_close_shot(spec):
@@ -12942,6 +13059,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         _strip_uncast_tags_and_absence(drawn_action, _uncast_person_labels(state, spec), shot)
         or drawn_action
     )
+    drawn_action = _strip_negation_fragments(drawn_action) or drawn_action
     drawn_action = _restore_action_subjects(drawn_action, shot, tags)
     drawn_action = _neutralize_possessive_refs(drawn_action, state, shot)
     drawn_setting = _neutralize_possessive_refs(drawn_setting, state, shot)
@@ -12954,8 +13072,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
     setting = _drawable_scene_text(visual_text(neutral(setting)), spec.setting_ref, setting=True)
     action = _drawable_scene_text(
-        visual_text(neutral(_camera_action(spec, camera_shot))), spec.action
+        visual_text(neutral(_camera_action(spec, camera_shot))), planned_action
     )
+    action = _preserve_action_clause(action, planned_action or action)
     if _tight_close_shot(spec):
         setting = _strip_closeup_inventory(setting, action) or setting
         if _paper_closeup_shot(spec):
@@ -12969,14 +13088,18 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if len(shot.people) == 1:
         action = _preserve_action_clause(
             _strip_uncast_from_action(state, spec, action),
-            spec.action or action,
+            planned_action or action,
         )
     action = _strip_off_panel_clauses(action) or action
     action = (
         _strip_uncast_tags_and_absence(action, _uncast_person_labels(state, spec), shot) or action
     )
+    action = _strip_negation_fragments(action) or action
     action = _restore_action_subjects(action, shot, tags)
-    action = _preserve_action_clause(action, spec.action or action)
+    action = _preserve_action_clause(action, planned_action or action)
+    if shot.people and _collapsed_action_prose(action) and planned_action:
+        if not _collapsed_action_prose(planned_action):
+            action = planned_action
     action = _keep_stated_key_props(action, spec)
     drawn_action = _keep_stated_key_props(drawn_action, spec)
     empty_cast = not shot.people
@@ -13137,9 +13260,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             or bool(_BED_CHILD_ACTION.search(bed_blob))
         )
     )
+    scene_blob = (
+        f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
+        f"{shot.setting or ''} {setting} {action}"
+    )
     if (
         len(shot.people) == 1
-        and re.search(r"(?i)\bbed\b|床", prompt_blob)
+        and _BED_SCENE.search(scene_blob)
         and _EMPTY_BED_RULE not in parts
         and not bed_occupant
     ):
@@ -14159,6 +14286,12 @@ async def _review_image(
         _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
         spec.action if spec is not None else "",
     )
+    supporting = action_supporting_figures(
+        action,
+        setting,
+        _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
+        spec.action if spec is not None else "",
+    )
     if extras:
         characters_line += (
             f"; distant unnamed background {extras} described by the action are allowed"
@@ -14166,6 +14299,14 @@ async def _review_image(
         characters_line += (
             "; unnamed background workers, movers, passersby, servants, or crowd "
             "staged by the action are authorized and are not extra cast"
+        )
+    if supporting:
+        characters_line += (
+            "; unnamed supporting figures described in the action may appear: " + supporting
+        )
+        characters_line += (
+            "; classmates, students, companions, guests, and other action-named "
+            "supporting figures are authorized even when foreground or focal"
         )
     messages = [
         {"role": "system", "content": REVIEW_SYSTEM_PROMPT},
@@ -14274,15 +14415,23 @@ def _usable_english_scene_text(text: str) -> bool:
     return _english_visual_text(blob) and not _truncated_visual_clause(blob)
 
 
+def _usable_english_action_text(text: str) -> bool:
+    return _usable_english_scene_text(text) and not _collapsed_action_prose(text)
+
+
 async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
     """Ask the chat model to rewrite leftover CJK before T2I prompt assembly."""
     shot = spec.shot_decision
     action = (shot.action if shot and shot.grounded else spec.action) or ""
     setting = (shot.setting if shot and shot.grounded else spec.setting_ref) or ""
-    local_action = _drawable_scene_text(action, spec.action)
+    planned_action = spec.action
+    local_action = _drawable_scene_text(action, planned_action)
+    if local_action and _collapsed_action_prose(local_action) and planned_action:
+        if not _collapsed_action_prose(planned_action):
+            local_action = planned_action
     local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
     action_ready = (not action) or (
-        _usable_english_scene_text(local_action)
+        _usable_english_action_text(local_action)
         and not (_CJK_RUN.search(action) and not local_action)
     )
     setting_ready = (not setting) or (
@@ -14312,7 +14461,7 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
                         {
                             "action": action,
                             "setting": setting,
-                            "english_action": spec.action,
+                            "english_action": planned_action,
                             "english_setting": spec.setting_ref,
                         },
                         ensure_ascii=False,
@@ -14333,7 +14482,7 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
         return spec
     english_action = _normalize_t2i_punctuation(coerce_str((payload or {}).get("action")).strip())
     english_setting = _normalize_t2i_punctuation(coerce_str((payload or {}).get("setting")).strip())
-    if not _usable_english_scene_text(english_action) or (
+    if not _usable_english_action_text(english_action) or (
         setting and not _usable_english_scene_text(english_setting)
     ):
         try:
@@ -14347,18 +14496,22 @@ async def _translate_cjk_for_prompt(chat, spec: PagePanelSpec) -> PagePanelSpec:
             retry_setting = _normalize_t2i_punctuation(
                 coerce_str((payload or {}).get("setting")).strip()
             )
-            if _usable_english_scene_text(retry_action):
+            if _usable_english_action_text(retry_action):
                 english_action = retry_action
             if _usable_english_scene_text(retry_setting):
                 english_setting = retry_setting
         except Exception:  # noqa: BLE001 — keep the first rewrite or local fallback
             pass
     drawn = spec.model_copy(deep=True)
-    if _usable_english_scene_text(english_action):
+    if _usable_english_action_text(english_action):
         if drawn.shot_decision is not None:
             drawn.shot_decision.action = english_action
         drawn.action = english_action
-    elif local_action and _english_visual_text(local_action):
+    elif (
+        local_action
+        and _english_visual_text(local_action)
+        and not _collapsed_action_prose(local_action)
+    ):
         if drawn.shot_decision is not None:
             drawn.shot_decision.action = local_action
         drawn.action = local_action
@@ -17322,7 +17475,9 @@ async def _compare_art(
         for person in report.visible_people
         if not is_reflection(person) and not _inventory_name(person.name, camera, state)
     ]
+    extras_blob = f"{camera.action} {camera.setting} {spec.action}"
     background_action = action_background_extras(camera.action, camera.setting, spec.action)
+    supporting_action = action_supporting_figures(camera.action, camera.setting, spec.action)
     atmosphere_only = bool(
         extras
         and (
@@ -17330,10 +17485,16 @@ async def _compare_art(
             or (
                 background_action
                 and all(
+                    is_distant_atmosphere(person) or is_action_background_extra(person, extras_blob)
+                    for person in extras
+                )
+            )
+            or (
+                supporting_action
+                and all(
                     is_distant_atmosphere(person)
-                    or is_action_background_extra(
-                        person, f"{camera.action} {camera.setting} {spec.action}"
-                    )
+                    or is_action_background_extra(person, extras_blob)
+                    or is_action_supporting_figure(person, extras_blob)
                     for person in extras
                 )
             )
@@ -17395,6 +17556,13 @@ async def _compare_art(
         and not (
             action_background_extras(camera.action, camera.setting, spec.action)
             and authorized_background_defect(
+                defect,
+                " ".join(part for part in (camera.action, camera.setting, spec.action) if part),
+            )
+        )
+        and not (
+            action_supporting_figures(camera.action, camera.setting, spec.action)
+            and authorized_supporting_defect(
                 defect,
                 " ".join(part for part in (camera.action, camera.setting, spec.action) if part),
             )
@@ -17481,9 +17649,10 @@ async def _compare_art(
         extras_blob = " ".join(
             part for part in (camera.action, camera.setting, spec.action) if part
         )
-        if (public_wide or background_action) and all(
+        if (public_wide or background_action or supporting_action) and all(
             atmosphere_defect(defect)
             or authorized_background_defect(defect, extras_blob)
+            or authorized_supporting_defect(defect, extras_blob)
             or _omitted_source_prop(defect, camera)
             or _indecipherable_mark_defect(defect)
             for defect in raw_defects
