@@ -310,8 +310,8 @@ _STAGED_FIGURE = re.compile(
     r"|人影|身影|剪影"
 )
 _ACTION_BACKGROUND_EXTRAS = re.compile(
-    r"(?i)\b(?:movers?|moving cart|moving van|being carried|servants|passers[- ]?by|"
-    r"crowd|workers?|passengers?|bystanders?|onlookers?)\b"
+    r"(?i)\b(?:movers?|moving cart|moving van|moving workers?|being carried|servants|"
+    r"passers[- ]?by|crowd|workers?|passengers?|bystanders?|onlookers?)\b"
     r"|搬运夫|搬运|仆人们|路人|人群|工人|乘客"
 )
 _BACKGROUND_EXTRA_LABELS = (
@@ -350,9 +350,15 @@ _FOREGROUND_EXTRA = re.compile(
 _ATMOSPHERE_DEFECT = re.compile(
     r"(?i)\b(?:distant|background|crowd|passers[- ]?by|commuters?|atmosphere|"
     r"extra (?:people|figures|persons|offscreen persons)|"
-    r"unnamed (?:people|figures|men|women|persons|passers[- ]?by)|"
-    r"offscreen (?:woman|man|person|figure)|back of the (?:van|cart)|mover)\b"
-    r"|远处|背景|路人|人群|无名"
+    r"unnamed (?:people|figures|men|women|persons|passers[- ]?by|workers?)|"
+    r"offscreen (?:woman|man|person|figure|workers?)|back of the (?:van|cart)|"
+    r"movers?|moving workers?|workers?)\b"
+    r"|远处|背景|路人|人群|无名|搬运|工人"
+)
+_AUTHORIZED_BACKGROUND_DEFECT = re.compile(
+    r"(?i)\b(?:movers?|moving workers?|workers?|unnamed background|"
+    r"offscreen/?extra workers?|extra workers?|background workers?)\b"
+    r"|搬运|工人"
 )
 _UNNAMED_GROUP = re.compile(
     r"(?i)\b(?:unnamed|anonymous|unknown)\b.{0,32}\b(?:men|women|people|persons|"
@@ -395,6 +401,14 @@ def is_distant_atmosphere(person: VisiblePerson) -> bool:
 
 def atmosphere_defect(defect: str) -> bool:
     return bool(_ATMOSPHERE_DEFECT.search(defect or ""))
+
+
+def authorized_background_defect(defect: str, action: str = "") -> bool:
+    """True when a defect only complains about action-authorized background extras."""
+    if not action_background_extras(action):
+        return False
+    blob = defect or ""
+    return bool(atmosphere_defect(blob) or _AUTHORIZED_BACKGROUND_DEFECT.search(blob))
 
 
 def stage_claim_defect(defect: str) -> bool:
@@ -548,7 +562,17 @@ def inventory_issues(
     """Record the cause at each failed check, never infer it from defect prose."""
     if categories is None:
         categories = set()
+    extras_action = " ".join(part for part in (action, shot.action, shot.setting) if part)
     defects = [defect for defect in inspection.defects if not _self_accepting_defect(defect)]
+    if action_background_extras(extras_action):
+        defects = [
+            defect for defect in defects if not authorized_background_defect(defect, extras_action)
+        ]
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if not authorized_background_defect(defect, extras_action)
+        ]
     empty_cast = not shot.people
     hands_crop = hands_only_shot(action, shot.action, shot.setting)
     if partial_edge_reach(action, shot.action, shot.setting) or hands_crop:
@@ -578,7 +602,7 @@ def inventory_issues(
         if public_wide and is_distant_atmosphere(person):
             atmosphere.append(person)
             continue
-        if is_action_background_extra(person, f"{action} {shot.action} {shot.setting}"):
+        if is_action_background_extra(person, extras_action):
             atmosphere.append(person)
             continue
         label = person.name.strip().casefold()
@@ -619,16 +643,29 @@ def inventory_issues(
         or len(unnamed) > allowed
         or missing_body
     )
+    background_authorized = bool(action_background_extras(action, shot.action, shot.setting))
     atmosphere_only = (
-        (public_wide or bool(action_background_extras(action, shot.action, shot.setting)))
+        (public_wide or background_authorized)
         and not presence_mismatch
         and seen.keys() == shot.people.keys()
-        and bool(atmosphere)
+        and (bool(atmosphere) or background_authorized)
         and not unnamed
         and not outsiders
     )
+    if background_authorized and seen.keys() == shot.people.keys() and not outsiders:
+        atmosphere_only = True
+        inspection.cast_supported = True
+        inspection.people_match = True
     if atmosphere_only:
         defects = [defect for defect in defects if not atmosphere_defect(defect)]
+        inspection.defects = [
+            defect
+            for defect in inspection.defects
+            if not atmosphere_defect(defect)
+            and not authorized_background_defect(defect, extras_action)
+        ]
+        if not inspection.defects:
+            inspection.observations_match = True
     issues = list(defects)
     if defects:
         categories.add("inspection_defects_present")

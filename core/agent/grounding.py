@@ -3121,15 +3121,20 @@ _OFFSCREEN_NOUN = re.compile(
     r"(?i)\b(?:handwriting|letters?|notes?|voice-?overs?|voices?|narrations?|"
     r"narrators?|manuscripts?|words|scripts?|memories|recollections|"
     r"doors?|doorways?|apartments?|rooms?|envelopes?|hall(?:way)?s?|"
-    r"houses?|homes?|stud(?:y|ies)|offices?|windows?|keys?)\b"
-    r"|笔迹|手稿|旁白|画外音|来信|门|房间|公寓|信封|走廊"
+    r"houses?|homes?|stud(?:y|ies)|offices?|windows?|keys?|"
+    r"desks?|flats?|servants?|maids?|butlers?)\b"
+    r"|笔迹|手稿|旁白|画外音|来信|门|房间|公寓|信封|走廊|书桌|仆人"
 )
 _ABSENCE_CLAUSE = re.compile(
     r"(?i)\b(?:is not yet visible|are not yet visible|not yet visible|"
     r"has not yet appeared|have not yet appeared|yet to appear|not yet arrived|"
     r"still unseen|is not visible|are not visible|not visible|remains off-panel|"
     r"remain off-panel|off-panel|offscreen|off-screen|not in frame|out of frame|"
-    r"behind (?:his|her|their) closed door|not present|off-frame|off frame)\b"
+    r"behind (?:his|her|their) closed door|not present|off-frame|off frame|"
+    r"does not appear|do not appear|doesn't appear|don't appear|"
+    r"did not appear|didn't appear|is absent|are absent|absent from (?:the )?(?:frame|shot|panel)|"
+    r"not shown|never appears?)\b"
+    r"|不出镜|不出现|未出现|不在画面中|未露面|不在场"
 )
 _POSSESSIVE_ACTING = re.compile(
     r"(?i)\b(?:moves?|moving|writes?|writing|lit|glow(?:s|ing)?|rests?|"
@@ -3143,8 +3148,9 @@ _POSSESSIVE_SKIP = re.compile(
 _POSSESSIVE_RELATION = re.compile(
     r"(?i)\b(?:servants?|maids?|butlers?|apartments?|doors?|doorways?|"
     r"rooms?|houses?|homes?|bags?|hall(?:way)?s?|corridors?|windows?|"
-    r"neighbou?rs?|letters?|handwriting|voices?)\b"
-    r"|仆人|公寓|门|房间|袋|走廊|邻居"
+    r"neighbou?rs?|letters?|handwriting|voices?|desks?|stud(?:y|ies)|"
+    r"flats?)\b"
+    r"|仆人|公寓|门|房间|袋|走廊|邻居|书桌"
 )
 _POSSESSIVE_PHRASE_END = re.compile(r"[,;，；]| \b(?:and|while|as|who|which|with)\b ")
 

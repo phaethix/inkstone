@@ -422,7 +422,12 @@ def test_letter_closeup_keeps_reading_eyes_and_uses_abstract_ink(tmp_path):
     assert "blank" in lowered and "paper" in lowered
     assert "zero handwriting" in lowered or "no handwriting" in lowered
     assert "cursive handwriting" not in lowered
-    assert "zero latin" in lowered or "no readable words" in lowered or "zero letters" in lowered
+    assert (
+        "zero latin" in lowered
+        or "no readable words" in lowered
+        or "zero letters" in lowered
+        or "zero printed letters" in lowered
+    )
 
     state.panels.append(
         PanelArt(

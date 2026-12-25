@@ -316,7 +316,14 @@ def test_reviewer_allows_decorative_cursive_and_calendar_shots_hide_numbers(tmp_
         shot="extreme_close",
     )
     letter_prompt = tools.panel_prompt(state, letter).casefold()
-    assert "cursive" in letter_prompt or "visible dark ink" in letter_prompt
+    assert (
+        "cursive" in letter_prompt
+        or "visible dark ink" in letter_prompt
+        or "blank unruled cream paper" in letter_prompt
+        or "zero ink lines" in letter_prompt
+        or "unmarked paper" in letter_prompt
+        or "zero handwriting" in letter_prompt
+    )
     judge = _Judge(
         people=[dict(name=NOVELIST, apparent_stage="adult", apparent_age=41)],
         review={

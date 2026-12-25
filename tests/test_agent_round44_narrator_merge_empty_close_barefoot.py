@@ -83,7 +83,8 @@ LETTER_SETTING = "the writing table, candle, curtained window"
 BED_ACTION = "The stranger woman sits rigid in a hard chair beside the bed"
 BAREFOOT_ACTION = "the girl stands in the cold hall, bare feet cramped and blue from cold"
 UNREADABLE_PAPER = (
-    "blank or faint unreadable ink texture only, no legible letters, words, or cursive script"
+    "plain blank unruled cream paper with an empty clean surface, "
+    "zero handwriting, zero ink lines, zero printed letters"
 )
 UNDIVIDED = "single undivided frame, no split-screen, no multi-panel collage"
 EMPTY_BED = (
