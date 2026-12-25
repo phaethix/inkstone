@@ -424,7 +424,11 @@ def test_letter_page_action_is_not_replaced_by_quoted_deathbed_narration(tmp_pat
     assert "letter" in lowered or "page" in lowered
     assert "blank" in lowered and "paper" in lowered
     assert "zero handwriting" in lowered or "no handwriting" in lowered
-    assert "cursive" in lowered
+    assert (
+        "cursive" in lowered
+        or "zero ink lines" in lowered
+        or "blank unruled cream paper" in lowered
+    )
 
 
 def test_reported_speech_extras_stay_out_and_elderly_servant_is_elder(tmp_path):

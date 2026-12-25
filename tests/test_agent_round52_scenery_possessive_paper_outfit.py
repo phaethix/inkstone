@@ -67,9 +67,8 @@ NO_PEOPLE_CUES = (
     "keep faces out of frame",
 )
 BLANK_CREAM = (
-    "blank cream paper with faint out-of-focus ink texture only, "
-    "zero letters, words, or handwriting; blank unruled cream paper, "
-    "zero cursive script, zero ink lines"
+    "plain blank unruled cream paper with an empty clean surface, "
+    "zero handwriting, zero ink lines, zero printed letters"
 )
 
 
@@ -548,8 +547,9 @@ def test_blank_paper_clause_is_idempotent_across_redraws(tmp_path):
     rewritten = tools._blank_unlettered_paper_action(LETTER_CLOSEUP)
     again = tools._blank_unlettered_paper_action(rewritten)
     assert again == rewritten
-    assert rewritten.casefold().count("blank cream paper") == 1
+    assert rewritten.casefold().count("blank unruled cream paper") == 1
     assert BLANK_CREAM in rewritten or "blank" in rewritten.casefold()
+    assert "faint out-of-focus" not in rewritten.casefold()
 
 
 def test_adult_past_outfit_falls_back_when_stage_outfit_missing(tmp_path):
@@ -745,10 +745,8 @@ def test_final_prompt_sanitizer_drops_empty_segments_and_duplicate_clauses():
         "keep every surface free of readable marks, , no readable words"
     )
     sanitized = tools._finalize_t2i_prompt(duplicated)
-    assert (
-        sanitized.casefold().count("blank cream paper with faint out-of-focus ink texture only")
-        == 1
-    )
+    assert "faint out-of-focus" not in sanitized.casefold()
+    assert sanitized.casefold().count("plain blank unruled cream paper") == 1
     assert ", ," not in sanitized
     assert "; ;" not in sanitized
 

@@ -62,8 +62,8 @@ PERIOD_SPORT_REWRITE = (
     "period early-1900s tailored light wool outing jacket over a waistcoat, white shirt, and tie"
 )
 BLANK_CREAM_PAPER = (
-    "blank cream paper with faint out-of-focus ink texture only, "
-    "zero letters, words, or handwriting"
+    "plain blank unruled cream paper with an empty clean surface, "
+    "zero handwriting, zero ink lines, zero printed letters"
 )
 NOVELIST_OUTFIT = "a dark wool overcoat over a white shirt and a dark cravat"
 

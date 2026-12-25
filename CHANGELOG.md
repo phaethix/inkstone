@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Medium character shots keep faces and outfits, absent or unmentioned
+  people leave `sd.people`, off-panel clauses stay out of the image prompt,
+  authorized background workers pass review, and blank letter paper no
+  longer asks for ink texture.** A `medium shot` or `wide shot` with a
+  full-body action such as dragging a carpet is not rewritten as
+  `hands only` just because the action names an `arm`. Dropped
+  `person A` / `person B` subjects are restored. Explicit absence
+  (`does not appear`, `不出镜`) and possessive place mentions
+  (`person C's open doorway`) drop that person from `sd.people` and from
+  the visual prompt. A solo close-up keeps only the people the action
+  actually stages. `off-panel` / `画外` clauses are stripped from the
+  image prompt while captions stay. Review accepts unnamed movers or
+  workers when the action stages them. Blank letter close-ups emit one
+  clean `plain blank unruled cream paper` constraint with no faint ink
+  texture.
 - **Scenery shots drop leftover cast, prompt and review share one depicted
   cast, solo close-up settings stay environmental, and hair is not stored as
   an outfit.** Empty-frame, no-people, and prop-only shots clear

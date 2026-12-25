@@ -463,7 +463,7 @@ def test_letter_manuscript_closeup_forbids_cursive_and_handwriting(tmp_path):
     assert tools._blank_paper_mode(panel) is True
     assert "blank" in lowered and "paper" in lowered
     assert "zero handwriting" in lowered or "no handwriting" in lowered
-    assert "cursive" in lowered
+    assert "zero ink lines" in lowered or "cursive" in lowered
     assert "never blank paper" not in lowered
     assert "visible dark ink cursive" not in lowered
     assert "abstract illegible dark ink lines suggesting handwriting" not in lowered
