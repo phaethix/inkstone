@@ -1637,6 +1637,27 @@ def has_unplanned_text(text: str, readable: list[str], required: set[str]) -> bo
         ):
             continue
         quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", clause)
+        if (
+            not quoted
+            and not readable
+            and re.search(r"(?i)\breadable-looking\b", clause)
+            and not re.search(
+                r"(?i)\b(?:legible|caption|inscription|sentence|text reads|words read)\b"
+                r"|写着|清晰的文字",
+                clause,
+            )
+        ):
+            continue
+        if (
+            not quoted
+            and not readable
+            and re.search(
+                r"(?i)\b(?:door\s+plate|nameplate|plaque|door\s+edge|door\s+handle|hardware)\b",
+                clause,
+            )
+            and re.search(r"(?i)\b(?:faint|small|tiny|readable-looking|blank)\b", clause)
+        ):
+            continue
         if not quoted and not readable:
             return True
         lines.extend(quoted)

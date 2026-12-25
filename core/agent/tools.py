@@ -1205,6 +1205,13 @@ _PERSON_STAGE_TAG = re.compile(r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b
 _FIXTURE_RULE = _WORDLESS_RULE
 _PUBLIC_SIGN_RULE = "plain unadorned surfaces"
 _COLOR_LOCK = "full-color comic art, consistent warm color palette"
+_COLD_NIGHT_COLOR_LOCK = (
+    "full-color comic art, cold dim dark winter-night lighting, cool blue-grey shadow palette"
+)
+_COLD_DARK_NIGHT_RE = re.compile(
+    r"(?i)\b(?:freezing|frozen|winter\s+night|january\s+night|cold\s+night|"
+    r"icy\s+night|cold,\s*(?:dark|hard))\b|寒夜|严冬|冰冷.{0,12}(?:夜|走廊|地板)|冻僵"
+)
 _MONOCHROME_STYLE = re.compile(
     r"(?i)\b(?:black[- ]and[- ]white|monochrome|grayscale|greyscale|pencil sketch)\b"
 )
@@ -7512,12 +7519,39 @@ def _cast_name_is_narrator_clone(state: AgentState, name: str) -> bool:
     return folded in aliases and folded != "女孩"
 
 
+_YOUNG_NARRATOR_ROLE_RE = re.compile(
+    r"(?i)(?:\b(?:young|teen(?:age)?|child|girl|schoolgirl|(?:13|thirteen)-year-old)\b|"
+    r"十三岁|少女|女孩|年少|小女儿)"
+)
+
+
+def _is_co_cast_young_narrator_row(state: AgentState, name: str, narrator: str) -> bool:
+    """True when a separate youth bible row explicitly describes the young narrator."""
+    if not name or name == narrator or grounding.classmate_name(name):
+        return False
+    row = bible_row(state, name)
+    if row is None or (row.gender or "").strip() == "male":
+        return False
+    blob = f"{row.name} {row.role}"
+    if re.search(r"(?i)\b(?:mother|widow|parent|son|boy)\b|母亲|寡妇|妈妈|儿子|男孩", blob):
+        return False
+    return bool(
+        re.search(r"(?i)\bnarrator\b|叙述者", row.role or "")
+        and _YOUNG_NARRATOR_ROLE_RE.search(blob)
+    )
+
+
 def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     """Two narrator clones never share one resolved_cast / sd.people frame."""
     shot = spec.shot_decision
     if shot is None or not shot.people:
         return False
+    narrator = grounding._narrator_bible_name(state)
     clones = [name for name in list(shot.people) if _cast_name_is_narrator_clone(state, name)]
+    if narrator and narrator in shot.people:
+        for name in list(shot.people):
+            if name not in clones and _is_co_cast_young_narrator_row(state, name, narrator):
+                clones.append(name)
     if not clones:
         return False
     narrator = grounding._narrator_bible_name(state)
@@ -7535,7 +7569,20 @@ def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> boo
     for name in clones:
         if name == keep:
             continue
-        shot.people.pop(name, None)
+        dropped = shot.people.pop(name, None)
+        if (
+            dropped is not None
+            and dropped.stage in {"child", "teen"}
+            and shot.people[keep].stage in {"", "adult"}
+            and any(
+                (raw or "").partition("@")[0] == name
+                and (raw or "").partition("@")[2] in {"child", "teen"}
+                for raw in (spec.characters or ())
+            )
+        ):
+            shot.people[keep].stage = dropped.stage
+            if dropped.outfit and not shot.people[keep].outfit:
+                shot.people[keep].outfit = dropped.outfit
         changed = True
         if shot.binding is not None:
             shot.binding.subjects = [
@@ -7553,7 +7600,7 @@ def _collapse_narrator_clone_cast(state: AgentState, spec: PagePanelSpec) -> boo
             seen = set()
             for raw in spec.characters:
                 base, _, stage = (raw or "").partition("@")
-                if _cast_name_is_narrator_clone(state, base):
+                if base in clones or _cast_name_is_narrator_clone(state, base):
                     base = keep
                 token = f"{base}@{stage}" if stage else base
                 if base in seen:
@@ -11970,11 +12017,21 @@ def _readable_strings(lines: list[str] | None) -> list[str]:
 
 
 def _indecipherable_mark_defect(defect: str) -> bool:
-    """Indecipherable marks are compliant unlettered art, not readable text."""
+    """Indecipherable marks or tiny faint hardware/door-plate marks without legible words."""
     text = defect or ""
-    if not _MARK_DESCRIPTION_RE.search(text):
+    faint_fixture = bool(
+        re.search(r"(?i)\breadable-looking\b", text)
+        and (
+            re.search(
+                r"(?i)\b(?:door\s+plate|nameplate|plaque|door\s+edge|door\s+handle|hardware|label|plate)\b",
+                text,
+            )
+            or re.search(r"(?i)\b(?:faint|small|tiny)\b", text)
+        )
+    )
+    if not _MARK_DESCRIPTION_RE.search(text) and not faint_fixture:
         return False
-    if not re.search(r"(?i)readable|lettering|text|characters|文字|可读", text):
+    if not re.search(r"(?i)readable|lettering|text|characters|label|plate|文字|可读", text):
         return False
     quoted = re.findall(r"""["“「']([^"”」']+)["”」']""", text)
     if any(_readable_strings([item]) for item in quoted):
@@ -12246,12 +12303,13 @@ _INDOOR_OUTFIT = (
 )
 
 
-def _with_color_lock(style: str) -> str:
+def _with_color_lock(style: str, *, scene: str = "") -> str:
     """Keep color panels in one palette unless the style asks for monochrome."""
     text = (style or "").strip()
     if not text or _MONOCHROME_STYLE.search(text) or re.search(r"(?i)full[- ]color", text):
         return text
-    return f"{text}, {_COLOR_LOCK}"
+    lock = _COLD_NIGHT_COLOR_LOCK if _COLD_DARK_NIGHT_RE.search(scene or "") else _COLOR_LOCK
+    return f"{text}, {lock}"
 
 
 def _sanitize_style_guide(text: str) -> str:
@@ -13647,9 +13705,20 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     lettering stays a later step; diegetic handwriting is not suppressed.
     """
     parts: list[str] = []
+    scene_lighting_blob = " ".join(
+        part
+        for part in (
+            spec.setting_ref,
+            spec.action,
+            spec.shot_decision.setting if spec.shot_decision else "",
+            spec.shot_decision.action if spec.shot_decision else "",
+        )
+        if part
+    )
     style = _with_color_lock(
         _sanitize_style_guide(_art_only(state.style_guide))
-        or "clean black ink line art, soft cel shading, flat colors, single cinematic scene"
+        or "clean black ink line art, soft cel shading, flat colors, single cinematic scene",
+        scene=scene_lighting_blob,
     )
     if spec.shot_decision and spec.shot_decision.grounded:
         return _grounded_prompt(state, spec, style)
@@ -13843,13 +13912,41 @@ def _extreme_wide_shot(
     return False
 
 
+_EXTREME_WIDE_OUTFIT_NITPICK_RE = re.compile(
+    r"(?i)(?:visible outfit contradicts|"
+    r"(?:conflicts? with|contradicts?|does not match|differs? from)\s+the\s+stated\s+outfit|"
+    r"(?:non-uniform|extra|added|adding\s+a)\s+(?:outer\s+)?(?:jacket|coat|cardigan|layer)|"
+    r"outer\s+(?:jacket|coat)\s+layer)"
+)
+_BLATANT_ANACHRONISM_DEFECT_RE = re.compile(
+    r"(?i)\b(?:hoodie|sneakers?|athleisure|jeans|denim|t-shirt|tee|streetwear|"
+    r"modern\s+sportswear|kimono|hanfu|qipao|cheongsam|ballgown|evening\s+gown)\b"
+)
+
+
+def _extreme_wide_minor_outfit_defect(defect: str) -> bool:
+    """True for minor outer-layer/outfit wording nitpicks on distant extreme-wide figures."""
+    text = defect or ""
+    if not _EXTREME_WIDE_OUTFIT_NITPICK_RE.search(text):
+        return False
+    return not _BLATANT_ANACHRONISM_DEFECT_RE.search(text)
+
+
 def _extreme_wide_outfit_blatant(stated: str, observed: str) -> bool:
     """Fine wardrobe drift is invisible on a small distant figure; a gown or loud color is not."""
     stated_blob = stated or ""
     observed_blob = observed or ""
-    if _OUTER_GARMENT.search(stated_blob) and _DRESS_GARMENT.search(observed_blob):
+    if (
+        _OUTER_GARMENT.search(stated_blob)
+        and _DRESS_GARMENT.search(observed_blob)
+        and not _OUTER_GARMENT.search(observed_blob)
+    ):
         return True
-    if _DRESS_GARMENT.search(stated_blob) and _OUTER_GARMENT.search(observed_blob):
+    if (
+        _DRESS_GARMENT.search(stated_blob)
+        and _OUTER_GARMENT.search(observed_blob)
+        and not _DRESS_GARMENT.search(observed_blob)
+    ):
         return True
     if _LOUD_COLOR.search(observed_blob) and not _LOUD_COLOR.search(stated_blob):
         return True
@@ -13871,9 +13968,15 @@ def _look_lock_issues(
     """Reject hair-color drift and anachronistic or wrong-culture wardrobe."""
     issues: list[str] = []
     seen: dict[str, VisiblePerson] = {}
+    explicit_look_keys = {
+        _inventory_name(person.name, shot, state) for person in visible if not is_reflection(person)
+    }
+    explicit_look_keys.discard(None)
     for person in visible:
+        if is_reflection(person):
+            continue
         key = _inventory_name(person.name, shot, state)
-        if key is None and len(shot.people) == 1:
+        if key is None and len(shot.people) == 1 and not explicit_look_keys and len(visible) == 1:
             key = next(iter(shot.people))
         if key:
             seen[key] = person
@@ -18085,7 +18188,8 @@ async def _compare_art(
         )
         and not (
             _extreme_wide_shot(state, camera, spec)
-            and "visible outfit contradicts" in (defect or "").casefold()
+            and _extreme_wide_minor_outfit_defect(defect)
+            and report.appearance_consistent is not False
             and not _extreme_wide_outfit_blatant(
                 next((person.outfit for person in camera.people.values() if person.outfit), ""),
                 next((person.outfit for person in report.visible_people if person.outfit), ""),
@@ -18123,6 +18227,17 @@ async def _compare_art(
                 report.action_consistent = True
         if all(_indecipherable_mark_defect(defect) for defect in raw_defects):
             inspection.observations_match = True
+        if (
+            _extreme_wide_shot(state, camera, spec)
+            and report.appearance_consistent is not False
+            and not _extreme_wide_outfit_blatant(
+                next((person.outfit for person in camera.people.values() if person.outfit), ""),
+                next((person.outfit for person in report.visible_people if person.outfit), ""),
+            )
+            and all(_extreme_wide_minor_outfit_defect(defect) for defect in raw_defects)
+        ):
+            inspection.observations_match = True
+            inspection.people_match = True
         if raw_defects and all(micro_detail_review_noise(defect) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
@@ -18382,9 +18497,22 @@ async def _compare_art(
         issues.append("wrong handwriting script")
     known_life = any(person.stage or person.age is not None for person in camera.people.values())
     if known_life:
+        explicit_stage_keys = {
+            _inventory_name(person.name, camera, state)
+            for person in report.visible_people
+            if not is_reflection(person)
+        }
+        explicit_stage_keys.discard(None)
         for visible in report.visible_people:
+            if is_reflection(visible):
+                continue
             key = _inventory_name(visible.name, camera, state)
-            if key is None and len(camera.people) == 1:
+            if (
+                key is None
+                and len(camera.people) == 1
+                and not explicit_stage_keys
+                and len(report.visible_people) == 1
+            ):
                 key = next(iter(camera.people))
             if key is None or key not in camera.people:
                 continue
@@ -18446,15 +18574,11 @@ async def _compare_art(
         stated = stated_seen
         observed = observed_seen
         if not _extreme_wide_outfit_blatant(stated, observed):
-            issues[:] = [
-                issue for issue in issues if "visible outfit contradicts" not in issue.casefold()
-            ]
-            if report.note and "visible outfit contradicts" in report.note.casefold():
+            issues[:] = [issue for issue in issues if not _extreme_wide_minor_outfit_defect(issue)]
+            if report.note and _extreme_wide_minor_outfit_defect(report.note):
                 report.note = ""
             report.issues = [
-                issue
-                for issue in report.issues
-                if "visible outfit contradicts" not in issue.casefold()
+                issue for issue in report.issues if not _extreme_wide_minor_outfit_defect(issue)
             ]
     if report.age_consistent is False and numeric_age_reject_is_spurious(
         camera, report.visible_people, state=state
