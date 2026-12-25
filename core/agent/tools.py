@@ -2593,6 +2593,40 @@ def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") ->
     return text.strip(" .")
 
 
+_INDOOR_CORRIDOR_RE = re.compile(
+    r"(?i)\b(?:apartment\s+corridor|corridor|hallway|stairwell|staircase|landing|"
+    r"foyer|living\s+room|bedroom|study|parlour|parlor|dining\s+room|"
+    r"apartment\s+interior|indoors?)\b"
+)
+_OUTDOOR_VEHICLE_VIEW_RE = re.compile(
+    r"(?i)\b(?:through\s+(?:the\s+|a\s+)?window|outside\s+the\s+window|"
+    r"on\s+the\s+street|street\s+below|curbside|in\s+front\s+of\s+the\s+building|"
+    r"outside\s+the\s+building|in\s+the\s+courtyard)\b"
+)
+_INDOOR_MOTOR_VEHICLE_AND_RE = re.compile(
+    r"(?i)\b(?:a|an|the|one)\s+(?:modern\s+)?(?:moving|delivery|cargo|box)\s+"
+    r"(?:van|truck|lorry)\s+and\s+"
+)
+_INDOOR_MOTOR_VEHICLE_RE = re.compile(
+    r"(?i)\b(?:a|an|the|one)\s+(?:modern\s+)?(?:moving|delivery|cargo|box)\s+"
+    r"(?:van|truck|lorry)\b"
+)
+
+
+def _sanitize_indoor_vehicle_action(action: str, setting: str) -> str:
+    """Keep outdoor moving vans/trucks out of interior corridors and rooms."""
+    text = action or ""
+    if not text or not _INDOOR_CORRIDOR_RE.search(f"{setting or ''} {text}"):
+        return text
+    if _OUTDOOR_VEHICLE_VIEW_RE.search(f"{setting or ''} {text}"):
+        return text
+    if not _INDOOR_MOTOR_VEHICLE_RE.search(text):
+        return text
+    cleaned = _INDOOR_MOTOR_VEHICLE_AND_RE.sub("", text)
+    cleaned = _INDOOR_MOTOR_VEHICLE_RE.sub("stacked moving crates and furniture", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, bool]:
     """Prompt and review share one reconciled action, setting and blank flag."""
     blank = _blank_paper_mode(spec)
@@ -2601,6 +2635,7 @@ def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, b
     if not blank:
         action = without_blank_claims(action) or action
         setting = without_blank_claims(setting) or setting
+    action = _sanitize_indoor_vehicle_action(action, setting)
     return action, setting, blank
 
 
@@ -12027,6 +12062,7 @@ def _readable_strings(lines: list[str] | None) -> list[str]:
             not text
             or _MARK_DESCRIPTION_RE.search(text)
             or _decorative_cursive_text(text)
+            or _unsubstantiated_readable_text_defect(text)
             or text.casefold()
             in {
                 "readable text",
@@ -12051,7 +12087,7 @@ def _unsubstantiated_readable_text_defect(defect: str) -> bool:
     if not re.search(
         r"(?i)\b(?:readable|legible)\b|\btext\s*/\s*characters\b|"
         r"\b(?:readable|legible)\s+(?:text|characters|letters|words|lettering)\b|"
-        r"可读(?:文字|字符)",
+        r"可读(?:的)?[^\n，。；;]{0,12}(?:文字|字符|标题|印刷|内容)",
         text,
     ):
         return False
@@ -12171,24 +12207,38 @@ def _setting_fallback(state: AgentState, spec: PagePanelSpec | None = None) -> s
     return ""
 
 
+def _is_generic_panel_id(panel_id: str) -> bool:
+    return (panel_id or "").strip().casefold() in {"", "panel"}
+
+
 def _uniquify_panel_ids(pages: ComicPagePlanSet) -> bool:
     """Give every panel a chapter-unique ID so page 2 cannot reuse p1..p4."""
     ids = [spec.panel_id for page in pages.pages for spec in page.panels]
-    if ids and len(ids) == len(set(ids)) and all(ids):
+    if ids and len(ids) == len(set(ids)) and not any(_is_generic_panel_id(pid) for pid in ids):
         return False
     changed = False
+    reserved: set[str] = {(pid or "").strip() for pid in ids if not _is_generic_panel_id(pid or "")}
     used: set[str] = set()
     for page_index, page in enumerate(pages.pages, start=1):
         mapping: dict[str, str] = {}
         for slot, spec in enumerate(page.panels, start=1):
-            old = (spec.panel_id or "").strip() or f"p{slot}"
-            new = old
-            if new in used:
-                new = f"p{page_index}s{slot}"
-                suffix = 2
-                while new in used:
-                    new = f"p{page_index}s{slot}_{suffix}"
-                    suffix += 1
+            raw_old = (spec.panel_id or "").strip()
+            if _is_generic_panel_id(raw_old):
+                candidate_idx = 1
+                new = f"p{page_index}-{candidate_idx:02d}"
+                while new in used or new in reserved:
+                    candidate_idx += 1
+                    new = f"p{page_index}-{candidate_idx:02d}"
+                old = raw_old or f"p{slot}"
+            else:
+                old = raw_old
+                new = old
+                if new in used:
+                    new = f"p{page_index}s{slot}"
+                    suffix = 2
+                    while new in used or new in reserved:
+                        new = f"p{page_index}s{slot}_{suffix}"
+                        suffix += 1
             mapping.setdefault(old, new)
             if spec.panel_id != new:
                 spec.panel_id = new
@@ -17630,6 +17680,10 @@ async def _plan_pages(state: AgentState, chat, *, replan: bool = False) -> str:
         "split-panel, or inset-panel compositions inside a single panel. "
         "Every page is one continuous scene: do not use split_timeline or a "
         "layout divided by a seam. "
+        "Keep each panel to one single physical location and moment: never combine "
+        "an exterior vehicle arrival with an interior doorway/room, never place "
+        "outdoor motor vehicles inside an indoor hallway or corridor, and match "
+        "vehicles and props to the story's era. "
         "Do not specify unrenderable micro-anatomical details such as a bitten "
         "fingernail, and do not require exact bokeh optics such as a fifth "
         "candle's out-of-focus reflection on a cheek.\n" + state.knowledge_notes
@@ -18187,6 +18241,17 @@ async def _compare_art(
             defect for defect in inspection.defects if not stage_claim_defect(defect)
         ]
         report.issues = [issue for issue in report.issues if not stage_claim_defect(issue)]
+    if not inspection.readable_text and not report.readable_text:
+        report.issues = [
+            issue for issue in report.issues if not _unsubstantiated_readable_text_defect(issue)
+        ]
+        if report.note:
+            kept_note = [
+                part.strip()
+                for part in re.split(r"[;；]", report.note)
+                if part.strip() and not _unsubstantiated_readable_text_defect(part)
+            ]
+            report.note = "; ".join(kept_note)
     raw_defects = list(inspection.defects)
     printed_prop = _printed_prop_text(camera.action, camera.setting, camera.source_beat)
     inspection.defects = [
