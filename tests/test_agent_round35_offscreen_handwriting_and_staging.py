@@ -636,12 +636,12 @@ def test_butler_aliases_girl_stage_and_movers_are_bound(tmp_path):
         },
     )
     girl_shot = tools.ensure_shot(state, girl)
-    assert girl_shot.people[SERVANT].stage == "child"
+    # Round 71: an elderly butler planned as @child is corrected to the elder stage.
+    assert girl_shot.people[SERVANT].stage == "elder"
     assert girl_shot.people[NARRATOR].stage in {"teen", "child"}
     assert girl_shot.people[NARRATOR].stage != "adult"
     girl_prompt = tools.panel_prompt(state, girl).casefold()
-    assert "stage: child" in girl_prompt
-    assert "stage: elder" not in girl_prompt
+    assert "stage: elder" in girl_prompt
     narrator_slice = girl_prompt.split("person a")[-1][:240]
     assert "stage: adult" not in narrator_slice
 
