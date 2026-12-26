@@ -2477,8 +2477,53 @@ def _handwritten_ink_candidate(spec: PagePanelSpec, note: str = "") -> bool:
     return _decorative_ink_marks(text)
 
 
+_WRITTEN_PAGE_CUE = re.compile(
+    r"(?i)\b(?:strokes|dense|densely|tightly packed|handwrit\w*|written|writing|"
+    r"salutation|script|ink)\b|写|笔迹|字迹|称呼"
+)
+_BLANK_PAPER_CLAUSE_RE = re.compile(
+    r"(?i)\s*(?:plain\s+)?blank unruled cream paper(?:(?!\b(?:letter|page)\b)[^.;])*\.?"
+    r"|\s*completely blank, unmarked paper[^.]*\.?"
+    r"|\s*blank cream paper[^.]*\.?"
+)
+_WRITTEN_PAGE_INK_RULE = (
+    "the letter page is covered with dense, tightly packed unreadable handwritten ink strokes "
+    "and visible dark ink lines, illegible marks only, no readable letters or words"
+)
+
+
+def _written_letter_page_closeup(spec: PagePanelSpec) -> bool:
+    """A letter-page close-up that asks for ink strokes must not also demand blank paper.
+
+    Earlier rounds appended the blank-paper clause to written letter pages, so the
+    prompt asked for dense illegible strokes and completely blank paper at once.
+    """
+    shot = spec.shot_decision
+    if not _paper_closeup_shot(spec):
+        return False
+    action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    if not _blank_paper_clause_present(action):
+        return False
+    rest = _BLANK_PAPER_CLAUSE_RE.sub(" ", action)
+    if not re.search(r"(?i)\b(?:letter|page|manuscript)\b|信|纸", rest):
+        return False
+    return bool(
+        re.search(
+            r"(?i)\b(?:strokes|tightly packed|illegible)\b|笔迹|字迹",
+            rest,
+        )
+    )
+
+
+def _strip_blank_paper_clauses_for_written_page(text: str) -> str:
+    cleaned = _BLANK_PAPER_CLAUSE_RE.sub(" ", text or "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
     """Letter, manuscript, or page close-ups stay blank so unlettered art has no script."""
+    if _written_letter_page_closeup(spec):
+        return False
     shot = spec.shot_decision
     if _deathbed_action_panel(spec, shot or ShotDecision()):
         action_blob = _strip_layout_page_refs(
@@ -2610,6 +2655,14 @@ def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") ->
             "",
             text,
         )
+        if _written_letter_page_closeup(spec):
+            text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
+            text = re.sub(
+                r"(?i)\bblank\b[^.]*?(?:zero handwriting|zero ink lines)[^.]*\.?", " ", text
+            )
+            text = re.sub(r"(?i)\bzero handwriting\b,?|\bzero ink lines\b,?", " ", text)
+            if _WRITTEN_PAGE_INK_RULE not in text:
+                text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
     elif blank:
         text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
         text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
@@ -10778,6 +10831,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_bible_gender(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_parent_adult_stage(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _replace_furniture_outfits(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)
         return spec.shot_decision
@@ -14760,6 +14817,167 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
     return "".join(bits)
 
 
+def _parent_role_name(state: AgentState, name: str) -> bool:
+    """A parent, mother, or widow is an adult, never a child."""
+    row = bible_row(state, name)
+    blob = " ".join(
+        part
+        for part in (
+            name,
+            row.name if row is not None else "",
+            row.role if row is not None else "",
+            row.narrative_function if row is not None else "",
+        )
+        if part
+    )
+    if re.search(r"母亲|妈妈|(?<!era )寡妇|父母|父亲|爸爸", blob) and "widow-era" not in blob:
+        return True
+    if re.search(r"(?i)\b(?:mother|widow|parent|father)\b(?!-era)", blob):
+        return True
+    return bool(row is not None and (row.narrative_function or "") == "parent")
+
+
+def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Parents and the bereaved mother beside her dead child are never staged as children."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    blob = " ".join(
+        part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
+    )
+    bed = bool(_BED_CHILD_ACTION.search(blob)) and bool(
+        re.search(
+            r"(?i)\b(?:bed|candles?|dead|death|died|coffin)\b|床|蜡烛|死|灵",
+            blob,
+        )
+    )
+    child = _bed_child_bible_name(state)
+    narrator = grounding._narrator_bible_name(state)
+    changed = False
+    for name, person in shot.people.items():
+        if child and name == child:
+            continue
+        parent = _parent_role_name(state, name)
+        bereaved = bed and (
+            name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
+        )
+        if not parent and not bereaved:
+            continue
+        if (person.stage or "") in {"child", "teen", ""}:
+            person.stage = "adult"
+            person.age = None
+            changed = True
+            if re.search(r"(?i)schoolgirl|schoolboy|child", person.outfit or ""):
+                person.outfit = _MOURNING_OUTFIT if bereaved else ""
+            face = (person.face or "").casefold()
+            if "child facial" in face or "round cheeks" in face or "teen facial" in face:
+                person.face = ""
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        planned = []
+        for raw in spec.characters:
+            base, _, tag = (raw or "").partition("@")
+            if tag in {"child", "teen"} and any(
+                base.strip() == n and shot.people[n].stage == "adult" for n in shot.people
+            ):
+                planned.append(f"{base}@adult")
+            else:
+                planned.append(raw)
+        spec.characters = planned
+    return changed
+
+
+_FURNITURE_OUTFIT_RE = re.compile(
+    r"(?i)^\s*(?:an?\s+|the\s+)?(?:arm\s*)?(?:chair|armchair|sofa|couch|desk|bed|"
+    r"table|door|window|stool|bench|lamp)s?\s*$"
+    r"|^\s*(?:靠背椅|椅子|扶手椅|沙发|书桌|桌子|床|门|窗|凳子|长椅|台灯)\s*$"
+)
+
+
+def _replace_furniture_outfits(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Furniture or room props never count as a character's outfit."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    changed = False
+    for name, person in shot.people.items():
+        outfit = (person.outfit or "").strip()
+        if not outfit or not _FURNITURE_OUTFIT_RE.search(outfit):
+            continue
+        row = bible_row(state, name)
+        replacement = ""
+        if row is not None:
+            replacement = (
+                _timed_lock(row.stage_outfits or {}, row.outfit_lock or "", person, shared=True)
+                or ""
+            ).strip()
+            if replacement and _FURNITURE_OUTFIT_RE.search(replacement):
+                replacement = ""
+        person.outfit = replacement
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+_MODEST_FLOOR_RULE = (
+    "modest period clothing: she wears a full knee-length or longer dark school skirt "
+    "that covers her legs, opaque dark stockings or tights, and dark school shoes; "
+    "the skirt stays in place and covers her lap and legs; no bare legs, no underwear, "
+    "no exposed thighs"
+)
+_FLOOR_POSE_RE = re.compile(
+    r"(?i)\b(?:lies|lying|lay|prone|floor|kneel\w*|crouch\w*|huddled|curled|"
+    r"collaps\w*|sits? on the (?:floor|ground))\b|躺|跪|蹲|地板|地上|蜷"
+)
+
+
+def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """A young female character on the floor keeps full modest period clothing."""
+    blob = f"{spec.action or ''} {shot.action or ''}"
+    if not _FLOOR_POSE_RE.search(blob):
+        return False
+    if _barefoot_action(blob):
+        return False
+    for name, person in shot.people.items():
+        if (person.stage or "") not in {"child", "teen"}:
+            continue
+        row = bible_row(state, name)
+        gender = person.gender or (row.gender if row is not None else "")
+        if gender == "female":
+            return True
+    return False
+
+
+_SETTING_ACTION_DRIFT_RE = re.compile(
+    r"(?i)\b(?:cigars?|cigarettes?|smok\w*|lights?|lit|picks? up|retriev\w*|"
+    r"reaches for|then)\b|雪茄|香烟|点上|拿过来"
+)
+
+
+def _strip_setting_action_drift(setting: str, action: str) -> str:
+    """A setting must not carry a later story action (lighting a cigar, picking up the letter)."""
+    kept = []
+    for clause in re.split(r"(?<=[.;；。])\s*", setting or ""):
+        piece = clause.strip()
+        if not piece:
+            continue
+        if _SETTING_ACTION_DRIFT_RE.search(piece) and not _SETTING_ACTION_DRIFT_RE.search(
+            action or ""
+        ):
+            # Keep only the place words before the action verb, if any.
+            place = re.split(r"[;；]", piece)[0].strip()
+            if place and place != piece and not _SETTING_ACTION_DRIFT_RE.search(place):
+                kept.append(place)
+            continue
+        kept.append(piece)
+    return " ".join(kept)
+
+
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     shot = camera_view(ensure_shot(state, spec))
     if not shot.complete:
@@ -14880,6 +15098,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     drawn_action = _strip_negation_fragments(neutral(drawn_action)) or drawn_action
     drawn_action = _preserve_action_clause(drawn_action, planned_action or drawn_action)
     drawn_setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
+    drawn_setting = _strip_setting_action_drift(
+        drawn_setting, f"{spec.action or ''} {shot.action or ''}"
+    )
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
     if _tight_close_shot(spec):
         drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
@@ -15089,7 +15310,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(deathbed)
     if _tight_close_shot(spec) and _UNDIVIDED_FRAME not in parts:
         parts.append(_UNDIVIDED_FRAME)
-    if _blank_paper_mode(spec) and _paper_closeup_shot(spec) and _PAPER_SHEET_RULE not in parts:
+    if (
+        (_blank_paper_mode(spec) or _written_letter_page_closeup(spec))
+        and _paper_closeup_shot(spec)
+        and _PAPER_SHEET_RULE not in parts
+    ):
         parts.append(_PAPER_SHEET_RULE)
     written_letter = _written_letter_shot(spec)
     if _unlettered_paper_closeup(spec):
@@ -15126,6 +15351,21 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             f"{spec.action or ''} {shot.action or ''}",
         ):
             parts.append(_BLANK_CREAM_PAPER_CLOSEUP)
+    if _written_letter_page_closeup(spec):
+        parts = [
+            _strip_blank_paper_clauses_for_written_page(
+                re.sub(
+                    r"(?i)\bplain unruled cream paper with an empty clean surface"
+                    r"(?:,\s*zero[^,.;]*)*",
+                    " ",
+                    part,
+                )
+            )
+            for part in parts
+        ]
+        parts = [part for part in parts if part]
+        if _WRITTEN_PAGE_INK_RULE not in parts:
+            parts.append(_WRITTEN_PAGE_INK_RULE)
     prompt_blob = " ".join(parts)
     bed_blob = (
         f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
@@ -15164,10 +15404,23 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         _BAREFOOT_RULE not in parts
     ):
         parts.append(_BAREFOOT_RULE)
+    if _modest_floor_pose(state, spec, shot):
+        parts.append(_MODEST_FLOOR_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
-    return _finalize_t2i_prompt(
+    final = _finalize_t2i_prompt(
         _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec))
     )
+    if _written_letter_page_closeup(spec):
+        final = _BLANK_PAPER_CLAUSE_RE.sub(" ", final)
+        final = re.sub(
+            r"(?i)\bplain unruled cream paper with an empty clean surface(?:,\s*zero[^,.;]*)*",
+            " ",
+            final,
+        )
+        final = re.sub(r"\s+", " ", final).strip()
+        if _WRITTEN_PAGE_INK_RULE not in final:
+            final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
+    return final
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -20271,7 +20524,49 @@ def image_is_nearly_uniform(path: str | Path) -> bool:
     near = sum(1 for value in pixels if abs(value - median) <= 8) / len(pixels)
     mean = sum(pixels) / len(pixels)
     std = (sum((value - mean) ** 2 for value in pixels) / len(pixels)) ** 0.5
-    return near >= 0.85 and std <= 20.0
+    if near >= 0.85 and std <= 20.0:
+        return True
+    return _inner_area_is_blank(path)
+
+
+def _inner_area_is_blank(path: str | Path) -> bool:
+    """A blank sheet whose only detail is a border or drop shadow is still blank.
+
+    The inner 60% of the frame is measured on its own, so edges, borders and
+    shadows around a sheet do not hide an empty paper surface.
+    """
+    try:
+        with Image.open(path) as opened:
+            if min(opened.size) < 512:
+                return False
+            grey = opened.convert("L")
+            width, height = grey.size
+            inner = grey.crop(
+                (
+                    int(width * 0.2),
+                    int(height * 0.2),
+                    int(width * 0.8),
+                    int(height * 0.8),
+                )
+            ).resize((64, 64))
+            pixels = list(inner.tobytes())
+    except Exception:  # noqa: BLE001 - an unreadable file is not judged here
+        return False
+    if not pixels:
+        return False
+    mean = sum(pixels) / len(pixels)
+    std = (sum((value - mean) ** 2 for value in pixels) / len(pixels)) ** 0.5
+    edges = 0
+    size = 64
+    for y in range(size - 1):
+        for x in range(size - 1):
+            here = pixels[y * size + x]
+            if (
+                abs(here - pixels[y * size + x + 1]) > 12
+                or abs(here - pixels[(y + 1) * size + x]) > 12
+            ):
+                edges += 1
+    return std <= 6.0 and edges / (size * size) <= 0.01
 
 
 def _reject_blank_canvas(art) -> bool:
