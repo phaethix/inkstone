@@ -1849,7 +1849,7 @@ def _possessive_person_repl(
     tag = _person_tag_for_label(label, state, shot)
     if tag:
         return f"{tag}'s"
-    return "the neighbor's" if hall else "this person's"
+    return "the apartment's" if hall else "this person's"
 
 
 def _neutralize_possessive_refs(
@@ -1860,7 +1860,7 @@ def _neutralize_possessive_refs(
     if not blob:
         return blob
     hall = bool(_HALL_DOOR_RE.search(blob))
-    door_repl = "the neighbor's apartment door" if hall else "the closed wooden door"
+    door_repl = "the apartment door" if hall else "the closed wooden door"
     blob = _POSSESSIVE_DOOR_RE.sub(door_repl, blob)
     labels = sorted(set(_scene_name_labels(state, shot)), key=len, reverse=True)
     for label in labels:
@@ -6193,7 +6193,8 @@ def _label_in_action(label: str, action: str) -> bool:
     if not label or not action:
         return False
     if label.isascii():
-        return bool(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", action, re.I))
+        # A hyphen joins a compound name: "writer" inside "letter-writer" is not the writer.
+        return bool(re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", action, re.I))
     return label.casefold() in action.casefold()
 
 
@@ -6203,7 +6204,7 @@ def _label_physically_present(label: str, action: str) -> bool:
         return False
     blob = action or ""
     if label.isascii():
-        pattern = re.compile(rf"(?<!\w){re.escape(label)}(?!\w)", re.I)
+        pattern = re.compile(rf"(?<![\w-]){re.escape(label)}(?![\w-])", re.I)
     else:
         pattern = re.compile(re.escape(label))
     kinds = [
@@ -8208,6 +8209,14 @@ def _retain_depicted_bed_child(state: AgentState, spec: PagePanelSpec) -> bool:
         and narrator
         and narrator in shot.people
         and narrator != child
+        and not (
+            narrator in planned_names
+            and re.search(
+                r"(?i)\b(?:boy|son|child)\b[^.;]{0,40}\b(?:lies|lying|lay)\b"
+                r"|\b(?:lies|lying|lay)\b[^.;]{0,40}\b(?:boy|son|child)\b",
+                action_only,
+            )
+        )
         and not (narrator in planned_names and child in planned_names)
     ):
         _drop_shot_person(spec, narrator)
@@ -8289,6 +8298,15 @@ def _honor_planned_cast_stages(state: AgentState, spec: PagePanelSpec) -> bool:
         canonical = grounding._canonical_name(name, index) or name
         planned = planned_map.get(canonical) or planned_map.get(name) or ""
         if inset:
+            continue
+        bed_child = _bed_child_bible_name(state)
+        if (
+            bed_child
+            and bed_child in {name, canonical}
+            and person.stage == "child"
+            and _BED_CHILD_ACTION.search(blob)
+        ):
+            # The dead child lying in bed stays a child whatever the plan tag says.
             continue
         if grieving_present and _grieving_mother_name(state, name):
             wanted = "adult"
@@ -8394,9 +8412,12 @@ def _keep_stated_key_props(action: str, spec: PagePanelSpec) -> str:
         if part
     )
     drawn = action or ""
+    # "letter-writer" names a person; it never states a letter prop.
+    sources = _strip_letter_writer_name(sources)
+    drawn_check = _strip_letter_writer_name(drawn)
     missing = []
     for pattern, phrase in _KEY_PROP_RESTORE:
-        if pattern.search(sources) and not pattern.search(drawn):
+        if pattern.search(sources) and not pattern.search(drawn_check):
             missing.append(phrase)
     if not missing:
         return drawn
@@ -9316,11 +9337,11 @@ def _strip_dropped_cast_from_action(text: str, labels: list[str]) -> str:
             continue
         if label.isascii():
             cleaned = re.sub(
-                rf"(?i)(?<!\w)(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
+                rf"(?i)(?<![\w-])(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
                 "the ",
                 cleaned,
             )
-            cleaned = re.sub(rf"(?i)(?<!\w){re.escape(label)}(?!\w)", " ", cleaned)
+            cleaned = re.sub(rf"(?i)(?<![\w-]){re.escape(label)}(?![\w-])", " ", cleaned)
         else:
             cleaned = cleaned.replace(f"{label}的", "")
             cleaned = cleaned.replace(label, " ")
@@ -9370,7 +9391,7 @@ def _strip_uncast_tags_and_absence(text: str, labels: list[str], shot: ShotDecis
             continue
         if label.isascii():
             cleaned = re.sub(
-                rf"(?i)(?<!\w)(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
+                rf"(?i)(?<![\w-])(?:the\s+)?{re.escape(label)}(?:['’]s)\s+",
                 "the ",
                 cleaned,
             )
@@ -9523,6 +9544,7 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
         for name in shot.people
         if not _background_cast_label(name) and _person_visually_staged(state, spec, name, action)
     ]
+    bed_child_bible = _bed_child_bible_name(state)
     for name in list(shot.people):
         if _background_cast_label(name):
             continue
@@ -9537,6 +9559,17 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
         )
         if bed_child:
+            continue
+        narrator = grounding._narrator_bible_name(state)
+        planned_names = {(raw or "").split("@", 1)[0].strip() for raw in spec.characters}
+        if (
+            name == narrator
+            and name in planned_names
+            and bed_child_bible
+            and bed_child_bible in shot.people
+            and bool(_BED_CHILD_ACTION.search(action))
+        ):
+            # The planned bereaved mother stays beside her dead child in bed.
             continue
         if absent or unmentioned:
             dropped.append(name)
@@ -11392,7 +11425,9 @@ def _short_alias_in_action(state: AgentState, name: str, action: str) -> bool:
         core = token.rstrip(".")
         if not token.isascii() or not (1 <= len(core) < 4):
             continue
-        if _label_in_action(token, action) or (core != token and _label_in_action(core, action)):
+        if _label_physically_present(token, action) or (
+            core != token and _label_physically_present(core, action)
+        ):
             return True
     return False
 
@@ -11547,10 +11582,19 @@ def _drop_possessive_only_cast(state: AgentState, spec: PagePanelSpec) -> bool:
     action = (
         f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} {shot.setting or ''}"
     )
+    bed_child = _bed_child_bible_name(state)
+    action_only = " ".join(part for part in (spec.action, shot.action) if part)
+    depicted_bed_child = bool(
+        bed_child
+        and _BED_CHILD_ACTION.search(action_only)
+        and re.search(r"(?i)\b(?:boy|son|child)\b|男孩|孩子", action_only)
+        and not _child_out_of_frame(action_only)
+    )
     dropped = [
         name
         for name in list(shot.people)
         if not _background_cast_label(name)
+        and not (depicted_bed_child and name == bed_child)
         and (
             _person_labels_absent(state, name, action, spec)
             or grounding._explicitly_absent(name, action, grounding._name_index(state))
@@ -13855,7 +13899,7 @@ _EXPLICIT_EXTREME_CLOSE = re.compile(
 )
 _NAMED_PROP = re.compile(
     r"(?i)\b(?:(?:blue|crystal|white|lit)\s+)*(?:crystal\s+)?(?:vases?|envelopes?|candles?|cigars?)\b"
-    r"|\bletters?\b(?!\s+writer)"
+    r"|\bletters?\b(?![-\s]+writer)"
     r"|蓝色的?水晶花瓶|花瓶|信封|蜡烛|雪茄"
 )
 _ORPHAN_PROP_PRONOUN = re.compile(
@@ -14308,6 +14352,7 @@ def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
         return False
     shot_action = shot.action if shot else ""
     blob = _strip_layout_page_refs(" ".join(filter(None, (action, spec.action, shot_action))))
+    blob = _strip_letter_writer_name(blob)
     letter = bool(
         re.search(
             r"(?i)\b(?:letter|letter\s+page|page\s+of\s+the\s+letter|"
@@ -14465,7 +14510,7 @@ def _redraw_correction(
         )
         tokens = _camera_tokens(framing)
         letter_eyes = bool(
-            re.search(r"(?i)\b(?:letter|page)\b", action)
+            re.search(r"(?i)\b(?:letter|page)\b", _strip_letter_writer_name(action))
             and re.search(
                 r"(?i)\b(?:reading eyes|eyes soften|eyes?|expression|surprised)\b",
                 action,
@@ -14567,6 +14612,10 @@ _EMPTY_BED_RULE = (
     "the bed is empty or out of view"
 )
 _BAREFOOT_RULE = "barefoot, no shoes or socks"
+_SOLO_CORRIDOR_RULE = (
+    "she is alone in the corridor; no other person, background figure, bystander, "
+    "or distant silhouette anywhere in the frame"
+)
 _FOOTWEAR_RE = re.compile(r"(?i)\b(?:shoes?|boots?|socks?|slippers?|footwear|heels?)\b")
 _LOWER_BODY_RE = re.compile(
     r"(?i)\b(?:trousers|pants|slacks|footwear|shoes?|boots?|socks?|"
@@ -14756,6 +14805,11 @@ def _neutralize_paper_closeup_text(text: str) -> str:
     return cleaned
 
 
+def _strip_letter_writer_name(text: str) -> str:
+    """The character name 'letter-writer' is a person, never a letter or paper prop."""
+    return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " person ", text or "")
+
+
 def _paper_closeup_shot(spec: PagePanelSpec) -> bool:
     if not _tight_close_shot(spec):
         return False
@@ -14772,6 +14826,7 @@ def _paper_closeup_shot(spec: PagePanelSpec) -> bool:
             )
         )
     )
+    blob = _strip_letter_writer_name(blob)
     return bool(_PAPER_CLOSEUP_RE.search(blob))
 
 
@@ -14830,6 +14885,13 @@ def _parent_role_name(state: AgentState, name: str) -> bool:
         )
         if part
     )
+    # "the widow's grown daughter" names the child of a widow, not the widow.
+    blob = re.sub(
+        r"(?i)\b(?:mother|widow|parent|father)['’]s\b|\b(?:daughter|son|child)\s+of\b[^.;]*",
+        " ",
+        blob,
+    )
+    blob = re.sub(r"寡妇的(?:女儿|儿子|孩子)|母亲的(?:女儿|儿子)", " ", blob)
     if re.search(r"母亲|妈妈|(?<!era )寡妇|父母|父亲|爸爸", blob) and "widow-era" not in blob:
         return True
     if re.search(r"(?i)\b(?:mother|widow|parent|father)\b(?!-era)", blob):
@@ -14934,6 +14996,22 @@ _FLOOR_POSE_RE = re.compile(
     r"(?i)\b(?:lies|lying|lay|prone|floor|kneel\w*|crouch\w*|huddled|curled|"
     r"collaps\w*|sits? on the (?:floor|ground))\b|躺|跪|蹲|地板|地上|蜷"
 )
+
+
+def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
+    """One staged person alone in a corridor or hallway, with nobody else described."""
+    if len(shot.people) != 1:
+        return False
+    place = f"{spec.setting_ref or ''} {shot.setting or ''} {spec.action or ''} {shot.action or ''}"
+    if not re.search(r"(?i)\b(?:corridor|hallway|hall|landing|stairwell)\b|走廊|门道|楼道", place):
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    if action_supporting_figures(action):
+        return False
+    return not re.search(
+        r"(?i)\b(?:figures?|silhouettes?|passers?|someone|somebody|people|crowd)\b|人影|身影",
+        action,
+    )
 
 
 def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
@@ -15406,6 +15484,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(_BAREFOOT_RULE)
     if _modest_floor_pose(state, spec, shot):
         parts.append(_MODEST_FLOOR_RULE)
+    if _solo_corridor_shot(spec, shot) and _SOLO_CORRIDOR_RULE not in parts:
+        parts.append(_SOLO_CORRIDOR_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     final = _finalize_t2i_prompt(
         _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec))
