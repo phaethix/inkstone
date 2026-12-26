@@ -9,8 +9,8 @@ from core.agent import grounding, tools
 from core.agent.state import AgentState
 from core.schemas import PagePanelSpec, PanelPerson, ShotDecision
 
-ROUND66_CH1 = Path("/workspace/inkstone-live-run/attach-e2e-round66/ch1_agent_state.json")
-ROUND66_CH2 = Path("/workspace/inkstone-live-run/attach-e2e-round66/ch2_agent_state.json")
+ROUND66_CH1 = Path(__file__).parent / "fixtures" / "round67" / "ch1.json"
+ROUND66_CH2 = Path(__file__).parent / "fixtures" / "round67" / "ch2.json"
 
 
 def _panel(path: Path, panel_id: str):
