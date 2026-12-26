@@ -59,6 +59,7 @@ from core.agent.panel_review import (
     _stage_visible,
     action_background_extras,
     action_depicts_unnamed_person,
+    action_stages_unnamed_companion,
     action_supporting_figures,
     allowed_unnamed_people,
     appearance_conflict,
@@ -83,6 +84,7 @@ from core.agent.panel_review import (
     prompt_conflicts,
     review_call,
     review_issue_is_nitpick,
+    shot_accounts_for_staged_child,
     stage_claim_defect,
     staged_figure_count,
     subject_issues,
@@ -2724,6 +2726,15 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
                 f"named foreground people in the image: {named}; "
                 "distant anonymous background figures may appear as public atmosphere; "
                 "no other foreground or focal people"
+            )
+        companion = action_stages_unnamed_companion(
+            " ".join(part for part in (framed, action, shot.action) if part)
+        ) and not shot_accounts_for_staged_child(shot)
+        if companion:
+            return (
+                f"named people in the image: {named}; "
+                "the unnamed child or person the action stages may appear; "
+                "no other people"
             )
         only = "the only people in the image are: " + named
         if len(shot.people) == 1:
@@ -9858,6 +9869,106 @@ def _normalize_solo_peephole_pov(state: AgentState, spec: PagePanelSpec) -> bool
     return True
 
 
+_INVISIBLE_CUE = (
+    r"(?:invisible|unseen|off[- ]camera|off[- ]screen|offscreen|"
+    r"hidden out of frame|out of frame)"
+)
+
+
+def _person_reference_labels(state: AgentState, name: str) -> list[str]:
+    labels = [name]
+    row = bible_row(state, name)
+    if row is not None:
+        labels.append(row.name)
+        labels.extend(row.aliases or [])
+    labels.extend(_planned_labels(state, name))
+    out: list[str] = []
+    for label in labels:
+        text = (label or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _mention_is_invisible(label: str, action: str) -> bool:
+    esc = re.escape(label)
+    blob = action or ""
+    patterns = (
+        rf"(?i)\b{esc}(?:@(?:child|teen|adult|elder|\d+))?(?:['’]s)\s+{_INVISIBLE_CUE}\s+"
+        rf"(?:position|place|vantage|spot|viewpoint)\b",
+        rf"(?i)\b(?:unseen|invisible|off[- ]camera)\s+{esc}\b",
+        rf"(?i)\b{esc}(?:@(?:child|teen|adult|elder|\d+))?\b[^.;]{{0,48}}"
+        rf"\b(?:is|are|was|were|remains?)?\s*{_INVISIBLE_CUE}\b",
+    )
+    return any(re.search(pattern, blob) for pattern in patterns)
+
+
+def _drop_explicitly_invisible_cast(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop a cast member the action marks invisible, unseen, or off-camera."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    changed = False
+    if action:
+        for name in list(shot.people):
+            labels = _person_reference_labels(state, name)
+            if not any(_mention_is_invisible(label, action) for label in labels):
+                continue
+            # Keep the person if another clause visibly stages them.
+            visible_clause = False
+            for clause in re.split(r"[;；]", action):
+                if any(_mention_is_invisible(label, clause) for label in labels):
+                    continue
+                if any(re.search(rf"(?i)\b{re.escape(label)}\b", clause) for label in labels):
+                    if re.search(
+                        r"(?i)\b(?:stands?|standing|sits?|sitting|looks?|looking|"
+                        r"holds?|holding|walks?|walking|faces?|facing)\b",
+                        clause,
+                    ):
+                        visible_clause = True
+            if visible_clause:
+                continue
+            shot.people.pop(name, None)
+            if shot.binding is not None:
+                shot.binding.subjects = [
+                    subject for subject in shot.binding.subjects if subject.name != name
+                ]
+            changed = True
+        if changed:
+            spec.resolved_cast = {
+                key: value.model_copy(deep=True) for key, value in shot.people.items()
+            }
+            spec.characters = [
+                raw
+                for raw in spec.characters
+                if (raw or "").split("@", 1)[0] in shot.people
+                or grounding._canonical_name(
+                    (raw or "").split("@", 1)[0], grounding._name_index(state)
+                )
+                in shot.people
+            ]
+    for attr_obj, attr_name in ((shot, "action"), (spec, "action")):
+        current = getattr(attr_obj, attr_name) or ""
+        cleaned = _strip_stage_tags(current)
+        cleaned = re.sub(
+            rf"(?i)\b(?:(?-i:[A-Z][\w'.-]*(?:\s+(?-i:[A-Z])[\w'.-]*){0, 3})(?:['’]s)\s+)?"
+            rf"{_INVISIBLE_CUE}\s+(?:position|place|vantage|spot|viewpoint)\b",
+            "a point outside the frame",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"\b(?-i:[A-Z][\w'.-]*(?:\s+[A-Z][\w'.-]*){0,3})(?:['’]s)\s+a point outside the frame",
+            "a point outside the frame",
+            cleaned,
+        )
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;")
+        if cleaned != current:
+            setattr(attr_obj, attr_name, cleaned)
+            changed = True
+    return changed
+
+
 def _strip_offscreen_action(action: str, dropped: list[str], state: AgentState) -> str:
     """Remove absence clauses so the prompt never lists a person it also hides."""
     text = action or ""
@@ -10214,6 +10325,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _normalize_solo_peephole_pov(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_shot_action_subjects(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_explicitly_invisible_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if spec.characters and _sync_resolved_cast_into_plan(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -13774,7 +13887,13 @@ def _redraw_correction(
                 "no other foreground people"
             )
         else:
-            instructions.append("show exactly the specified people once each, no others")
+            if action_stages_unnamed_companion(framed):
+                instructions.append(
+                    "show exactly the specified named people once each, "
+                    "plus the unnamed child or person the action stages; no others"
+                )
+            else:
+                instructions.append("show exactly the specified people once each, no others")
     elif (
         body_part_visible(framed)
         or staged_figure_count(framed)
@@ -13902,7 +14021,8 @@ _PERIOD_SPORT_COAT_REWRITE = (
     "period early-1900s tailored light wool outing jacket over a waistcoat, white shirt, and tie"
 )
 _PERIOD_SPORT_COAT_RE = re.compile(
-    r"(?i)\b(?:a\s+|an\s+)?(?:(?:light[- ]colored|light|stylish|dashing|casual|charming|smart)\s+)*"
+    r"(?i)\b(?:a\s+|an\s+)?(?:(?:light[- ]colored|light|stylish|dashing|casual|"
+    r"charming|smart|bright)\s+)*"
     r"sports?\s+(?:coats?|suits?|jackets?|outfits?|attire)\b|运动服|运动装"
 )
 _EXTREME_CLOSE_DETAIL = re.compile(
@@ -14509,6 +14629,17 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
             "foreground named characters are strictly: "
             + ", ".join(names)
             + f"; distant unnamed background {extras_in_action} in the action are allowed"
+        )
+    elif (
+        names
+        and action_stages_unnamed_companion(_panel_action_blob(spec))
+        and not (
+            spec.shot_decision is not None and shot_accounts_for_staged_child(spec.shot_decision)
+        )
+    ):
+        parts.append(
+            f"named people in the image: {', '.join(names)}; "
+            "the unnamed child or person the action stages may appear; no other people"
         )
     elif names:
         parts.append(f"the only people in the image are: {', '.join(names)}")
@@ -18860,6 +18991,32 @@ async def _compare_art(
     )
     if atmosphere_only:
         report.extra_person = False
+    companion_blob = " ".join(part for part in (camera.action, spec.action, camera.setting) if part)
+    if (
+        report.extra_person
+        and camera.people
+        and action_stages_unnamed_companion(companion_blob)
+        and not shot_accounts_for_staged_child(camera)
+    ):
+        named_seen = {
+            _inventory_name(person.name, camera, state)
+            for person in report.visible_people
+            if not is_reflection(person)
+        }
+        unnamed_seen = [
+            person
+            for person in report.visible_people
+            if not is_reflection(person) and _inventory_name(person.name, camera, state) is None
+        ]
+        if set(camera.people) <= named_seen and len(unnamed_seen) <= 1:
+            report.extra_person = False
+            report.issues = [
+                issue
+                for issue in report.issues
+                if "extra person" not in (issue or "").casefold()
+                and "additional person" not in (issue or "").casefold()
+                and "unconfirmed cast" not in (issue or "").casefold()
+            ]
     extra_complaint = " ".join(part for part in (report.note, *report.issues) if part)
     resolved_named_as_extra = any(name and name in extra_complaint for name in camera.people)
     visible_keys = [
@@ -19432,6 +19589,33 @@ async def _compare_art(
                 for issue in issues
                 if "observed action contradicts" not in (issue or "").casefold()
             ]
+    sport_blob = " ".join(
+        part
+        for part in (
+            camera.action,
+            spec.action,
+            *(person.outfit or "" for person in camera.people.values()),
+        )
+        if part
+    )
+    observed_outfits = " ".join(person.outfit or "" for person in report.visible_people)
+    if (
+        _pre_1935_era(state.era, state.style_guide)
+        and re.search(r"(?i)sports?\s+(?:jackets?|suits?|coats?)|outing jacket|运动服", sport_blob)
+        and re.search(r"(?i)\b(?:wool|tweed|suit|jacket|waistcoat)\b", observed_outfits)
+        and not re.search(r"(?i)\b(?:hoodie|sneaker|tracksuit|sportswear)\b", observed_outfits)
+    ):
+        sport_complaint = re.compile(
+            r"(?i)(?:outfit contradicts|sports? jacket|sport jacket|flat cap|"
+            r"modern-style|outing jacket)"
+        )
+        issues[:] = [issue for issue in issues if not sport_complaint.search(issue or "")]
+        inspection.defects = [
+            defect for defect in inspection.defects if not sport_complaint.search(defect or "")
+        ]
+        if not issues and not inspection.defects:
+            report.action_consistent = True
+            inspection.action_matches = True
     report.issues = list(dict.fromkeys(issues))
     review_checks = {
         "gender_consistent": report.gender_consistent,

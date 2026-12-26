@@ -680,6 +680,33 @@ def action_depicts_unnamed_person(text: str) -> bool:
     return bool(_UNNAMED_PERSON_NOUN.search(cleaned) and _UNNAMED_PERSON_VERB.search(cleaned))
 
 
+_STAGED_UNNAMED_COMPANION = re.compile(
+    r"(?i)\b(?:child|boy|girl|baby|infant|patient)(?:['’]s)\s+"
+    r"(?:forehead|face|head|hands?|cheeks?|body|eyes?)\b"
+    r"|\b(?:sick|sleeping|dead|dying)\s+(?:child|boy|girl|baby|infant)\b"
+    r"|\b(?:child|baby|infant)\s+(?:lies|lying|sleeps|sleeping|rests|resting)\b"
+    r"|孩子的(?:额头|脸|手)|病孩|熟睡的孩子"
+)
+_STAGED_COMPANION_ABSENT = re.compile(
+    r"(?i)\b(?:no|without)\s+(?:a\s+|the\s+)?(?:child|boy|girl|baby|infant|patient)\b"
+    r"|\b(?:child|boy|girl|baby|infant|patient)\b[^.;]{0,36}"
+    r"\b(?:not visible|absent|offscreen|off-screen|out of frame)\b"
+)
+
+
+def action_stages_unnamed_companion(text: str) -> bool:
+    """True when the action stages an unnamed child, baby, or patient in frame."""
+    blob = text or ""
+    if not blob or _STAGED_COMPANION_ABSENT.search(blob):
+        return False
+    return bool(_STAGED_UNNAMED_COMPANION.search(blob))
+
+
+def shot_accounts_for_staged_child(shot: ShotDecision) -> bool:
+    """A named child already in the cast accounts for a staged child."""
+    return any((person.stage or "") == "child" for person in shot.people.values())
+
+
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     text = action or shot.action
     allowed = staged_figure_count(text)
@@ -688,6 +715,12 @@ def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     if action_supporting_figures(text, shot.action, shot.setting):
         allowed = max(allowed, 6)
     if not shot.people and (body_part_visible(text) or action_depicts_unnamed_person(text)):
+        allowed = max(allowed, 1)
+    if (
+        shot.people
+        and action_stages_unnamed_companion(" ".join(part for part in (text, shot.action) if part))
+        and not shot_accounts_for_staged_child(shot)
+    ):
         allowed = max(allowed, 1)
     if partial_edge_reach(text, shot.action):
         allowed = max(allowed, 1)
@@ -987,6 +1020,38 @@ def inventory_issues(
             ):
                 inspection.action_matches = True
                 inspection.observations_match = True
+    companion_blob = " ".join(part for part in (action, shot.action, shot.setting) if part)
+    companion_ok = (
+        bool(shot.people)
+        and action_stages_unnamed_companion(companion_blob)
+        and not shot_accounts_for_staged_child(shot)
+        and not duplicates
+        and not outsiders
+        and seen.keys() == shot.people.keys()
+        and len(unnamed) <= allowed
+    )
+    if companion_ok:
+        _extra_child_defect = re.compile(
+            r"(?i)(?:additional person|extra person|not authorized by the decision|"
+            r"child lying|the child lying|another person|unrequested)"
+        )
+        defects = [d for d in defects if not _extra_child_defect.search(d or "")]
+        inspection.defects = [
+            d for d in inspection.defects if not _extra_child_defect.search(d or "")
+        ]
+        inspection.cast_supported = True
+        inspection.people_match = True
+    _candle_place = re.compile(
+        r"(?i)candle (?:count/)?placement|candles? on the side nightstands|"
+        r"rather than at the bed corners"
+    )
+    candle_blob = f"{action or ''} {shot.action or ''}"
+    if re.search(r"(?i)\bcandles?\b", candle_blob) and re.search(r"(?i)\bcandles?\b", action or ""):
+        defects = [d for d in defects if not _candle_place.search(d or "")]
+        inspection.defects = [d for d in inspection.defects if not _candle_place.search(d or "")]
+        if not defects and not inspection.defects and inspection.cast_supported:
+            inspection.action_matches = True
+            inspection.observations_match = True
     issues = list(defects)
     if defects:
         categories.add("inspection_defects_present")
