@@ -15388,6 +15388,84 @@ _THICK_ENVELOPE_RULE = (
 )
 
 
+_CIGAR_FACE_RE = re.compile(
+    r"(?i)\s*;?\s*(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?\s+in\s+(?:one|his|her)\s+hand"
+)
+_PERIOD_MOVERS_RULE = (
+    "the moving vehicle outside is a period horse-drawn furniture wagon or an early-1900s "
+    "delivery cart, not a modern van or truck; the movers are ordinary working men in plain "
+    "work clothes, not a second copy of the elderly gray-haired servant; each named person "
+    "appears exactly once"
+)
+_DARK_HAIR_RULE = (
+    "his hair is dark brown, glossy and youthful; not blond, not golden, not white or gray"
+)
+_CLOSED_BOOK_SPINES_RULE = (
+    "the books are closed and stacked, only their spines visible; no open book, no pages "
+    "laid open; one small slender teenage girl's hand hovers near the stack without touching it"
+)
+
+
+def _panel_source_blob(spec: PagePanelSpec) -> str:
+    shot = spec.shot_decision
+    return " ".join(
+        part
+        for part in (
+            spec.source_beat,
+            shot.source_beat if shot else "",
+            spec.action,
+            shot.action if shot else "",
+        )
+        if part
+    )
+
+
+def _cigar_belongs(spec: PagePanelSpec) -> bool:
+    """The cigar stays only when this panel's own source moment includes it."""
+    shot = spec.shot_decision
+    planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    source = " ".join(part for part in (spec.source_beat, shot.source_beat if shot else "") if part)
+    if not source:
+        return bool(_CIGAR_CLAUSE_RE.search(planned))
+    # A neighbouring sentence can mention the cigar while this panel's action does not.
+    return bool(_CIGAR_CLAUSE_RE.search(source)) and bool(_CIGAR_CLAUSE_RE.search(planned))
+
+
+def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
+    shot = spec.shot_decision
+    planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    text = prompt or ""
+    if not _cigar_belongs(spec):
+        text = _strip_unplanned_cigar(text, "")
+        text = _CIGAR_FACE_RE.sub("", text)
+        if "no cigar, cigarette, or smoking" not in text:
+            text = f"{text}. no cigar, cigarette, or smoking in the frame"
+    else:
+        text = text.replace(". no cigar, cigarette, or smoking in the frame", "")
+        text = text.replace("no cigar, cigarette, or smoking in the frame", "")
+    if re.search(r"(?i)\bmov(?:ing|ers?)\b|\bvan\b|搬运", planned):
+        text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
+        if _PERIOD_MOVERS_RULE not in text:
+            text = f"{text}. {_PERIOD_MOVERS_RULE}"
+    if (
+        shot is not None
+        and any(_adult_male_novelist(state, name) for name in shot.people)
+        and re.search(r"(?i)\b(?:hair|young hair)\b", planned + " " + text)
+        and not re.search(r"(?i)\bblond|blonde|golden hair\b", planned)
+        and _DARK_HAIR_RULE not in text
+    ):
+        text = f"{text}. {_DARK_HAIR_RULE}"
+    if (
+        re.search(r"(?i)\bbooks?\b", planned)
+        and re.search(r"(?i)\bspines?\b", planned)
+        and _CLOSED_BOOK_SPINES_RULE not in text
+    ):
+        text = re.sub(r"(?i)\bteen son(?:'|’)s hand\b", "teen girl's hand", text)
+        if _CLOSED_BOOK_SPINES_RULE not in text:
+            text = f"{text}. {_CLOSED_BOOK_SPINES_RULE}"
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
     shot = spec.shot_decision
     planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
@@ -15407,7 +15485,7 @@ def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
         and _LYING_FLOOR_RULE not in text
     ):
         text = f"{text}. {_LYING_FLOOR_RULE}"
-    if re.search(r"(?i)\bsportswear\b|运动服", planned):
+    if re.search(r"(?i)\bsportswear\b|\bsports?\s+outfit\b|\bsporting\s+outfit\b|运动服", planned):
         text = re.sub(
             r"(?i)outfit: tailored brown tweed wool jacket[^.;]*",
             "outfit: period sportswear, a light sporting jacket",
@@ -15433,18 +15511,31 @@ def _style_without_unplanned_candles(style: str, spec: PagePanelSpec) -> str:
 
 
 def _strip_unplanned_cigar(text: str, planned: str) -> str:
-    """Drop a cigar carried in from a neighbouring source sentence."""
+    """Drop an unplanned cigar but keep the rest of its clause."""
     if not text or _CIGAR_CLAUSE_RE.search(planned or ""):
         return text
+    cleaned = text
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and|then)\s+(?:lifts?|holds?|raises?)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?"
+        r"(?:\s+to\s+(?:his|her)\s+lips)?(?:\s+with\s+the\s+other(?:\s+hand)?)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)\s*(?:and|then)?\s*(?:lifts?|holds?|raises?|lights?)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?"
+        r"(?:\s+to\s+(?:his|her)\s+lips)?(?:\s+with\s+the\s+other(?:\s+hand)?)?,?",
+        " ",
+        cleaned,
+    )
     kept = []
-    for clause in re.split(r"(?<=[.;；。])\s*", text):
+    for clause in re.split(r"(?<=[.;；。])\s*", cleaned):
         piece = clause.strip()
         if not piece:
             continue
         if _CIGAR_CLAUSE_RE.search(piece):
             continue
         kept.append(piece)
-    return " ".join(kept)
+    return re.sub(r"\s+", " ", " ".join(kept)).strip()
 
 
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
@@ -15899,7 +15990,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec)
+    return _round76_prompt_fixes(
+        _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec), spec, state
+    )
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
