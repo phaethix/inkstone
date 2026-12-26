@@ -7013,6 +7013,7 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
             and raw in shot.people
             and _is_mother_evidence_key(state, raw)
             and not _source_depicts_separate_mother(source)
+            and not _ACTION_MOTHER_ROLE.search(action)
         ):
             _drop_shot_person(spec, raw)
             changed = True
@@ -9331,7 +9332,8 @@ def _person_visually_staged(state: AgentState, spec: PagePanelSpec, name: str, a
         mentions(blob, narrator)
         or grounding._FIRST_PERSON.search(blob)
         or re.search(
-            r"(?i)\b(?:the|a)\s+(?:\d+-year-old\s+|teenage\s+)?(?:girl|woman|narrator)\b"
+            r"(?i)\b(?:the|a)\s+(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old\s+|"
+            r"teenage\s+)?(?:girl|woman|narrator)\b"
             r"|女孩|姑娘|少女",
             blob,
         )
@@ -10066,12 +10068,28 @@ def _own_elder_identity(state: AgentState, name: str) -> bool:
     return bool(_ELDER_LOOK.search(look) or re.search(r"(?i)\bgr[ae]y hair\b|灰白|花白", look))
 
 
+def _elder_role_identity(state: AgentState, name: str) -> bool:
+    """Elderly by name or role, not by a face lock that can belong to a teen."""
+    row = bible_row(state, name)
+    look = " ".join(
+        filter(
+            None,
+            (name, row.role if row is not None else "", row.name if row is not None else ""),
+        )
+    )
+    return bool(_ELDER_LOOK.search(look))
+
+
 def _align_elder_look_stage(state: AgentState, shot: ShotDecision) -> bool:
     """An elderly, butler, or grey-haired look is elder, never child or adult."""
     changed = False
     for name, person in shot.people.items():
         stage = (person.stage or "").strip().casefold()
-        if stage in _YOUNG_GROUNDED_STAGES or stage == "adult":
+        if stage == "adult":
+            continue
+        if stage in _YOUNG_GROUNDED_STAGES and (
+            stage != "teen" or not _elder_role_identity(state, name)
+        ):
             continue
         if grounding.adult_stage_locked(state, name, person) and not _own_elder_identity(
             state, name
@@ -10200,7 +10218,7 @@ def _align_explicit_youth_action_stage(state: AgentState, spec: PagePanelSpec) -
         person = shot.people.get(name)
         if person is None:
             continue
-        if grounding.adult_only_character(state, name):
+        if grounding.adult_only_character(state, name) or _own_elder_identity(state, name):
             continue
         stages = grounding.bible_stages(state, name)
         if stages and wanted not in stages and not (wanted == "teen" and "child" in stages):
@@ -10259,6 +10277,37 @@ def _restore_stated_candle_count(spec: PagePanelSpec) -> bool:
             setattr(owner, field, updated)
             changed = True
     return changed
+
+
+def _drop_unstaged_classmate(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop a classmate who is not named or staged by this panel's action."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if re.search(
+        r"(?i)\b(?:classmates?|schoolmates?|schoolgirls?|school friends?)\b|女同学|同学", action
+    ):
+        return False
+    narrator = grounding._narrator_bible_name(state)
+    if not narrator or narrator not in shot.people:
+        return False
+    dropped = False
+    for name in list(shot.people):
+        if name == narrator or not grounding.classmate_name(name):
+            continue
+        if name in action:
+            continue
+        _drop_shot_person(spec, name)
+        dropped = True
+    if dropped:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        spec.characters = [
+            raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() in shot.people
+        ]
+    return dropped
 
 
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
@@ -10473,7 +10522,11 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _align_explicit_youth_action_stage(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _align_elder_look_stage(state, spec.shot_decision):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_stated_candle_count(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_unstaged_classmate(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)
@@ -11048,7 +11101,8 @@ def _girl_noun_stages_person(state: AgentState, name: str, action: str) -> bool:
         return False
     return bool(
         re.search(
-            r"(?i)\b(?:the|a)\s+(?:\d+-year-old\s+|teenage\s+)?girl\b|女孩|姑娘|少女",
+            r"(?i)\b(?:the|a)\s+(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old\s+|"
+            r"teenage\s+)?girl\b|女孩|姑娘|少女",
             action or "",
         )
     )
@@ -13158,6 +13212,7 @@ _OUTDOOR_SCENE_RE = re.compile(
     r"(?i)\b(?:outdoor|outdoors|outside|platform|station|street|alley|courtyard|"
     r"plaza|square|dock|pier|bridge|park|harbor|harbour|promenade)\b"
     r"|室外|户外|月台|站台|车站|街道|小巷|巷|庭院|广场|码头|桥|公园"
+    r"|\b(?:building\s+)?entrance\b|门口|入口"
 )
 _OUTFIT_LOCK = (
     "wear each stated outfit exactly as written; do not add extra garments, "
@@ -14594,6 +14649,33 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             written_ink=bool(_WRITTEN_INK_PAGE.search(_paper_scene_text(spec))),
         )
     )
+    if correction:
+        grounded_action = neutral(shot.action or spec.action or "")
+        missing_bits = []
+        for sentence in re.split(r"(?<=[.!?])\s+", grounded_action):
+            piece = sentence.strip()
+            if len(piece) < 24:
+                continue
+            if re.search(r"(?i)handwrit|手写|ink lines", piece):
+                continue
+            key = piece[:48].casefold()
+            if key and key not in correction.casefold():
+                missing_bits.append(piece)
+        if missing_bits:
+            correction = (
+                correction.rstrip() + " Keep this staged action visible: " + " ".join(missing_bits)
+            )
+        if re.search(r"(?i)\bturns? her back\b", f"{spec.action} {shot.action}"):
+            correction += (
+                " Show the girl from behind, her back turned to the camera "
+                "and her face not visible."
+            )
+        if re.search(r"(?i)\bentrance\b|门口|入口", f"{setting} {shot.setting} {spec.setting_ref}"):
+            if "entrance" not in correction.casefold():
+                correction += (
+                    " Keep the location at the apartment building entrance, "
+                    "outdoors, not an interior hallway."
+                )
     parts.extend(filter(None, (setting, action, correction)))
     surfaces = f"{action} {setting}"
     script_rule = _script_rule(state)
