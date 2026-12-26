@@ -422,13 +422,11 @@ def test_letter_page_action_is_not_replaced_by_quoted_deathbed_narration(tmp_pat
     person_action = "sits on a hard chair" in lowered or "sleeps beside the bed" in lowered
     assert not (scenery and person_action)
     assert "letter" in lowered or "page" in lowered
-    assert "blank" in lowered and "paper" in lowered
-    assert "zero handwriting" in lowered or "no handwriting" in lowered
-    assert (
-        "cursive" in lowered
-        or "zero ink lines" in lowered
-        or "blank unruled cream paper" in lowered
-    )
+    # Round 74: "the first line visible" asks for dense unreadable ink strokes.
+    assert "blank unruled cream paper" not in lowered
+    assert "zero handwriting" not in lowered
+    assert "dense dark handwritten ink lines and strokes" in lowered
+    assert "no readable text or glyphs" in lowered
 
 
 def test_reported_speech_extras_stay_out_and_elderly_servant_is_elder(tmp_path):

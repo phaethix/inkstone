@@ -2183,6 +2183,81 @@ def _shot_focus_blob(spec: PagePanelSpec, shot: ShotDecision | None = None) -> s
     )
 
 
+_ECU_OBJECT_FOCUS = re.compile(
+    r"(?i)\b(?:fingers?|hands?|thumb|doorbell|door\s*knob|doorknob|knocker|key|keys|"
+    r"letter|envelope|bell|button|ring)\b|手指|门铃|门把手|钥匙|信"
+)
+_ECU_FACE_FOCUS = re.compile(
+    r"(?i)\b(?:eyes?|brow|brows|gaze|expression|face|lips|mouth|eyelids?)\b|眼睛|眼神|表情|脸|眉"
+)
+_ECU_OBJECT_RULE = (
+    "macro extreme close-up: the frame is filled ONLY with the hand or finger and the object "
+    "it touches; no face, no head, no torso, no shoulders, and no room wall or doorway in frame; "
+    "do not pull back to a medium close-up"
+)
+_ECU_FACE_RULE = (
+    "extreme tight crop: ONLY the face, eyes, and expression fill at least 75% of the frame, "
+    "with the forehead and chin cropped at the frame edges; no shoulders, no chest, no torso, "
+    "and no background doorway or room; do not pull back to a medium close-up or "
+    "head-and-shoulders portrait"
+)
+_ECU_LOOSE_FRAMING = (
+    "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view",
+)
+
+
+def _extreme_closeup_kind(spec: PagePanelSpec) -> str:
+    """'object' or 'face' for an extreme close-up, else ''."""
+    shot = spec.shot_decision
+    action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    planned = f"{spec.shot or ''} {action}"
+    explicit = bool(re.search(r"(?i)extreme[_\s-]*close|\bECU\b|大特写", planned))
+    if not explicit:
+        return ""
+    if not action:
+        return ""
+    # The subject named right after the framing words decides the crop.
+    head = re.split(r"[;.]", action, maxsplit=1)[0]
+    obj = _ECU_OBJECT_FOCUS.search(head)
+    face = _ECU_FACE_FOCUS.search(head)
+    if obj and (not face or obj.start() <= face.start()):
+        return "object"
+    if face:
+        return "face"
+    obj = _ECU_OBJECT_FOCUS.search(action)
+    face = _ECU_FACE_FOCUS.search(action)
+    if obj and not face:
+        return "object"
+    if face and not obj:
+        return "face"
+    return ""
+
+
+def _enforce_extreme_closeup_prompt(prompt: str, spec: PagePanelSpec) -> str:
+    kind = _extreme_closeup_kind(spec)
+    if not kind or not prompt:
+        return prompt
+    text = prompt
+    for loose in _ECU_LOOSE_FRAMING:
+        text = text.replace(loose, "")
+    text = text.replace(_CLOSEUP_CROP_RULE, "")
+    if kind == "object":
+        text = text.replace(
+            "tight close-up filling the frame with the specified eyes, face, "
+            "or expression; keep the face in frame; no full-body person or portrait; "
+            "do not pull back to a portrait crop",
+            _ECU_OBJECT_RULE,
+        )
+        rule = _ECU_OBJECT_RULE
+    else:
+        rule = _ECU_FACE_RULE
+    text = re.sub(r"(?:\.\s*){2,}", ". ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if rule not in text:
+        text = f"{text} {rule}"
+    return text
+
+
 def _extreme_close_shot(spec: PagePanelSpec) -> bool:
     tokens = _effective_camera_tokens(spec)
     return "extreme_close" in tokens or "extreme_close" in (spec.shot or "")
@@ -2488,7 +2563,9 @@ _BLANK_PAPER_CLAUSE_RE = re.compile(
 )
 _WRITTEN_PAGE_INK_RULE = (
     "the letter page is covered with dense, tightly packed unreadable handwritten ink strokes "
-    "and visible dark ink lines, illegible marks only, no readable letters or words"
+    "and visible dark ink lines, illegible marks only, no readable letters or words; "
+    "dense dark handwritten ink lines and strokes run across the cream sheet, "
+    "pure stylized cursive ink strokes, no readable text or glyphs, no readable words"
 )
 
 
@@ -2502,22 +2579,53 @@ def _written_letter_page_closeup(spec: PagePanelSpec) -> bool:
     if not _paper_closeup_shot(spec):
         return False
     action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
-    if not _blank_paper_clause_present(action):
-        return False
     rest = _BLANK_PAPER_CLAUSE_RE.sub(" ", action)
+    rest = re.sub(r"(?i)plain blank unruled cream paper.*$", " ", rest)
     if not re.search(r"(?i)\b(?:letter|page|manuscript)\b|信|纸", rest):
         return False
-    return bool(
-        re.search(
-            r"(?i)\b(?:strokes|tightly packed|illegible)\b|笔迹|字迹",
-            rest,
-        )
-    )
+    if re.search(r"(?i)\b(?:blank|unmarked|empty)\s+(?:sheet|paper|page|surface)\b|空白", rest):
+        return False
+    if re.search(r"(?i)\b(?:strokes|tightly packed|illegible)\b|笔迹|字迹", rest):
+        return True
+    # A sheet whose first/opening line or handwriting is described as visible is written.
+    return bool(_VISIBLE_WRITTEN_LINE.search(rest))
+
+
+_VISIBLE_WRITTEN_LINE = re.compile(
+    r"(?i)\b(?:first|opening|top)\s+(?:handwritten\s+|written\s+)?line\s+"
+    r"(?:is\s+|was\s+)?(?:visible|shown|seen)\b"
+    r"|\b(?:visible|shows?|showing)\s+(?:the\s+)?(?:first|opening|top)\s+"
+    r"(?:handwritten\s+)?line\b"
+)
 
 
 def _strip_blank_paper_clauses_for_written_page(text: str) -> str:
     cleaned = _BLANK_PAPER_CLAUSE_RE.sub(" ", text or "")
     return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _stale_blank_paper_clause(spec: PagePanelSpec) -> bool:
+    """A blank-paper clause left on a scene that shows no paper sheet is stale."""
+    if _blank_paper_mode(spec) or _unlettered_paper_closeup(spec):
+        return False
+    if _paper_closeup_shot(spec) or _written_letter_page_closeup(spec):
+        return False
+    blob = " ".join(
+        filter(None, (spec.action, spec.shot_decision.action if spec.shot_decision else ""))
+    )
+    return _blank_paper_clause_present(blob)
+
+
+def _strip_stale_blank_paper(text: str) -> str:
+    cleaned = _BLANK_PAPER_CLAUSE_RE.sub(" ", text or "")
+    cleaned = re.sub(
+        r"(?i)\b(?:plain\s+)?(?:blank\s+)?unruled cream paper with an empty clean surface"
+        r"(?:,\s*zero[^,.;]*)*",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"(?i)\bplain blank unruled cream paper[^.;]*", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;.")
 
 
 def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
@@ -10866,6 +10974,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_parent_adult_stage(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _override_explicit_teen_age_stage(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _replace_furniture_outfits(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
@@ -14342,6 +14452,12 @@ def _face_in_frame(spec: PagePanelSpec, person: PanelPerson, action: str) -> boo
     return _stage_visible(action)
 
 
+_BEDSIDE_MEMORY_SCENE = re.compile(
+    r"(?i)\b(?:bedside|bed|deathbed|memory|memories|flashback|inset|boy|candles?|"
+    r"forehead|towel)\b|床|蜡烛|回忆"
+)
+
+
 def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
     """A close letter page that also shows the reader's eyes or expression."""
     tokens = _effective_camera_tokens(spec)
@@ -14352,7 +14468,12 @@ def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
         return False
     shot_action = shot.action if shot else ""
     blob = _strip_layout_page_refs(" ".join(filter(None, (action, spec.action, shot_action))))
-    blob = _strip_letter_writer_name(blob)
+    blob = _strip_narrative_letter_refs(blob)
+    scene = f"{blob} {spec.setting_ref or ''} {(shot.setting if shot else '') or ''}"
+    if _BEDSIDE_MEMORY_SCENE.search(scene):
+        return False
+    if not _paper_closeup_shot(spec):
+        return False
     letter = bool(
         re.search(
             r"(?i)\b(?:letter|letter\s+page|page\s+of\s+the\s+letter|"
@@ -14509,12 +14630,14 @@ def _redraw_correction(
             "match this framing and visible action precisely" + ("" if detail else ": " + action)
         )
         tokens = _camera_tokens(framing)
+        letter_action = _strip_narrative_letter_refs(action)
         letter_eyes = bool(
-            re.search(r"(?i)\b(?:letter|page)\b", _strip_letter_writer_name(action))
+            re.search(r"(?i)\b(?:letter|page)\b", letter_action)
             and re.search(
                 r"(?i)\b(?:reading eyes|eyes soften|eyes?|expression|surprised)\b",
-                action,
+                letter_action,
             )
+            and not _BEDSIDE_MEMORY_SCENE.search(letter_action)
         )
         if "extreme_wide" in tokens and identities and not scenery:
             instructions.append(
@@ -14805,6 +14928,17 @@ def _neutralize_paper_closeup_text(text: str) -> str:
     return cleaned
 
 
+def _strip_narrative_letter_refs(text: str) -> str:
+    """'the present letter scene' / 'letter-writer' name the story frame, not a letter prop."""
+    blob = _strip_letter_writer_name(text or "")
+    return re.sub(
+        r"(?i)\b(?:the\s+)?(?:present|current|ongoing|framing|surrounding)?\s*letter\s+"
+        r"(?:scene|narrative|story|frame|sequence)\b|信中(?:的)?(?:场景|回忆)",
+        " scene ",
+        blob,
+    )
+
+
 def _strip_letter_writer_name(text: str) -> str:
     """The character name 'letter-writer' is a person, never a letter or paper prop."""
     return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " person ", text or "")
@@ -14826,7 +14960,9 @@ def _paper_closeup_shot(spec: PagePanelSpec) -> bool:
             )
         )
     )
-    blob = _strip_letter_writer_name(blob)
+    blob = _strip_narrative_letter_refs(blob)
+    blob = _BLANK_PAPER_CLAUSE_RE.sub(" ", blob)
+    blob = re.sub(r"(?i)plain blank unruled cream paper.*$", " ", blob)
     return bool(_PAPER_CLOSEUP_RE.search(blob))
 
 
@@ -14899,6 +15035,99 @@ def _parent_role_name(state: AgentState, name: str) -> bool:
     return bool(row is not None and (row.narrative_function or "") == "parent")
 
 
+def _candle_vigil_blob(spec: PagePanelSpec) -> str:
+    shot = spec.shot_decision
+    return " ".join(
+        part
+        for part in (
+            spec.action,
+            shot.action if shot else "",
+            spec.setting_ref,
+            shot.setting if shot else "",
+        )
+        if part
+    )
+
+
+_CANDLE_CHILD_BED_VIGIL = re.compile(
+    r"(?is)(?=.*(?:child'?s bed|children'?s bed|deathbed|narrow bed|儿童床|窄小的床))"
+    r"(?=.*(?:candles?|candlelight|蜡烛))"
+)
+
+
+_EXPLICIT_TEEN_AGE_CUE = re.compile(
+    r"(?i)\b(?:1[3-7])\s*(?:-|\s)?years?[- ]old\b"
+    r"|\b(?:thirteen|fourteen|fifteen|sixteen|seventeen)(?:[- ]years?[- ]old)?\b"
+    r"(?=\s+(?:girl|narrator|schoolgirl|young woman|year))"
+    r"|\b(?:is|was|aged|age)\s+(?:thirteen|fourteen|fifteen|sixteen|seventeen|1[3-7])\b"
+    r"|\b1[3-7]\s*岁|(?:十三|十四|十五|十六|十七)\s*岁"
+    r"|\bschoolgirl\b|少女|女学生"
+)
+_TEEN_GIRL_SUBJECT = re.compile(r"(?i)\b(?:girl|narrator|schoolgirl|she|woman)\b|女孩|少女|姑娘|她")
+
+
+def _override_explicit_teen_age_stage(state: AgentState, spec: PagePanelSpec) -> bool:
+    """An explicit teen age in the panel's own action beats an @adult stage."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if not _EXPLICIT_TEEN_AGE_CUE.search(action):
+        return False
+    if _EXPLICIT_ADULT_FOR_SUBJECT.search(action):
+        return False
+    names = list(shot.people)
+    narrator = grounding._narrator_bible_name(state)
+    if len(names) == 1:
+        targets = names if _TEEN_GIRL_SUBJECT.search(action) else []
+    else:
+        targets = [
+            name
+            for name in names
+            if name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
+        ]
+        if not targets and _TEEN_GIRL_SUBJECT.search(action):
+            targets = [name for name in names if (shot.people[name].gender or "") == "female"]
+            if len(targets) != 1:
+                targets = []
+    child = _bed_child_bible_name(state)
+    changed = False
+    for name in targets:
+        if child and name == child:
+            continue
+        person = shot.people.get(name)
+        if person is None or _own_elder_identity(state, name):
+            continue
+        if (person.gender or "") == "male":
+            continue
+        if person.stage != "teen":
+            person.stage = "teen"
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) != "teen":
+            person.age = None
+            changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        planned = []
+        for raw in spec.characters:
+            base, _, tag = (raw or "").partition("@")
+            canonical = grounding._canonical_name(base, grounding._name_index(state)) or base
+            if (
+                tag
+                and tag != "teen"
+                and any(canonical == n or base.strip() == n for n in targets)
+                and shot.people.get(canonical, shot.people.get(base.strip())) is not None
+                and (shot.people.get(canonical) or shot.people.get(base.strip())).stage == "teen"
+            ):
+                planned.append(f"{base}@teen")
+            else:
+                planned.append(raw)
+        spec.characters = planned
+    return changed
+
+
 def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
     """Parents and the bereaved mother beside her dead child are never staged as children."""
     shot = spec.shot_decision
@@ -14913,6 +15142,9 @@ def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
             blob,
         )
     )
+    # A candlelit child's-bed vigil is the deathbed even when the boy is not named.
+    if not bed and _CANDLE_CHILD_BED_VIGIL.search(blob):
+        bed = True
     child = _bed_child_bible_name(state)
     narrator = grounding._narrator_bible_name(state)
     changed = False
@@ -15429,6 +15661,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             f"{spec.action or ''} {shot.action or ''}",
         ):
             parts.append(_BLANK_CREAM_PAPER_CLOSEUP)
+    if _stale_blank_paper_clause(spec):
+        parts = [_strip_stale_blank_paper(part) for part in parts]
+        parts = [part for part in parts if part]
     if _written_letter_page_closeup(spec):
         parts = [
             _strip_blank_paper_clauses_for_written_page(
@@ -15490,6 +15725,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     final = _finalize_t2i_prompt(
         _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec))
     )
+    if _stale_blank_paper_clause(spec):
+        final = _strip_stale_blank_paper(final)
     if _written_letter_page_closeup(spec):
         final = _BLANK_PAPER_CLAUSE_RE.sub(" ", final)
         final = re.sub(
@@ -15500,7 +15737,9 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         final = re.sub(r"\s+", " ", final).strip()
         if _WRITTEN_PAGE_INK_RULE not in final:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
-    return final
+        if "wordless" not in final.casefold():
+            final = f"{final}. {_WORDLESS_RULE}"
+    return _enforce_extreme_closeup_prompt(final, spec)
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -15670,8 +15909,11 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     if _DOOR_SHOT_RE.search(scene_blob):
         suffix += f", {_UNMARKED_DOOR_RULE}"
     parts.append(suffix)
-    return _finalize_t2i_prompt(
-        _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec, note))
+    return _enforce_extreme_closeup_prompt(
+        _finalize_t2i_prompt(
+            _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec, note))
+        ),
+        spec,
     )
 
 
