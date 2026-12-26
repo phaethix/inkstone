@@ -58,6 +58,7 @@ from core.agent.panel_review import (
     _normalized_life_stage,
     _stage_visible,
     action_background_extras,
+    action_depicts_unnamed_person,
     action_supporting_figures,
     allowed_unnamed_people,
     appearance_conflict,
@@ -2682,10 +2683,14 @@ def _drawn_surface(spec: PagePanelSpec, shot: ShotDecision) -> tuple[str, str, b
 
 def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) -> str:
     framed = shot.action or action
-    if not shot.people and (
-        _EMPTY_OF_PEOPLE.search(framed)
-        or _ABSENT_SUBJECT_SCENERY.search(framed)
-        or re.search(r"(?i)\bnot present\b", framed)
+    if (
+        not shot.people
+        and not action_depicts_unnamed_person(framed)
+        and (
+            _EMPTY_OF_PEOPLE.search(framed)
+            or _ABSENT_SUBJECT_SCENERY.search(framed)
+            or re.search(r"(?i)\bnot present\b", framed)
+        )
     ):
         return "no people in the image; scenery only"
     if shot.people:
@@ -9799,6 +9804,60 @@ def _strip_uncast_ots_framing(action: str, cast_names: set[str], state: AgentSta
     return updated or text
 
 
+_THROUGH_PEEPHOLE_POV_RE = re.compile(
+    r"(?i)\b(?:view|seen|looking)\s+through\s+(?:a|the)\s+(?:small\s+)?(?:round\s+)?(?:brass\s+)?peephole\b"
+)
+_PEEPHOLE_EYE_APERTURE_RE = re.compile(
+    r"(?i)\b(?:eye|eyes|eyebrow|brow)\b.{0,48}\b(?:aperture|peephole|edge|rim)\b"
+)
+
+
+def _normalize_solo_peephole_pov(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Keep a solo-watcher peephole panel on the watcher's side instead of mixing two viewpoints."""
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) != 1:
+        return False
+    action = shot.action or spec.action or ""
+    if not action or not re.search(r"(?i)\bpeephole\b|窥视孔", action):
+        return False
+    if action_supporting_figures(action, spec.action or ""):
+        return False
+    mixed_pov = bool(
+        _THROUGH_PEEPHOLE_POV_RE.search(action) or _PEEPHOLE_EYE_APERTURE_RE.search(action)
+    )
+    if not mixed_pov:
+        return False
+    lone_name, person = next(iter(shot.people.items()))
+    narrator = grounding._narrator_bible_name(state)
+    is_watcher = bool(
+        (narrator and lone_name == narrator) or _PEEPHOLE_EYE_APERTURE_RE.search(action)
+    )
+    if not is_watcher:
+        return False
+    if person.gender == "female" and person.stage in {"teen", "child"}:
+        age_label = "thirteen-year-old girl" if person.age == 13 else "young girl"
+        watcher_ref = f"The {age_label}"
+        pronoun = "she"
+    elif person.gender == "male" and person.stage in {"teen", "child"}:
+        watcher_ref = "The young boy"
+        pronoun = "he"
+    else:
+        watcher_ref = person.label or lone_name
+        pronoun = (
+            "she" if person.gender == "female" else "he" if person.gender == "male" else "they"
+        )
+    rewritten = (
+        f"{watcher_ref} leans close to the closed wooden door, peering intently through "
+        f"the small round brass peephole; only {pronoun} is visible on this side of the door, "
+        "with no other person in the frame."
+    )
+    if shot.action == rewritten and spec.action == rewritten:
+        return False
+    shot.action = rewritten
+    spec.action = rewritten
+    return True
+
+
 def _strip_offscreen_action(action: str, dropped: list[str], state: AgentState) -> str:
     """Remove absence clauses so the prompt never lists a person it also hides."""
     text = action or ""
@@ -10151,6 +10210,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _strip_shot_off_panel_text(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_shot_absent_and_uncast_text(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _normalize_solo_peephole_pov(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_shot_action_subjects(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -13040,7 +13101,10 @@ _CAMERA_FRAMING = {
         "tight framing on the named detail; "
         "no full-body composition and no medium or wide composition"
     ),
-    "over_shoulder": "over-the-shoulder shot (look forward from just behind shoulder height)",
+    "over_shoulder": (
+        "over-the-shoulder shot (camera behind the foreground character's shoulder "
+        "in a rear three-quarter view looking toward the facing character)"
+    ),
     "low_angle": "low angle (camera below the subject looking up)",
     "high_angle": "high angle (camera above the subject looking down)",
     "dutch": "Dutch angle (tilt the camera so the horizon is diagonal)",
@@ -13711,7 +13775,11 @@ def _redraw_correction(
             )
         else:
             instructions.append("show exactly the specified people once each, no others")
-    elif body_part_visible(framed) or staged_figure_count(framed):
+    elif (
+        body_part_visible(framed)
+        or staged_figure_count(framed)
+        or action_depicts_unnamed_person(framed)
+    ):
         instructions.append(
             "show the body part or figures the action requires; do not add other people"
         )
@@ -14444,6 +14512,8 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
         )
     elif names:
         parts.append(f"the only people in the image are: {', '.join(names)}")
+    elif action_depicts_unnamed_person(_panel_action_blob(spec)):
+        parts.append("show only the person described in the action; no other people")
     else:
         parts.append("no people in the image; scenery only")
     forbidden_outfits = _forbidden_outfit_phrases(state, cast, spec)
