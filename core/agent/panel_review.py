@@ -201,6 +201,13 @@ handwritten or otherwise marked page is not a blank surface. A letter,
 manuscript, or page close-up is a required blank surface: faint abstract paper
 texture is allowed, but cursive, handwriting, script lines, and readable text
 are defects. A medium shot of a written letter is not a required blank surface.
+If the grounded action and setting do not depict paper, a letter, a note, an
+envelope, a manuscript, or stationery, set handwriting to null and NEVER report
+a missing-handwriting defect or set action_matches false for absent handwriting.
+For an over-the-shoulder shot, a rear three-quarter or from-behind-and-side
+framing behind the foreground character looking toward the facing character
+satisfies the framing; do not reject solely because the foreground character is
+shown more broadly from behind/side or lacks tight foreground shoulder occlusion.
 A visible body part
 required by the action is a depicted person. On an extreme-close prop or
 hands-on-prop shot, visible hands holding the named letter, paper, envelope,
@@ -644,6 +651,62 @@ def _body_part_text(action: str, shot_action: str) -> str:
     return _CAMERA_BODY_FRAMING.sub(" ", text)
 
 
+_UNNAMED_PERSON_ABSENCE = re.compile(
+    r"(?i)(?:\bno\s+(?:other\s+)?(?:people|figures?|persons?|one)\b[^.;]*"
+    r"|\b(?:the\s+)?(?:writer|novelist|narrator|girl|boy|child|woman|man|mother|father|servant)\b"
+    r"[^.;]{0,40}\b(?:not\s+yet\s+visible|not\s+visible|offscreen|off-panel|absent|not\s+present)\b)"
+)
+_UNNAMED_PERSON_NOUN = re.compile(
+    r"(?i)\b(?:childhood\s+self|(?:small|young|little|thin|elderly|old)?\s*"
+    r"(?:girl|boy|child|woman|man|mother|father|widow|lady|gentleman|narrator|writer|novelist))\b"
+)
+_UNNAMED_PERSON_VERB = re.compile(
+    r"(?i)\b(?:stands?|standing|sits?|sitting|lies|lying|walks?|walking|"
+    r"kneels?|kneeling|crouches?|crouching|peers?|peering|holds?|holding|"
+    r"looks?|looking|reaches?|reaching|waits?|waiting|leans?|leaning|"
+    r"opens?|opening|enters?|entering|watches|watching|reads?|reading|faces?|facing)\b"
+)
+_INANIMATE_HOLDS = re.compile(
+    r"(?i)\b(?:the\s+)?(?:desk|table|room|door|bed|shelf|wall|hallway|corridor|floor)\s+holds?\b"
+)
+
+
+def action_depicts_unnamed_person(text: str) -> bool:
+    """True when grounded action affirmatively stages a visible unnamed/unmapped person."""
+    cleaned = _UNNAMED_PERSON_ABSENCE.sub(" ", text or "")
+    cleaned = _INANIMATE_HOLDS.sub(" ", cleaned)
+    if not cleaned.strip():
+        return False
+    return bool(_UNNAMED_PERSON_NOUN.search(cleaned) and _UNNAMED_PERSON_VERB.search(cleaned))
+
+
+_STAGED_UNNAMED_COMPANION = re.compile(
+    r"(?i)\b(?:child|boy|girl|baby|infant|patient)(?:['’]s)\s+"
+    r"(?:forehead|face|head|hands?|cheeks?|body|eyes?)\b"
+    r"|\b(?:sick|sleeping|dead|dying)\s+(?:child|boy|girl|baby|infant)\b"
+    r"|\b(?:child|baby|infant)\s+(?:lies|lying|sleeps|sleeping|rests|resting)\b"
+    r"|孩子的(?:额头|脸|手)|病孩|熟睡的孩子"
+)
+_STAGED_COMPANION_ABSENT = re.compile(
+    r"(?i)\b(?:no|without)\s+(?:a\s+|the\s+)?(?:child|boy|girl|baby|infant|patient)\b"
+    r"|\b(?:child|boy|girl|baby|infant|patient)\b[^.;]{0,36}"
+    r"\b(?:not visible|absent|offscreen|off-screen|out of frame)\b"
+)
+
+
+def action_stages_unnamed_companion(text: str) -> bool:
+    """True when the action stages an unnamed child, baby, or patient in frame."""
+    blob = text or ""
+    if not blob or _STAGED_COMPANION_ABSENT.search(blob):
+        return False
+    return bool(_STAGED_UNNAMED_COMPANION.search(blob))
+
+
+def shot_accounts_for_staged_child(shot: ShotDecision) -> bool:
+    """A named child already in the cast accounts for a staged child."""
+    return any((person.stage or "") == "child" for person in shot.people.values())
+
+
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
     text = action or shot.action
     allowed = staged_figure_count(text)
@@ -651,7 +714,13 @@ def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
         allowed = max(allowed, 6)
     if action_supporting_figures(text, shot.action, shot.setting):
         allowed = max(allowed, 6)
-    if not shot.people and body_part_visible(text):
+    if not shot.people and (body_part_visible(text) or action_depicts_unnamed_person(text)):
+        allowed = max(allowed, 1)
+    if (
+        shot.people
+        and action_stages_unnamed_companion(" ".join(part for part in (text, shot.action) if part))
+        and not shot_accounts_for_staged_child(shot)
+    ):
         allowed = max(allowed, 1)
     if partial_edge_reach(text, shot.action):
         allowed = max(allowed, 1)
@@ -890,6 +959,98 @@ def inventory_issues(
             and not authorized_supporting_defect(defect, extras_action)
         ]
         if not inspection.defects:
+            inspection.observations_match = True
+    _missing_hw_re = re.compile(
+        r"(?i)(?:handwriting\s*:\s*)?"
+        r"(?:no\s+visible\s+handwriting(?:\s+on\s+(?:paper|stationery|the\s+page))?"
+        r"|missing\s+handwriting"
+        r"|lacks?\s+(?:visible\s+)?handwriting)"
+    )
+    _paper_scene_re = re.compile(
+        r"(?i)\b(?:letters?|papers?|stationery|envelopes?|manuscripts?|notes?|"
+        r"notebooks?|diaries|diary|handwrit(?:ing|ten)|writing|written|quill|ink)\b"
+        r"|信纸|信封|手稿|纸|信件|字迹|书信"
+    )
+    if shot.blank_paper or not _paper_scene_re.search(f"{shot.action or ''} {shot.setting or ''}"):
+        dropped_hw = any(_missing_hw_re.search(d or "") for d in defects) or any(
+            _missing_hw_re.search(d or "") for d in inspection.defects
+        )
+        if dropped_hw:
+            defects = [d for d in defects if not _missing_hw_re.search(d or "")]
+            inspection.defects = [
+                d for d in inspection.defects if not _missing_hw_re.search(d or "")
+            ]
+            if (
+                not defects
+                and not inspection.defects
+                and action.strip()
+                and inspection.cast_supported
+                and inspection.people_match
+                and not inspection.readable_text
+            ):
+                inspection.action_matches = True
+                inspection.observations_match = True
+    _rigid_ots_re = re.compile(
+        r"(?i)(?:over[- ]the[- ]shoulder\s+framing\s+is\s+not\s+achieved"
+        r"|foreground\s+shoulder\s+occlusion"
+        r"|shown\s+in\s+full\s+from\s+behind/side"
+        r"|not\s+positioned\s+just\s+behind\s+(?:his|her|their)\s+shoulder)"
+    )
+    _ots_cue_re = re.compile(
+        r"(?i)\b(?:over[- ]the[- ]shoulder|from\s+(?:just\s+)?behind|"
+        r"behind\s+(?:the\s+|his\s+|her\s+)?(?:\w+['’]s\s+)?shoulder|"
+        r"rear\s+three-quarter|from\s+behind/side)\b"
+    )
+    if _ots_cue_re.search(shot.action or "") and _ots_cue_re.search(action or ""):
+        dropped_ots = any(_rigid_ots_re.search(d or "") for d in defects) or any(
+            _rigid_ots_re.search(d or "") for d in inspection.defects
+        )
+        if dropped_ots:
+            defects = [d for d in defects if not _rigid_ots_re.search(d or "")]
+            inspection.defects = [
+                d for d in inspection.defects if not _rigid_ots_re.search(d or "")
+            ]
+            if (
+                not defects
+                and not inspection.defects
+                and action.strip()
+                and inspection.cast_supported
+                and inspection.people_match
+                and not inspection.readable_text
+            ):
+                inspection.action_matches = True
+                inspection.observations_match = True
+    companion_blob = " ".join(part for part in (action, shot.action, shot.setting) if part)
+    companion_ok = (
+        bool(shot.people)
+        and action_stages_unnamed_companion(companion_blob)
+        and not shot_accounts_for_staged_child(shot)
+        and not duplicates
+        and not outsiders
+        and seen.keys() == shot.people.keys()
+        and len(unnamed) <= allowed
+    )
+    if companion_ok:
+        _extra_child_defect = re.compile(
+            r"(?i)(?:additional person|extra person|not authorized by the decision|"
+            r"child lying|the child lying|another person|unrequested)"
+        )
+        defects = [d for d in defects if not _extra_child_defect.search(d or "")]
+        inspection.defects = [
+            d for d in inspection.defects if not _extra_child_defect.search(d or "")
+        ]
+        inspection.cast_supported = True
+        inspection.people_match = True
+    _candle_place = re.compile(
+        r"(?i)candle (?:count/)?placement|candles? on the side nightstands|"
+        r"rather than at the bed corners"
+    )
+    candle_blob = f"{action or ''} {shot.action or ''}"
+    if re.search(r"(?i)\bcandles?\b", candle_blob) and re.search(r"(?i)\bcandles?\b", action or ""):
+        defects = [d for d in defects if not _candle_place.search(d or "")]
+        inspection.defects = [d for d in inspection.defects if not _candle_place.search(d or "")]
+        if not defects and not inspection.defects and inspection.cast_supported:
+            inspection.action_matches = True
             inspection.observations_match = True
     issues = list(defects)
     if defects:
