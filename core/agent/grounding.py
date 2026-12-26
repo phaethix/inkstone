@@ -3160,7 +3160,7 @@ def _fit_multi_person_shot(spec: PagePanelSpec, shot: ShotDecision) -> None:
 
 
 _BODY_NOUN = re.compile(
-    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|palms?|arms?|"
+    r"(?i)\b(?:face|head|cheeks?|eyes?|lips?|hands?|fingers?|palms?|arms?|shoulders?|"
     r"profile|gaze|brow|body|figure|silhouette)\b"
     r"|脸|眼|手|头|身"
 )
