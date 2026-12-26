@@ -6830,10 +6830,14 @@ _BITTEN_NAIL_SPEC = re.compile(
 )
 _FIFTH_CANDLE_OPTICS = re.compile(
     r"(?i)(?:the\s+)?(?:exact\s+)?(?:fifth|5th)\s+candle(?:'s)?"
-    r"(?:\s+(?:flame|out[- ]of[- ]focus|bokeh|reflection|flicker)){0,4}"
+    r"(?:\s+(?:flame|out[- ]of[- ]focus|bokeh|reflection|flicker)){1,4}"
     r"(?:\s+on\s+(?:her|his|the)\s+cheek)?"
-    r"|第五支蜡烛(?:的烛焰)?(?:及其)?(?:在她脸颊上的)?(?:闪烁)?(?:倒影)?"
+    r"|(?:the\s+)?(?:exact\s+)?(?:fifth|5th)\s+candle(?:'s)?"
+    r"\s+(?:out[- ]of[- ]focus\s+)?(?:reflection|bokeh|flicker)"
+    r"|第五支蜡烛(?:的烛焰)?(?:及其)?(?:在她脸颊上的)?(?:闪烁|倒影)+"
+    r"|第五支蜡烛的烛焰"
 )
+_FIFTH_CANDLE_PROP = re.compile(r"(?i)\b(?:the\s+)?(?:fifth|5th)\s+candle\b|第五支蜡烛")
 _WRITTEN_INK_PAGE = re.compile(
     r"(?i)\bink of the letter\b"
     r"|\bink\b.{0,48}\b(?:letter|page|manuscript)\b"
@@ -7060,7 +7064,20 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
             and not (shot.person_evidence or {}).get(name)
             and name not in (shot.person_evidence or {})
         )
-        if dialogue_only:
+        planned_here = {
+            (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
+        }
+        tag_keeps = False
+        if dialogue_only and name in planned_here:
+            tags, _neutral = drawing_references(state, camera_view(shot))
+            tag = tags.get(name, "")
+            tag_keeps = bool(tag and tag in action)
+        if dialogue_only and name not in planned_here:
+            _drop_shot_person(spec, name)
+            changed = True
+        elif (
+            dialogue_only and name in planned_here and not tag_keeps and not mentions(action, name)
+        ):
             _drop_shot_person(spec, name)
             changed = True
     if changed:
@@ -7330,6 +7347,7 @@ def _sanitize_unrenderable_micro_details(spec: PagePanelSpec) -> bool:
         raw = text or ""
         cleaned = _BITTEN_NAIL_SPEC.sub(" ", raw)
         cleaned = _FIFTH_CANDLE_OPTICS.sub(" lit candles ", cleaned)
+        cleaned = _FIFTH_CANDLE_PROP.sub(" five candles ", cleaned)
         if cleaned == raw:
             return raw
         return re.sub(r"\s+", " ", cleaned).strip(" ,;.")
@@ -7573,10 +7591,15 @@ def _collapse_role_extras_onto_planned(state: AgentState, spec: PagePanelSpec) -
     parent = _planned_parent_name(state, spec)
     if not parent:
         return False
+    planned_names = {
+        (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
+    }
     extras = [
         name
         for name in list(shot.people)
-        if name != parent and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
+        if name != parent
+        and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
+        and name not in planned_names
     ]
     if not extras:
         return False
@@ -7792,12 +7815,11 @@ def _cast_name_is_narrator_clone(state: AgentState, name: str) -> bool:
     narrator_row = bible_row(state, narrator) if narrator else None
     aliases = {
         item.strip()
-        for item in (
-            *(narrator_row.aliases if narrator_row is not None else ()),
-            *(row.aliases or ()),
-        )
+        for item in (narrator_row.aliases if narrator_row is not None else ())
         if item and item.strip()
     }
+    if narrator:
+        aliases.add(narrator)
     return folded in aliases and folded != "女孩"
 
 
@@ -10126,6 +10148,119 @@ def _restore_adult_locked_looks(state: AgentState, spec: PagePanelSpec, shot: Sh
     return changed
 
 
+_EXPLICIT_TEEN_ACTION = re.compile(
+    r"(?i)\b(?:teen(?:age)?\s+girl|teenage\s+girl|schoolgirl|young\s+girl|teen\s+girl)\b"
+    r"|\bteen(?:age)?\b"
+    r"|少女|女学生"
+)
+_EXPLICIT_CHILD_ACTION = re.compile(
+    r"(?i)\b(?:young\s+child|little\s+girl|small\s+child|schoolchild)\b|小女孩|小孩"
+)
+_EXPLICIT_ADULT_FOR_SUBJECT = re.compile(
+    r"(?i)\b(?:adult\s+woman|grown\s+woman|middle[- ]aged\s+woman|adult\s+man)\b"
+)
+
+
+def _align_explicit_youth_action_stage(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Align a staged person to teen/child when the action explicitly says so."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if not action:
+        return False
+    teen = bool(_EXPLICIT_TEEN_ACTION.search(action))
+    child = bool(_EXPLICIT_CHILD_ACTION.search(action))
+    if not teen and not child:
+        return False
+    if _EXPLICIT_ADULT_FOR_SUBJECT.search(action):
+        return False
+    wanted = "teen" if teen else "child"
+    names = list(shot.people)
+    targets: list[str] = []
+    if len(names) == 1:
+        targets = names
+    else:
+        narrator = grounding._narrator_bible_name(state)
+        for name in names:
+            if name and name in action:
+                targets.append(name)
+        if (
+            not targets
+            and narrator
+            and narrator in shot.people
+            and re.search(
+                r"(?i)\b(?:teen(?:age)?\s+girl|schoolgirl|young\s+girl|girl)\b|女孩|少女",
+                action,
+            )
+        ):
+            targets = [narrator]
+    changed = False
+    for name in targets:
+        person = shot.people.get(name)
+        if person is None:
+            continue
+        if grounding.adult_only_character(state, name):
+            continue
+        stages = grounding.bible_stages(state, name)
+        if stages and wanted not in stages and not (wanted == "teen" and "child" in stages):
+            continue
+        if (
+            wanted == "teen"
+            and person.stage == "child"
+            and not re.search(r"(?i)\bteen(?:age)?\b|少女", action)
+        ):
+            continue
+        if person.stage != wanted:
+            person.stage = wanted
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) not in {
+            "child",
+            "teen",
+        }:
+            person.age = None
+            changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+_STATED_CANDLE_COUNT = re.compile(
+    r"(?i)\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:lit\s+)?candles\b"
+)
+
+
+def _restore_stated_candle_count(spec: PagePanelSpec) -> bool:
+    """Keep an explicit candle count from the action in the drawn setting."""
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    match = _STATED_CANDLE_COUNT.search(action)
+    if not match:
+        return False
+    count = match.group(1)
+    changed = False
+    for owner, field in ((spec, "setting_ref"), (shot, "setting")):
+        current = getattr(owner, field) or ""
+        if not re.search(r"(?i)candles?|蜡烛", current):
+            continue
+        if re.search(rf"(?i)\b{re.escape(count)}\s+(?:lit\s+)?candles\b", current):
+            continue
+        updated = re.sub(
+            r"(?i)\b(?:lit\s+)?candles\b",
+            f"{count} lit candles",
+            current,
+            count=1,
+        )
+        if updated != current:
+            setattr(owner, field, updated)
+            changed = True
+    return changed
+
+
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     """The one decision for this panel. Later steps read it and do not decide again.
 
@@ -10335,6 +10470,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _strip_off_cast_setting(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _clear_no_people_cast(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _align_explicit_youth_action_stage(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_stated_candle_count(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)
@@ -14432,6 +14571,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
+    candle_count = _STATED_CANDLE_COUNT.search(
+        " ".join(part for part in (spec.action, shot.action, action) if part)
+    )
+    if candle_count:
+        parts.append(
+            f"draw exactly {candle_count.group(1)} lit candles, all visible in the frame; "
+            "do not omit candles and do not draw a different number"
+        )
     correction = _strip_speech_bubble_clauses(
         _redraw_correction(
             state.panel(spec.panel_id),
