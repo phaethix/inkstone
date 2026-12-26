@@ -2690,13 +2690,19 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
         return "no people in the image; scenery only"
     if shot.people:
         named = ", ".join(tags.values())
+        extras = action_background_extras(framed, action, shot.action, shot.setting)
+        supporting = action_supporting_figures(framed, action, shot.action, shot.setting)
         if staged_figure_count(framed):
+            if supporting:
+                return (
+                    f"named people in the image: {named}; "
+                    f"unnamed supporting figures described in the action may appear: {supporting}; "
+                    "other figures only as the action stages them; no other people"
+                )
             return (
                 f"named people in the image: {named}; "
                 "other figures only as the action stages them; no other people"
             )
-        extras = action_background_extras(framed, action, shot.action, shot.setting)
-        supporting = action_supporting_figures(framed, action, shot.action, shot.setting)
         if extras:
             return (
                 f"foreground named characters are strictly: {named}; "
@@ -5625,6 +5631,10 @@ def _prefer_shot_garment(
     garment = _shot_garment(name, moment, sole=sole)
     if not garment:
         return outfit
+    if _pre_1935_era(state.era, state.style_guide) and _PERIOD_SPORT_COAT_RE.search(garment):
+        if outfit and not _is_placeholder_lock(outfit) and not _PERIOD_SPORT_COAT_RE.search(outfit):
+            return outfit
+        garment = _rewrite_period_sport_coat(garment, state.era, state.style_guide)
     if garment.casefold() in outfit.casefold():
         return outfit
     row = bible_row(state, name)
@@ -5795,11 +5805,13 @@ def _normalize_shot_inputs(state: AgentState, spec: PagePanelSpec) -> None:
     This locates the panel's own beat. It does not choose the drawn action.
     """
     action = _art_only(spec.action)
+    spec.source_beat = source_beat(state.read_text() or state.source_text, spec)
     if not spec.timeline:
         found = _find_spec(state, spec.panel_id)
         page_time = found[0].timeline if found and found[1] is spec else ""
         spec.timeline = time_hint(f"{spec.setting_ref} {action}") or page_time or "present"
-    spec.source_beat = source_beat(state.read_text() or state.source_text, spec)
+    if spec.timeline == "present" and _explicit_youth_flashback(spec):
+        spec.timeline = "past"
 
 
 def _shot_digest(state: AgentState, spec: PagePanelSpec) -> str:
@@ -6784,8 +6796,17 @@ _BEREAVED_PARENT_BEAT = re.compile(
     re.I,
 )
 _FLASHBACK_YOUTH_BEAT = re.compile(
-    r"十三岁|小时候|当年我还|as a child|childhood flashback",
+    r"十三岁|小时候|当年我还|放学回家|搬运车停在楼前|搬运夫|印度的佛像|搬来好些书|"
+    r"上楼.{0,8}两级一步|两级一步|as a child|childhood flashback",
     re.I,
+)
+_FLASHBACK_YOUNG_GIRL_CUE = re.compile(
+    r"(?i)\b(?:the\s+small\s+girl|the\s+girl|schoolgirl|young\s+girl)\b|"
+    r"小女孩|十三岁|放学回家",
+)
+_PRESENT_ADULT_NARRATOR_CUE = re.compile(
+    r"(?i)\b(?:adult\s+woman|dying\s+woman|writing\s+a\s+letter|writing\s+desk)\b|"
+    r"写信|我的儿子|儿子昨天死了|我死了的孩子|我那死了的孩子",
 )
 _BITTEN_NAIL_SPEC = re.compile(
     r"(?i)(?:[,;]?\s*)?(?:a |the )?(?:bitten\s+(?:finger)?nails?|nails?\s+bitten)"
@@ -7070,8 +7091,10 @@ def _explicit_youth_flashback(spec: PagePanelSpec, shot: ShotDecision | None = N
         part
         for part in (
             spec.source_beat,
+            spec.caption,
             spec.action,
             shot.source_beat if shot is not None else "",
+            shot.caption if shot is not None else "",
             shot.action if shot is not None else "",
         )
         if part
@@ -7134,6 +7157,147 @@ def _stage_bereaved_narrator_adult(state: AgentState, spec: PagePanelSpec) -> bo
     if rewritten != list(spec.characters):
         spec.characters = rewritten
         changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
+
+
+def _stage_youth_flashback_past(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Keep letter-body youth flashbacks on past timeline with teen narrator, no age=41."""
+    shot = spec.shot_decision
+    if shot is None or _bereaved_parent_beat(spec, shot):
+        return False
+    blob = " ".join(
+        part
+        for part in (
+            spec.source_beat,
+            spec.caption,
+            spec.action,
+            shot.source_beat,
+            shot.caption,
+            shot.action,
+        )
+        if part
+    )
+    if _PRESENT_ADULT_NARRATOR_CUE.search(blob):
+        return False
+    narrator = grounding._narrator_bible_name(state)
+    index = grounding._name_index(state)
+    narrator_in_panel = bool(
+        narrator
+        and (
+            narrator in shot.people
+            or any(
+                (
+                    grounding._canonical_name((raw or "").partition("@")[0], index)
+                    or (raw or "").partition("@")[0]
+                )
+                == narrator
+                for raw in spec.characters
+            )
+        )
+    )
+    bound_narrator_age: int | None = None
+    if narrator and shot.binding is not None:
+        for subj in shot.binding.subjects or []:
+            canon = grounding._canonical_name(subj.name, index) or subj.name
+            if canon == narrator and subj.age is not None and 1 <= subj.age <= 17:
+                bound_narrator_age = subj.age
+                break
+    narrator_row = bible_row(state, narrator) if narrator else None
+    has_past_youth_bible = bool(
+        narrator_row is not None
+        and any(
+            "@past" in (k or "").lower() and (k or "").lower().split("@", 1)[0] in {"child", "teen"}
+            for mapping in (
+                narrator_row.stage_outfits or {},
+                narrator_row.stage_hair or {},
+                narrator_row.stage_faces or {},
+            )
+            for k in mapping
+        )
+    )
+    explicit = _explicit_youth_flashback(spec, shot)
+    girl_flashback = bool(
+        narrator_in_panel
+        and _FLASHBACK_YOUNG_GIRL_CUE.search(blob)
+        and (bound_narrator_age is not None or has_past_youth_bible)
+    )
+    if not (explicit or girl_flashback):
+        return False
+    changed = False
+    if (spec.timeline or "") != "past":
+        spec.timeline = "past"
+        changed = True
+    if (shot.timeline or "") != "past":
+        shot.timeline = "past"
+        changed = True
+    target_stage = "teen"
+    if bound_narrator_age is not None:
+        target_stage = grounding.stage_for_grounded_age(bound_narrator_age)
+    for name, person in shot.people.items():
+        canon = grounding._canonical_name(name, index) or name
+        if (person.timeline or "") != "past":
+            person.timeline = "past"
+            changed = True
+        if narrator and canon == narrator:
+            if person.stage != target_stage:
+                person.stage = target_stage
+                changed = True
+            if bound_narrator_age is not None and person.age != bound_narrator_age:
+                person.age = bound_narrator_age
+                changed = True
+            elif person.age is not None and grounding.stage_for_grounded_age(person.age) not in {
+                "child",
+                "teen",
+            }:
+                person.age = None
+                changed = True
+            if person.hair and re.search(r"(?i)low bun|mourning", person.hair):
+                person.hair = ""
+                changed = True
+            if narrator_row is not None:
+                past_outfit = (
+                    (narrator_row.stage_outfits or {}).get(f"{target_stage}@past")
+                    or (narrator_row.stage_outfits or {}).get("teen@past")
+                    or (narrator_row.stage_outfits or {}).get("child@past")
+                    or ""
+                ).strip()
+                adult_outfit = (
+                    (narrator_row.stage_outfits or {}).get("adult@present")
+                    or narrator_row.outfit_lock
+                    or ""
+                ).strip()
+                if past_outfit and (
+                    not (person.outfit or "").strip()
+                    or (person.outfit or "").strip() == adult_outfit
+                    or re.search(r"(?i)mourning", person.outfit or "")
+                ):
+                    person.outfit = past_outfit
+                    changed = True
+        else:
+            if person.age is not None and person.age >= 35 and not _own_elder_identity(state, name):
+                person.age = None
+                changed = True
+            if person.face and re.search(r"(?i)\b(?:4\d|forties|middle[- ]aged)\b", person.face):
+                stripped = strip_age_phrases(person.face)
+                if stripped != person.face:
+                    person.face = stripped
+                    changed = True
+    if narrator:
+        rewritten = []
+        for raw in spec.characters:
+            base, _, _stage = (raw or "").partition("@")
+            canon = grounding._canonical_name(base, index) or base
+            if canon == narrator or base == narrator or base in {"我", "narrator"}:
+                rewritten.append(f"{narrator}@{target_stage}")
+            else:
+                rewritten.append(raw)
+        if rewritten != list(spec.characters):
+            spec.characters = rewritten
+            changed = True
     if changed:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -9847,6 +10011,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _stage_bereaved_narrator_adult(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _stage_youth_flashback_past(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _collapse_singular_present_mother(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_panel_letter_action(spec):
@@ -9967,6 +10133,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _promote_grounded_person_evidence(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _stage_bereaved_narrator_adult(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _stage_youth_flashback_past(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_unrenderable_micro_details(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -12699,7 +12867,9 @@ def _with_color_lock(style: str, *, scene: str = "") -> str:
 _STYLE_META_CLAUSE_RE = re.compile(
     r"(?i)\b(?:sfx|onomatopoeia|sound[- ]?effects?|source\s+language|never\s+translate|"
     r"romanize|art[- ]direction\s+fields|style_guide|scene_prompt|l1_prompt|"
-    r"image[- ]model\s+prompting|letterboxing|panel\s+geometry|manga\s+terms)\b"
+    r"image[- ]model\s+prompting|letterboxing|panel\s+geometry|manga\s+terms|"
+    r"(?:generous|ample|abundant|extensive|negative)\s+white\s*space|"
+    r"(?:manhua|manga|webcomic|comic)(?:\s*/\s*(?:manhua|manga|webcomic|comic))?\s+layout\s*:)\b"
 )
 
 
@@ -13516,10 +13686,16 @@ def _redraw_correction(
     if identities:
         supporting = action_supporting_figures(framed, action, setting)
         if staged_figure_count(framed):
-            instructions.append(
-                "show exactly the specified named people once each, "
-                "plus only figures the action stages"
-            )
+            if supporting:
+                instructions.append(
+                    "show exactly the specified named people once each, "
+                    "plus the unnamed supporting figures described in the action: " + supporting
+                )
+            else:
+                instructions.append(
+                    "show exactly the specified named people once each, "
+                    "plus only figures the action stages"
+                )
         elif supporting:
             instructions.append(
                 "show exactly the specified named people once each, "
@@ -13658,7 +13834,8 @@ _PERIOD_SPORT_COAT_REWRITE = (
     "period early-1900s tailored light wool outing jacket over a waistcoat, white shirt, and tie"
 )
 _PERIOD_SPORT_COAT_RE = re.compile(
-    r"(?i)\b(?:a\s+|an\s+)?(?:light\s+)?sports?\s+coats?\b|运动服|运动装"
+    r"(?i)\b(?:a\s+|an\s+)?(?:(?:light[- ]colored|light|stylish|dashing|casual|charming|smart)\s+)*"
+    r"sports?\s+(?:coats?|suits?|jackets?|outfits?|attire)\b|运动服|运动装"
 )
 _EXTREME_CLOSE_DETAIL = re.compile(
     r"(?i)\b(?:eyes?|face|hands?|paper|letter|page|quill|object|reflection)\b"
