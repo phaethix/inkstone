@@ -2596,6 +2596,8 @@ _VISIBLE_WRITTEN_LINE = re.compile(
     r"(?:is\s+|was\s+)?(?:visible|shown|seen)\b"
     r"|\b(?:visible|shows?|showing)\s+(?:the\s+)?(?:first|opening|top)\s+"
     r"(?:handwritten\s+)?line\b"
+    r"|\b(?:top|first|opening)\s+line\s+of\s+the\s+(?:first\s+)?(?:page|letter)\b"
+    r"[^.;]{0,60}\b(?:ink|handwrit\w*|written|smudged)\b"
 )
 
 
@@ -10976,6 +10978,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _override_explicit_teen_age_stage(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_adult_novelist_stage(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _replace_furniture_outfits(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
@@ -15095,6 +15099,8 @@ def _override_explicit_teen_age_stage(state: AgentState, spec: PagePanelSpec) ->
     for name in targets:
         if child and name == child:
             continue
+        if _adult_male_novelist(state, name):
+            continue
         person = shot.people.get(name)
         if person is None or _own_elder_identity(state, name):
             continue
@@ -15125,6 +15131,61 @@ def _override_explicit_teen_age_stage(state: AgentState, spec: PagePanelSpec) ->
             else:
                 planned.append(raw)
         spec.characters = planned
+    return changed
+
+
+def _adult_male_novelist(state: AgentState, name: str) -> bool:
+    """The adult male letter reader / novelist is never a teen or a child."""
+    row = bible_row(state, name)
+    if row is None:
+        return False
+    if (row.gender or "") == "female":
+        return False
+    if _bed_child_bible_name(state) == name:
+        return False
+    blob = f"{name} {row.role or ''} {' '.join(row.aliases or [])}"
+    if re.search(r"(?i)\b(?:boy|son|child)\b|儿子|男孩|孩子", blob):
+        return False
+    return _letter_recipient_identity(row.role or "", row.narrative_function or "") or bool(
+        re.search(r"(?i)novelist|writer|作家|小说家", blob)
+    )
+
+
+def _restore_adult_novelist_stage(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Undo a teen/child stage on the adult male novelist, whatever the plan tag says."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    changed = False
+    fixed: set[str] = set()
+    for name, person in shot.people.items():
+        if not _adult_male_novelist(state, name):
+            continue
+        if (person.stage or "") in {"teen", "child"}:
+            person.stage = "adult"
+            fixed.add(name)
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) in {
+            "child",
+            "teen",
+        }:
+            person.age = None
+            changed = True
+    if fixed:
+        index = grounding._name_index(state)
+        planned = []
+        for raw in spec.characters:
+            base, _, tag = (raw or "").partition("@")
+            canonical = grounding._canonical_name(base, index) or base
+            if tag in {"teen", "child"} and (canonical in fixed or base.strip() in fixed):
+                planned.append(f"{base}@adult")
+                changed = True
+            else:
+                planned.append(raw)
+        spec.characters = planned
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
     return changed
 
 
@@ -15288,6 +15349,104 @@ def _strip_setting_action_drift(setting: str, action: str) -> str:
     return " ".join(kept)
 
 
+_STYLE_CANDLE_CLAUSE_RE = re.compile(r"(?i)\b(?:candlelight|candlelit|candles?|candle)\b|烛光|蜡烛")
+_SCENE_CANDLE_RE = re.compile(r"(?i)\bcandles?\b|\bcandlelight\b|\bcandlesticks?\b|蜡烛|烛")
+_NO_ADDED_CANDLE_RULE = (
+    "no candles, candlesticks, or candle flames anywhere in the frame; "
+    "light the scene with ordinary daylight or room light only"
+)
+_CIGAR_CLAUSE_RE = re.compile(r"(?i)\b(?:cigars?|cigarettes?|smoking|smokes)\b|雪茄|香烟")
+
+
+def _scene_mentions_candle(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    blob = " ".join(
+        part
+        for part in (
+            spec.action,
+            spec.setting_ref,
+            shot.action if shot else "",
+            shot.setting if shot else "",
+        )
+        if part
+    )
+    return bool(_SCENE_CANDLE_RE.search(blob))
+
+
+_LYING_FLOOR_RULE = (
+    "she lies down on the floor: her body is reclined and stretched along the floor, "
+    "torso low and nearly horizontal, not sitting upright and not seated with knees drawn up; "
+    "she is a young teenage girl of about 13-15 with a youthful adolescent face, not an adult woman"
+)
+_SPORTSWEAR_RULE = (
+    "he wears period sportswear, a light sporting jacket or sporting suit of the era, "
+    "and holds his hat in his hand; not a formal tweed suit"
+)
+_THICK_ENVELOPE_RULE = (
+    "the envelope on the side table is a thick, sealed, stuffed envelope with visible "
+    "thickness and edges, not a flat sheet, note, or single page"
+)
+
+
+def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
+    shot = spec.shot_decision
+    planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    text = prompt or ""
+    if not _CIGAR_CLAUSE_RE.search(planned):
+        text = _strip_unplanned_cigar(text, planned)
+        if "no smoking" not in text.casefold():
+            text = f"{text}. no cigar, cigarette, or smoking in the frame"
+    if not _scene_mentions_candle(spec) and _NO_ADDED_CANDLE_RULE not in text:
+        text = f"{text}. {_NO_ADDED_CANDLE_RULE}"
+    if re.search(r"(?i)\bthick\s+envelope\b", planned) and _THICK_ENVELOPE_RULE not in text:
+        text = f"{text}. {_THICK_ENVELOPE_RULE}"
+    if (
+        re.search(r"(?i)\b(?:lies|lying)\b[^.;]{0,40}\b(?:floor|ground)\b", planned)
+        and shot is not None
+        and any((person.stage or "") in {"teen", "child"} for person in shot.people.values())
+        and _LYING_FLOOR_RULE not in text
+    ):
+        text = f"{text}. {_LYING_FLOOR_RULE}"
+    if re.search(r"(?i)\bsportswear\b|运动服", planned):
+        text = re.sub(
+            r"(?i)outfit: tailored brown tweed wool jacket[^.;]*",
+            "outfit: period sportswear, a light sporting jacket",
+            text,
+        )
+        if _SPORTSWEAR_RULE not in text:
+            text = f"{text}. {_SPORTSWEAR_RULE}"
+        if re.search(r"(?i)\bhat\b", planned) and "hat in his hand" not in text:
+            text = f"{text}. his hat is visible in his hand"
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _style_without_unplanned_candles(style: str, spec: PagePanelSpec) -> str:
+    """A global candlelight mood must not put candles into scenes that have none."""
+    if not style or _scene_mentions_candle(spec):
+        return style
+    clauses = [
+        part.strip(" ,;.-")
+        for part in re.split(r"[,;。；\n]|\.\s+", style)
+        if part.strip(" ,;.-") and not _STYLE_CANDLE_CLAUSE_RE.search(part)
+    ]
+    return ", ".join(clauses)
+
+
+def _strip_unplanned_cigar(text: str, planned: str) -> str:
+    """Drop a cigar carried in from a neighbouring source sentence."""
+    if not text or _CIGAR_CLAUSE_RE.search(planned or ""):
+        return text
+    kept = []
+    for clause in re.split(r"(?<=[.;；。])\s*", text):
+        piece = clause.strip()
+        if not piece:
+            continue
+        if _CIGAR_CLAUSE_RE.search(piece):
+            continue
+        kept.append(piece)
+    return " ".join(kept)
+
+
 def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     shot = camera_view(ensure_shot(state, spec))
     if not shot.complete:
@@ -15302,7 +15461,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     visible_action = _preserve_action_clause(visible_action, planned_action)
     if _fragment_of_planned_action(visible_action, spec.action):
         visible_action = spec.action
-    parts = [style]
+    parts = [_style_without_unplanned_candles(style, spec)]
     identities = []
     if not state.era:
         state.era = _source_period(state)
@@ -15711,6 +15870,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and _BED_SCENE.search(scene_blob)
         and _EMPTY_BED_RULE not in parts
         and not bed_occupant
+        and not re.search(r"(?i)\bcamp beds?\b|行军床", f"{spec.action or ''} {shot.action or ''}")
     ):
         parts.append(_EMPTY_BED_RULE)
     if _barefoot_action(f"{spec.action or ''} {shot.action or ''} {action}") and (
@@ -15739,7 +15899,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _enforce_extreme_closeup_prompt(final, spec)
+    return _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec)
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
