@@ -2428,6 +2428,18 @@ def _blank_unlettered_paper_action(text: str) -> str:
 def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     changed = False
+    if _written_letter_page_closeup(spec):
+        for owner in (spec, shot):
+            if owner is None:
+                continue
+            current = owner.action or ""
+            cleaned = _BLANK_PAPER_CLAUSE_RE.sub(" ", current)
+            cleaned = re.sub(r"(?i)\s*(?:plain\s+)?blank unruled cream paper[^.;]*", " ", cleaned)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+            if cleaned != current:
+                owner.action = cleaned
+                changed = True
+        return changed
     rewrite = (
         _blank_unlettered_paper_action
         if _unlettered_paper_closeup(spec)
@@ -2581,14 +2593,30 @@ def _written_letter_page_closeup(spec: PagePanelSpec) -> bool:
     action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
     rest = _BLANK_PAPER_CLAUSE_RE.sub(" ", action)
     rest = re.sub(r"(?i)plain blank unruled cream paper.*$", " ", rest)
-    if not re.search(r"(?i)\b(?:letter|page|manuscript)\b|信|纸", rest):
-        return False
-    if re.search(r"(?i)\b(?:blank|unmarked|empty)\s+(?:sheet|paper|page|surface)\b|空白", rest):
+    written_cue = bool(_WRITTEN_LETTER_CUE.search(rest))
+    if not re.search(r"(?i)\b(?:letter|page|manuscript|envelope)\b|信|纸", rest):
         return False
     if re.search(r"(?i)\b(?:strokes|tightly packed|illegible)\b|笔迹|字迹", rest):
         return True
+    if written_cue:
+        return True
+    if re.search(r"(?i)\b(?:blank|unmarked|empty)\s+(?:sheet|paper|page|surface)\b|空白", rest):
+        return False
     # A sheet whose first/opening line or handwriting is described as visible is written.
     return bool(_VISIBLE_WRITTEN_LINE.search(rest))
+
+
+_WRITTEN_LETTER_CUE = re.compile(
+    r"(?i)\b(?:first|opening|top)\s+(?:handwritten\s+|written\s+|unfamiliar\s+)?line\b"
+    r"[^.;]{0,50}\b(?:written|visible|ink|handwrit\w*)\b"
+    r"|\b(?:written|handwrit\w*)\b[^.;]{0,40}\b(?:first|opening|top)\s+line\b"
+    r"|\b(?:finger|fingertip|fingers)\b[^.;]{0,40}\b(?:line|lines)\s+of\s+"
+    r"(?:the\s+)?(?:text|writing|handwriting|letter)\b"
+    r"|\bline\s+of\s+(?:the\s+)?(?:text|writing|handwriting)\b"
+    r"|\b(?:read|reads|reading)\b[^.;]{0,30}\b(?:many|several)\s+times\b"
+    r"|\bcreased\s+from\s+being\s+read\b"
+    r"|第一行|字迹|笔迹"
+)
 
 
 _VISIBLE_WRITTEN_LINE = re.compile(
@@ -2659,6 +2687,8 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
 
 def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     """One blank-paper decision for both the draw prompt and the review input."""
+    if _written_letter_page_closeup(spec):
+        return False
     if _unlettered_paper_closeup(spec, note):
         return True
     if not _shot_has_paper_prop(spec, note):
@@ -15431,6 +15461,113 @@ def _cigar_belongs(spec: PagePanelSpec) -> bool:
     return bool(_CIGAR_CLAUSE_RE.search(source)) and bool(_CIGAR_CLAUSE_RE.search(planned))
 
 
+_GIRL_PAPER_SLEEVE_RULE = (
+    "the hand on the letter is a delicate young girl's hand with slender childlike fingers; "
+    "the visible cuff is the cuff of her own established dress, school smock, or child's coat; "
+    "no man's suit jacket sleeve, no man's white dress-shirt cuff, no adult male hand"
+)
+_PERIOD_STREET_VEHICLE_RULE = (
+    "period early-1900s street only: no motorcycle, no motorbike, no modern car, no modern "
+    "automobile, no van, no truck; any vehicle is a horse-drawn carriage, cart, or an early "
+    "open motorcar of the period"
+)
+_TEEN_EXTERIOR_YOUTH_RULE = (
+    "the girl is a young adolescent of about 13: slight youthful teenage proportions, a "
+    "childlike adolescent face, and her two dark braids; she must not look like a young woman "
+    "of about 20"
+)
+
+
+def _girl_hands_paper_closeup(spec: PagePanelSpec) -> bool:
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    if not _paper_closeup_shot(spec):
+        return False
+    planned = " ".join(filter(None, (spec.action, shot.action or "")))
+    if not re.search(r"(?i)\b(?:letter|note|paper|page|sheet|envelope)\b|信|纸", planned):
+        return False
+    girls = [
+        person
+        for person in shot.people.values()
+        if (person.gender or "") == "female" and (person.stage or "") in {"child", "teen"}
+    ]
+    return len(girls) == len(shot.people) and bool(girls)
+
+
+def _period_exterior_street(spec: PagePanelSpec, state: AgentState) -> bool:
+    era = state.era or ""
+    if not re.search(r"1900|1910|early[- ]20th|二十世纪", era, re.I):
+        return False
+    shot = spec.shot_decision
+    blob = " ".join(
+        filter(
+            None,
+            (
+                spec.action,
+                spec.setting_ref,
+                shot.action if shot else "",
+                shot.setting if shot else "",
+            ),
+        )
+    )
+    if re.search(
+        r"(?i)\b(?:corridor|hallway|bedroom|study|parlour|parlor|living room|indoors?)\b",
+        blob,
+    ) and not re.search(r"(?i)\b(?:exterior|street|doorway|threshold|facade|building)\b", blob):
+        return False
+    return bool(
+        re.search(
+            r"(?i)\b(?:exterior|street|doorway|threshold|cobblestone|facade|building exterior|"
+            r"apartment building|steps)\b|街|门外",
+            blob,
+        )
+    )
+
+
+def _teen_girl_exterior(spec: PagePanelSpec, state: AgentState) -> bool:
+    if not _period_exterior_street(spec, state):
+        return False
+    shot = spec.shot_decision
+    if shot is None:
+        return False
+    return any(
+        (person.gender or "") == "female" and (person.stage or "") == "teen"
+        for person in shot.people.values()
+    )
+
+
+def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
+    text = prompt or ""
+    if _written_letter_page_closeup(spec):
+        text = text.replace(_UNREADABLE_PAPER_CLOSEUP, "")
+        text = re.sub(
+            r"(?i)\bblank or faint unreadable ink texture only"
+            r"(?:, no legible letters, words, or cursive script)?\.?",
+            " ",
+            text,
+        )
+        text = re.sub(r"(?i)\bplain unmarked white envelope[^.]*\.?", " ", text)
+        text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
+        if _WRITTEN_PAGE_INK_RULE not in text:
+            text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
+    if _girl_hands_paper_closeup(spec) and _GIRL_PAPER_SLEEVE_RULE not in text:
+        text = f"{text}. {_GIRL_PAPER_SLEEVE_RULE}"
+    if _period_exterior_street(spec, state):
+        text = re.sub(r"(?i)\bmotorcycles?\b|\bmotorbikes?\b", "period carriage", text)
+        if _PERIOD_STREET_VEHICLE_RULE not in text:
+            text = f"{text}. {_PERIOD_STREET_VEHICLE_RULE}"
+    if _teen_girl_exterior(spec, state):
+        text = text.replace(
+            "distant figure, era-appropriate silhouette",
+            "young adolescent girl of about 13, youthful proportions",
+        )
+        if _TEEN_EXTERIOR_YOUTH_RULE not in text:
+            text = f"{text}. {_TEEN_EXTERIOR_YOUTH_RULE}"
+    text = re.sub(r"\.\s*\.", ".", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
     shot = spec.shot_decision
     planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
@@ -15664,7 +15801,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
     if _tight_close_shot(spec):
         drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
-        if _paper_closeup_shot(spec):
+        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
             drawn_action = _neutralize_paper_closeup_text(drawn_action) or drawn_action
             drawn_setting = _neutralize_paper_closeup_text(drawn_setting) or drawn_setting
     if _paper_date_reading(spec, drawn_action):
@@ -15695,7 +15832,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     action = _preserve_action_clause(action, _one_scene_action(planned_action) or action)
     if _tight_close_shot(spec):
         setting = _strip_closeup_inventory(setting, action) or setting
-        if _paper_closeup_shot(spec):
+        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
             action = _neutralize_paper_closeup_text(action) or action
             setting = _neutralize_paper_closeup_text(setting) or setting
         elif shot.people:
@@ -15990,8 +16127,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _round76_prompt_fixes(
-        _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec), spec, state
+    return _round77_prompt_fixes(
+        _round76_prompt_fixes(
+            _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec), spec, state
+        ),
+        spec,
+        state,
     )
 
 
@@ -22342,7 +22483,11 @@ def _ask_user_audit(state: AgentState, question: str) -> str | None:
     if drawable and remaining_images > 0:
         next_steps.append(f"draw {', '.join(drawable)}")
     elif redraw:
-        next_steps.append(f"redraw {redraw[0]} now (image budget remains)")
+        blocked_redraw = bool(blocked) and not _gap_repair_exhausted(state)
+        if blocked_redraw:
+            next_steps.append(_gap_next_step(state))
+        else:
+            next_steps.append(f"redraw {redraw[0]} now (image budget remains)")
     if unreviewed:
         next_steps.append(f"review {', '.join(unreviewed)}")
     if blocked_only:
