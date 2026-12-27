@@ -889,6 +889,8 @@ _SERVANT_CAST_ALIASES = (
     "仆人",
     "男仆",
     "管家",
+    "valet",
+    "the valet",
 )
 _MOVER_CAST_ALIASES = (
     "movers",
@@ -2597,6 +2599,55 @@ def reconcile_pure_staging_only_shot(
     return bool(kept_any and shot.complete)
 
 
+def _planned_cast_reconciles_mismatch(
+    state: AgentState, spec: PagePanelSpec, shot: ShotDecision
+) -> bool:
+    """A cast disagreement whose staged people are exactly the planned cast is drawable.
+
+    The binding named someone the plan did not stage (for example the writer
+    instead of the narrator girl) while staging kept the planned characters.
+    The planned panel cast is authoritative, so the panel must not stay blocked.
+    """
+    text = shot.disagreement or ""
+    if "Action subjects:" not in text or "staged subjects:" not in text:
+        return False
+    if not spec.characters or not shot.source_ids:
+        return False
+    staged = re.search(r"staged subjects: \[([^\]]*)\]", text)
+    if not staged:
+        return False
+    index = _name_index(state)
+    staged_names = {
+        _canonical_name(part.strip().strip("'\""), index) or part.strip().strip("'\"")
+        for part in staged.group(1).split(",")
+        if part.strip()
+    }
+    planned = set(_planned_names(spec, index))
+    if not staged_names or staged_names != planned:
+        return False
+    # Only a plan whose own action names every planned person can override the
+    # binding; a disputed single subject stays blocked for replanning.
+    if len(planned) < 2:
+        return False
+    action = (spec.action or "").casefold()
+    narrator = _narrator_bible_name(state)
+    for name in planned:
+        if name == narrator:
+            if not re.search(r"(?i)\b(?:girl|woman|she|her)\b|她|女孩", action):
+                return False
+        elif classmate_name(name):
+            if not re.search(r"(?i)\bclassmates?\b|同学", action):
+                return False
+        elif name.casefold() not in action:
+            return False
+    binding_only = re.search(r"binding only: \[([^\]]*)\]", text)
+    for part in binding_only.group(1).split(",") if binding_only else []:
+        extra = part.strip().strip("'\"")
+        if extra and extra.casefold() in action:
+            return False
+    return True
+
+
 def repair_incomplete_bound_shot(
     state: AgentState,
     spec: PagePanelSpec,
@@ -2611,11 +2662,13 @@ def repair_incomplete_bound_shot(
     planned_fallback = bool(spec.characters) and _recoverable_staging_fallback(
         shot.disagreement or ""
     )
+    planned_reconcile = _planned_cast_reconciles_mismatch(state, spec, shot)
     if (
         shot.disagreement
         and not _outside_moment_only(shot.disagreement)
         and not planned_fallback
         and not mismatch
+        and not planned_reconcile
     ):
         return False
     changed = False
@@ -2659,7 +2712,23 @@ def repair_incomplete_bound_shot(
         )
         if classmate and classmate not in names:
             names.append(classmate)
-    if names and shot.source_ids and (not shot.people or mismatch):
+    if planned_reconcile:
+        planned_set = set(_planned_names(spec, index))
+        names = [name for name in names if name in planned_set]
+        for old_name in list(shot.people):
+            if (_canonical_name(old_name, index) or old_name) not in planned_set:
+                shot.people.pop(old_name)
+                changed = True
+        if shot.binding is not None:
+            shot.binding.subjects = [
+                subject
+                for subject in shot.binding.subjects
+                if (_canonical_name(subject.name, index) or subject.name) in planned_set
+            ]
+        if spec.action and shot.action != spec.action:
+            shot.action = spec.action
+            changed = True
+    if names and shot.source_ids and (not shot.people or mismatch or planned_reconcile):
         for old in list(shot.people):
             canonical = _canonical_name(old, index) or old
             if canonical and canonical != old and canonical not in shot.people:
@@ -2701,6 +2770,7 @@ def repair_incomplete_bound_shot(
         or _outside_moment_only(shot.disagreement)
         or (bool(spec.characters) and _recoverable_staging_fallback(shot.disagreement))
         or _cast_mismatch_disagreement(shot.disagreement)
+        or planned_reconcile
     )
     panel_timeline = shot.timeline or spec.timeline or "present"
     if shot.people:
@@ -4449,7 +4519,7 @@ def _recoverable_staging_fallback(disagreement: str) -> bool:
     reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
     if not reasons:
         return False
-    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT)
+    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT, _NOT_VERBATIM)
     if not any(marker in (disagreement or "") for marker in staging):
         return False
     return all(

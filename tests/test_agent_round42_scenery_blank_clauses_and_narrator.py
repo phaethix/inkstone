@@ -419,8 +419,11 @@ def test_letter_closeup_keeps_reading_eyes_and_uses_abstract_ink(tmp_path):
     assert COHERENT_CLOSEUP in lowered
     assert "extreme close-up (only the specified detail fills the frame)" not in lowered
     assert "keep the face in frame" not in lowered
-    assert "blank" in lowered and "paper" in lowered
-    assert "zero handwriting" in lowered or "no handwriting" in lowered
+    # Round 74: a letter page whose first line is described as visible is drawn
+    # with dense unreadable ink strokes, never as blank paper.
+    assert "blank" not in lowered
+    assert "zero handwriting" not in lowered
+    assert "dense dark handwritten ink lines and strokes" in lowered
     assert "cursive handwriting" not in lowered
     assert (
         "zero latin" in lowered
@@ -453,8 +456,10 @@ def test_letter_closeup_keeps_reading_eyes_and_uses_abstract_ink(tmp_path):
         and "keep the face in frame" in redraw
     )
     assert conflict is False
-    assert "blank" in redraw and "paper" in redraw
-    assert "zero handwriting" in redraw or "no handwriting" in redraw
+    # Round 74: the redraw keeps the visible first line as unreadable ink strokes.
+    assert "blank unruled cream paper" not in redraw
+    assert "zero handwriting" not in redraw
+    assert "dense dark handwritten ink lines and strokes" in redraw
     assert "cursive handwriting" not in redraw
 
 

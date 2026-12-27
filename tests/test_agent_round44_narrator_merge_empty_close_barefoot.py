@@ -461,7 +461,8 @@ def test_letter_closeup_neutralizes_handwriting_and_distant_background(tmp_path)
     assert UNDIVIDED in lowered
     assert "opening line" not in lowered
     assert "shaky slanting hand" not in lowered
-    assert UNREADABLE_PAPER in lowered
+    assert "dense, tightly packed unreadable handwritten ink strokes" in lowered
+    assert UNREADABLE_PAPER not in lowered
     assert "curtained window" not in lowered
     assert "fresh paper" not in lowered
 
