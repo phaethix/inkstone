@@ -2087,6 +2087,8 @@ def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
 
 def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
     """A newspaper uses gray print columns, not unmarked stationery or cursive ink."""
+    if not _newspaper_mentioned(spec, note):
+        return False
     text = _paper_scene_text(spec, note)
     if not _NEWSPAPER_PROP.search(text):
         return False
@@ -2096,16 +2098,14 @@ def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
 
 
 def _newspaper_mentioned(spec: PagePanelSpec, note: str = "") -> bool:
-    """True when the action or source beat names a newspaper."""
+    """True when the drawn panel's action, setting, or note names a newspaper."""
     shot = spec.shot_decision
     blob = " ".join(
         part
         for part in (
             spec.action,
-            spec.source_beat,
             spec.setting_ref,
             shot.action if shot is not None else "",
-            shot.source_beat if shot is not None else "",
             shot.setting if shot is not None else "",
             note,
         )
@@ -14603,6 +14603,12 @@ def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
     scene = f"{blob} {spec.setting_ref or ''} {(shot.setting if shot else '') or ''}"
     if _BEDSIDE_MEMORY_SCENE.search(scene):
         return False
+    if re.search(
+        r"(?i)\b(?:leans?\s+back|chest\s+height|cigars?|cigarettes?|"
+        r"smolders?|smoulders?|armchair|high[- ]backed\s+chair)\b|靠回|倚着|雪茄",
+        blob,
+    ):
+        return False
     if not _paper_closeup_shot(spec):
         return False
     letter = bool(
@@ -15546,6 +15552,27 @@ _LYING_FLOOR_RULE = (
     "torso low and nearly horizontal, not sitting upright and not seated with knees drawn up; "
     "she is a young teenage girl of about 13-15 with a youthful adolescent face, not an adult woman"
 )
+_SPORTSWEAR_ACTION_RE = re.compile(
+    r"(?i)\bsportswear\b|\bsports?\s+outfit\b|\bsporting\s+outfit\b|运动服"
+)
+
+
+def _sync_sportswear_outfit(spec: PagePanelSpec, camera: ShotDecision) -> None:
+    """Keep review outfit in sync when the draw prompt overrides tweed with period sportswear."""
+    shot = spec.shot_decision
+    planned = " ".join(
+        part for part in (spec.action, shot.action if shot else "", camera.action) if part
+    )
+    if not _SPORTSWEAR_ACTION_RE.search(planned):
+        return
+    for person in (camera.people or {}).values():
+        if (person.gender or "").strip().casefold() == "male" and re.search(
+            r"(?i)tailored brown tweed wool jacket",
+            person.outfit or "",
+        ):
+            person.outfit = "period sportswear, a light sporting jacket"
+
+
 _SPORTSWEAR_RULE = (
     "he wears period sportswear, a light sporting jacket or sporting suit of the era; "
     "not a formal tweed suit"
@@ -15855,7 +15882,7 @@ def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
         and _LYING_FLOOR_RULE not in text
     ):
         text = f"{text}. {_LYING_FLOOR_RULE}"
-    if re.search(r"(?i)\bsportswear\b|\bsports?\s+outfit\b|\bsporting\s+outfit\b|运动服", planned):
+    if _SPORTSWEAR_ACTION_RE.search(planned):
         text = re.sub(
             r"(?i)outfit: tailored brown tweed wool jacket[^.;]*",
             "outfit: period sportswear, a light sporting jacket",
@@ -20721,7 +20748,9 @@ async def _compare_art(
     if _written_letter_shot(spec) or _handwritten_ink_page(spec):
         blank = False
     camera.blank_paper = blank
+    _sync_sportswear_outfit(spec, camera)
     inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
+    _sync_sportswear_outfit(spec, inspect_camera)
     inspect_camera.blank_paper = blank
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
