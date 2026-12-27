@@ -14580,7 +14580,17 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     if _letter_eyes_closeup(spec, shot.action):
         cues = [_LETTER_EYES_CLOSEUP_RULE]
     else:
-        cues = [_CAMERA_FRAMING[t] for t in tokens if t in PAGE_PLAN_SHOTS]
+        cues = [
+            (
+                "over-the-shoulder shot (rear three-quarter angle past the single "
+                "character's shoulder looking toward the prop or scene; only one person "
+                "in frame, no second foreground or facing figure)"
+                if t == "over_shoulder" and len(shot.people) <= 1
+                else _CAMERA_FRAMING[t]
+            )
+            for t in tokens
+            if t in PAGE_PLAN_SHOTS
+        ]
         if (
             _detail_frame(spec)
             and not _action_depicts_visible_person(spec)
@@ -15057,6 +15067,23 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
         if (visual.stage or "") in {"child", "teen"}:
             noun = "girl's" if gender == "female" else "boy's"
         bits.append(f"; gender: {gender}; {noun} hands and wrists")
+    skin_blob = " ".join(
+        filter(
+            None,
+            (
+                visual.face,
+                row.face_lock if row is not None else "",
+                row.identity_line if row is not None else "",
+            ),
+        )
+    )
+    if re.search(
+        r"(?i)vienna|central european|austrian|european", state.era or ""
+    ) and not re.search(
+        r"(?i)\b(?:dark[- ]skinned|brown skin|black skin|olive skin|tanned|bronze|ebony)\b",
+        skin_blob,
+    ):
+        bits.append("; fair light European skin tone matching the character's complexion")
     outfit = (visual.outfit or "").strip()
     if not outfit and row is not None:
         outfit = (
@@ -15384,6 +15411,9 @@ def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
 
 def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """A young female character on the floor keeps full modest period clothing."""
+    tokens = _effective_camera_tokens(spec)
+    if "close" in tokens or "extreme_close" in tokens:
+        return False
     blob = f"{spec.action or ''} {shot.action or ''}"
     if not _FLOOR_POSE_RE.search(blob):
         return False
@@ -15877,10 +15907,33 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             visual = _with_bible_anchors(state, name, visual, moment=moment, sole=sole)
             gender = f"; gender: {visual.gender}" if visual.gender in {"male", "female"} else ""
             visible = _face_in_frame(spec, visual, visible_action)
-            if object_crop or hands_only:
+            focus_hand_only = (
+                "extreme_close" in _effective_camera_tokens(spec)
+                and bool(visual.focus)
+                and bool(
+                    re.search(
+                        r"(?i)\b(?:hands?|fingers?|fingertips?|wrists?|arms?)\b|手", visual.focus
+                    )
+                )
+                and not bool(
+                    re.search(
+                        r"(?i)\b(?:face|eyes?|head|profile|mouth|lips?)\b|脸|眼", visual.focus
+                    )
+                )
+            )
+            if object_crop or hands_only or focus_hand_only:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
-                if hands_crop or hands_only:
+                if hands_crop or hands_only or focus_hand_only:
                     identity += _hands_only_identity_cues(state, name, visual)
+                if (
+                    focus_hand_only
+                    and visual.gender == "female"
+                    and (visual.stage or "") in {"child", "teen"}
+                ):
+                    identity += (
+                        "; delicate young girl's hand and dress/blouse sleeve cuff only; "
+                        "do not draw a boy, male child, or second face"
+                    )
             else:
                 row = bible_row(state, name)
                 role = row.role if row else visual.label
@@ -16172,6 +16225,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(
             "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
         )
+        parts.append(_CLOSEUP_CROP_RULE)
+    elif (
+        shot.people
+        and not _paper_closeup_shot(spec)
+        and ("close" in close_tokens or "extreme_close" in close_tokens)
+        and _CLOSEUP_CROP_RULE not in parts
+        and not _wide_or_establishing(spec)
+    ):
         parts.append(_CLOSEUP_CROP_RULE)
     if (
         _paper_closeup_shot(spec)
@@ -17617,6 +17678,25 @@ async def _draw(
     if chat is not None and (remaining is None or remaining > 0):
         prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and "peering intently through" in (prompt_spec.shot_decision.action or "")
+        and "peering intently through" not in (spec.shot_decision.action or "")
+    ):
+        spec.action = prompt_spec.action
+        spec.characters = list(prompt_spec.characters)
+        spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        spec.shot_decision.action = prompt_spec.shot_decision.action
+        spec.shot_decision.people = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        if prompt_spec.shot_decision.binding is not None:
+            spec.shot_decision.binding = prompt_spec.shot_decision.binding.model_copy(deep=True)
+        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     size = panel_size()
     try:
         charge_image(state)

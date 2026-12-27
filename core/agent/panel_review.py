@@ -703,8 +703,8 @@ def action_stages_unnamed_companion(text: str) -> bool:
 
 
 def shot_accounts_for_staged_child(shot: ShotDecision) -> bool:
-    """A named child already in the cast accounts for a staged child."""
-    return any((person.stage or "") == "child" for person in shot.people.values())
+    """A named child or teen already in the cast accounts for a staged child/girl/boy."""
+    return any((person.stage or "") in {"child", "teen"} for person in shot.people.values())
 
 
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
