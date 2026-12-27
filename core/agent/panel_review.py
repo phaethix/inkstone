@@ -965,7 +965,11 @@ def inventory_issues(
         r"(?i)(?:handwriting\s*:\s*)?"
         r"(?:no\s+visible\s+handwriting(?:\s+on\s+(?:paper|stationery|the\s+page))?"
         r"|missing\s+handwriting"
-        r"|lacks?\s+(?:visible\s+)?handwriting)"
+        r"|lacks?\s+(?:visible\s+)?handwriting"
+        r"|(?:drawn|left|rendered|shown|is|appears)\s+(?:completely\s+|entirely\s+)?blank"
+        r"|\bblank\s+(?:letter|paper|page|sheet|envelope)\b"
+        r"|(?:no|without|missing|lacks?|absent)\s+(?:visible\s+)?"
+        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script))"
     )
     _paper_scene_re = re.compile(
         r"(?i)\b(?:letters?|papers?|stationery|envelopes?|manuscripts?|notes?|"

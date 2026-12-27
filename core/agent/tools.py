@@ -2581,6 +2581,56 @@ _WRITTEN_PAGE_INK_RULE = (
 )
 
 
+_PLURAL_YOUNG_GROUP_RE = re.compile(
+    r"(?i)\b(?:young\s+men|young\s+women|group\s+of\s+young|several\s+young)\b"
+    r"|一帮年轻人|几个年轻人|一群年轻人"
+)
+
+
+def _cast_filtered_supporting_figures(
+    shot: ShotDecision | None,
+    *texts: str,
+    identities: list[str] | None = None,
+) -> str:
+    """Drop singular 'young man'/'young woman' when a matching young-adult cast member is staged."""
+    supporting = action_supporting_figures(*texts)
+    if not supporting:
+        return ""
+    blob = " ".join(part for part in texts if part)
+    if _PLURAL_YOUNG_GROUP_RE.search(blob):
+        return supporting
+    has_young_male = False
+    has_young_female = False
+    if shot is not None and shot.people:
+        for person in shot.people.values():
+            stage = (person.stage or "").strip().casefold()
+            gender = (person.gender or "").strip().casefold()
+            age = person.age
+            if stage == "adult" and (age is None or age <= 35):
+                if gender == "male":
+                    has_young_male = True
+                elif gender == "female":
+                    has_young_female = True
+    if identities:
+        for ident in identities:
+            low = (ident or "").casefold()
+            if "stage: adult" in low:
+                if "gender: male" in low:
+                    has_young_male = True
+                elif "gender: female" in low:
+                    has_young_female = True
+    kept = []
+    for item in (part.strip() for part in supporting.split(",")):
+        if not item:
+            continue
+        if item == "young man" and has_young_male:
+            continue
+        if item == "young woman" and has_young_female:
+            continue
+        kept.append(item)
+    return ", ".join(kept)
+
+
 def _written_letter_page_closeup(spec: PagePanelSpec) -> bool:
     """A letter-page close-up that asks for ink strokes must not also demand blank paper.
 
@@ -2891,7 +2941,9 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
     if shot.people:
         named = ", ".join(tags.values())
         extras = action_background_extras(framed, action, shot.action, shot.setting)
-        supporting = action_supporting_figures(framed, action, shot.action, shot.setting)
+        supporting = _cast_filtered_supporting_figures(
+            shot, framed, action, shot.action, shot.setting
+        )
         if staged_figure_count(framed):
             if supporting:
                 return (
@@ -14636,7 +14688,9 @@ def _redraw_correction(
     instructions = []
     framed = action
     if identities:
-        supporting = action_supporting_figures(framed, action, setting)
+        supporting = _cast_filtered_supporting_figures(
+            None, framed, action, setting, identities=identities
+        )
         if staged_figure_count(framed):
             if supporting:
                 instructions.append(
@@ -15382,10 +15436,19 @@ def _replace_furniture_outfits(state: AgentState, spec: PagePanelSpec) -> bool:
 
 
 _MODEST_FLOOR_RULE = (
-    "modest period clothing: she wears a full knee-length or longer dark school skirt "
-    "that covers her legs, opaque dark stockings or tights, and dark school shoes; "
-    "the skirt stays in place and covers her lap and legs; no bare legs, no underwear, "
-    "no exposed thighs"
+    "modest period clothing matching her stated outfit: her stated dress or school skirt is "
+    "full knee-length or longer and stays in place covering her lap and legs, with "
+    "opaque dark stockings or tights and dark period shoes; do not replace her stated "
+    "dress with a separate blouse and skirt; no bare legs, no underwear, no exposed thighs"
+)
+_LYING_FLOOR_CLOSEUP_RE = re.compile(
+    r"(?i)\b(?:floor[- ]level|lying\s+(?:down|flat|prone|on\s+the\s+floor)|"
+    r"lies?\s+(?:down|flat|prone|on\s+the\s+floor)|prone\s+on\s+the\s+floor)\b|躺在地板|趴在地板"
+)
+_LYING_FLOOR_CLOSEUP_RULE = (
+    "floor-level horizontal close-up: camera resting low on the floorboards; "
+    "the subject lies flat on the wooden floor with head and shoulders low near the floor, "
+    "NOT standing or sitting upright"
 )
 _FLOOR_POSE_RE = re.compile(
     r"(?i)\b(?:lies|lying|lay|prone|floor|kneel\w*|crouch\w*|huddled|curled|"
@@ -16226,10 +16289,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and ("close" in close_tokens or "extreme_close" in close_tokens)
         and "head-and-shoulders" not in " ".join(parts)
     ):
-        parts.append(
-            "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
-        )
-        parts.append(_CLOSEUP_CROP_RULE)
+        if _LYING_FLOOR_CLOSEUP_RE.search(f"{spec.action or ''} {shot.action or ''}"):
+            parts.append(_LYING_FLOOR_CLOSEUP_RULE)
+        else:
+            parts.append(
+                "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
+            )
+            parts.append(_CLOSEUP_CROP_RULE)
     elif (
         shot.people
         and not _paper_closeup_shot(spec)
@@ -17409,7 +17475,8 @@ async def _review_image(
         _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
         spec.action if spec is not None else "",
     )
-    supporting = action_supporting_figures(
+    supporting = _cast_filtered_supporting_figures(
+        shot,
         action,
         setting,
         _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
