@@ -15308,6 +15308,11 @@ def _adult_male_novelist(state: AgentState, name: str) -> bool:
     blob = f"{name} {row.role or ''} {' '.join(row.aliases or [])}"
     if re.search(r"(?i)\b(?:boy|son|child)\b|儿子|男孩|孩子", blob):
         return False
+    if (row.narrative_function or "").strip().casefold() == "servant" or re.search(
+        r"(?i)\b(?:butler|servant|valet|footman)\b|仆人|管家",
+        blob,
+    ):
+        return False
     return _letter_recipient_identity(row.role or "", row.narrative_function or "") or bool(
         re.search(r"(?i)novelist|writer|作家|小说家", blob)
     )
@@ -15822,6 +15827,62 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
             text = f"{text}. {_TEEN_EXTERIOR_YOUTH_RULE}"
     text = re.sub(r"\.\s*\.", ".", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+_UNSTAGED_WATCHER_RE = re.compile(
+    r"(?i)\b(?:a|an|the)\s+"
+    r"(?:(?:thin|small|young|slender|little|thirteen-year-old|\d+-year-old)\s+){0,3}"
+    r"(girl|boy|child)\b"
+    r"[^,.;]{0,90}?"
+    r"\b(?:stands?|standing|waits?|waiting|lingers?|lingering)\b"
+    r"[^,.;]{0,80}?"
+    r",\s*(?:watching|looking at|observing)\s+"
+)
+
+
+def _staged_includes_watcher(shot: ShotDecision, noun: str) -> bool:
+    """True when a staged person could be the girl/boy/child named as the watcher."""
+    for person in (shot.people or {}).values():
+        gender = (person.gender or "").strip().casefold()
+        stage = (person.stage or "").strip().casefold()
+        if noun == "girl" and gender == "female":
+            return True
+        if noun == "boy" and gender == "male" and stage in {"child", "teen", ""}:
+            return True
+        if noun == "child" and stage in {"child", "teen"}:
+            return True
+    return False
+
+
+def _strip_unstaged_watcher(prompt: str, spec: PagePanelSpec) -> str:
+    """Drop an unstaged watcher clause so a solo staged person is not joined by them."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people or not prompt:
+        return prompt
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if action_supporting_figures(action):
+        return prompt
+
+    def repl(match: re.Match[str]) -> str:
+        if _staged_includes_watcher(shot, match.group(1).casefold()):
+            return match.group(0)
+        return ""
+
+    cleaned = _UNSTAGED_WATCHER_RE.sub(repl, prompt)
+    if cleaned == prompt:
+        return prompt
+    males = [
+        person
+        for person in shot.people.values()
+        if (person.gender or "").strip().casefold() == "male"
+    ]
+    if (
+        len(shot.people) == 1
+        and males
+        and re.search(r"(?i)\bgirl\b[^.;]{0,48}\bplain dress\b", action)
+    ):
+        cleaned = re.sub(r"(?i)outfit:\s*a plain dress\b", "outfit: not stated", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
@@ -16421,10 +16482,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _round78_prompt_fixes(
-        _round77_prompt_fixes(
-            _round76_prompt_fixes(
-                _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec),
+    return _strip_unstaged_watcher(
+        _round78_prompt_fixes(
+            _round77_prompt_fixes(
+                _round76_prompt_fixes(
+                    _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec),
+                    spec,
+                    state,
+                ),
                 spec,
                 state,
             ),
@@ -16432,7 +16497,6 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             state,
         ),
         spec,
-        state,
     )
 
 
