@@ -10872,6 +10872,77 @@ def _drop_unstaged_classmate(state: AgentState, spec: PagePanelSpec) -> bool:
     return dropped
 
 
+_POSSESSIVE_PROP_NOUNS = (
+    r"(?:closed|open|locked|dark|bare|yellow|brown|old|front|wooden|heavy|thick|"
+    r"empty|quiet|dim|apartment|building|corridor|hallway)?\s*"
+    r"(?:door|doorway|threshold|room|apartment|flat|house|bag|travel\s+bag|"
+    r"suitcase|luggage|letter|envelope|desk|window|bell|doorbell|corridor|hallway|books?)"
+)
+
+
+def _drop_possessive_only_people(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop a staged character who appears in the action only as a possessive prop owner."""
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) < 2:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if not action.strip():
+        return False
+    dropped = False
+    for name in list(shot.people):
+        if len(shot.people) < 2:
+            break
+        row = bible_row(state, name)
+        labels = [name]
+        if row is not None:
+            for alias in row.aliases or []:
+                if alias and alias not in labels:
+                    labels.append(alias)
+        labels = sorted(
+            {lbl.strip() for lbl in labels if lbl and lbl.strip()}, key=len, reverse=True
+        )
+        matched_possessive = False
+        remainder = action
+        for lbl in labels:
+            pat = re.compile(
+                rf"(?i)(?<![A-Za-z0-9_]){re.escape(lbl)}(?:'s|’s)\s+{_POSSESSIVE_PROP_NOUNS}\b"
+            )
+            if pat.search(remainder):
+                matched_possessive = True
+                remainder = pat.sub(" ", remainder)
+        if not matched_possessive:
+            continue
+        still_named = False
+        for lbl in labels:
+            pat = re.compile(rf"(?i)(?<![A-Za-z0-9_]){re.escape(lbl)}(?![A-Za-z0-9_])")
+            if pat.search(remainder):
+                still_named = True
+                break
+        if still_named:
+            continue
+        gender = (shot.people[name].gender or (row.gender if row else "") or "").strip().casefold()
+        other_same_gender = any(
+            other != name and ((shot.people[other].gender or "").strip().casefold() == gender)
+            for other in shot.people
+        )
+        if gender == "male" and not other_same_gender:
+            if re.search(r"(?i)\b(?:he|him|his|himself)\b", remainder):
+                continue
+        elif gender == "female" and not other_same_gender:
+            if re.search(r"(?i)\b(?:she|her|hers|herself)\b", remainder):
+                continue
+        _drop_shot_person(spec, name)
+        dropped = True
+    if dropped:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        spec.characters = [
+            raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() in shot.people
+        ]
+    return dropped
+
+
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     """The one decision for this panel. Later steps read it and do not decide again.
 
@@ -11089,6 +11160,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _restore_stated_candle_count(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _drop_unstaged_classmate(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_possessive_only_people(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_over_shoulder_foreground(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -15261,7 +15334,7 @@ def _override_explicit_teen_age_stage(state: AgentState, spec: PagePanelSpec) ->
     for name in targets:
         if child and name == child:
             continue
-        if _adult_male_novelist(state, name):
+        if _adult_male_novelist(state, name) or _parent_role_name(state, name):
             continue
         person = shot.people.get(name)
         if person is None or _own_elder_identity(state, name):
@@ -20803,6 +20876,8 @@ async def _compare_art(
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
     drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
+    if not _cigar_belongs(spec):
+        drawn_action = _strip_unplanned_cigar(drawn_action, "")
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
