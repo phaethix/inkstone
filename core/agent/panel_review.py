@@ -417,7 +417,8 @@ _GENERIC_UNNAMED_ROLE_RE = re.compile(
     r"teen|teenager|youth|person|figure|extra)s?$"
 )
 _AUTHORIZED_SUPPORTING_DEFECT = re.compile(
-    r"(?i)\b(?:unrequested foreground|focal figure|schoolmate|classmate|schoolgirl|student|"
+    r"(?i)\b(?:(?:unrequested|extra|unauthorized)\s+foreground|focal figure|"
+    r"schoolmate|classmate|schoolgirl|student|"
     r"university student|young man|young woman|friend|companion|guest|visitor|"
     r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|bystander|crowd|"
     r"unconfirmed cast|visible inventory does not confirm)\b"

@@ -15484,8 +15484,8 @@ _LYING_FLOOR_RULE = (
     "she is a young teenage girl of about 13-15 with a youthful adolescent face, not an adult woman"
 )
 _SPORTSWEAR_RULE = (
-    "he wears period sportswear, a light sporting jacket or sporting suit of the era, "
-    "and holds his hat in his hand; not a formal tweed suit"
+    "he wears period sportswear, a light sporting jacket or sporting suit of the era; "
+    "not a formal tweed suit"
 )
 _THICK_ENVELOPE_RULE = (
     "the envelope on the side table is a thick, sealed, stuffed envelope with visible "
@@ -15746,7 +15746,11 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
     else:
         text = text.replace(". no cigar, cigarette, or smoking in the frame", "")
         text = text.replace("no cigar, cigarette, or smoking in the frame", "")
-    if re.search(r"(?i)\bmov(?:ing|ers?)\b|\bvan\b|搬运", planned):
+    if re.search(
+        r"(?i)\bmovers?\b|\bmoving\s+(?:van|truck|wagon|cart|furniture|day|men|workers?|company)\b"
+        r"|\bfurniture\s+van\b|\bmoving\s+house\b|搬运|搬家",
+        planned,
+    ):
         text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
