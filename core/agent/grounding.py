@@ -889,6 +889,8 @@ _SERVANT_CAST_ALIASES = (
     "仆人",
     "男仆",
     "管家",
+    "valet",
+    "the valet",
 )
 _MOVER_CAST_ALIASES = (
     "movers",
@@ -4517,7 +4519,7 @@ def _recoverable_staging_fallback(disagreement: str) -> bool:
     reasons = [part.strip() for part in (disagreement or "").split(";") if part.strip()]
     if not reasons:
         return False
-    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT)
+    staging = (_DIFFERENT_TIMELINE, _NOT_VISIBLE_BLOCKING, _OUTSIDE_MOMENT, _NOT_VERBATIM)
     if not any(marker in (disagreement or "") for marker in staging):
         return False
     return all(
