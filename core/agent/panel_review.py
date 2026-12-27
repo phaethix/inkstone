@@ -587,12 +587,30 @@ def action_background_extras(*texts: str) -> str:
     return ", ".join(found)
 
 
+def _supporting_label_only_out_of_frame(blob: str, pattern: re.Pattern[str]) -> bool:
+    """True when every mention of this supporting figure is explicitly out of frame."""
+    mentions = list(pattern.finditer(blob or ""))
+    if not mentions:
+        return False
+    out_of_frame = re.compile(
+        r"(?i)\b(?:just\s+)?(?:out of frame|off-frame|off frame|offscreen|off-screen)\b"
+        r"|画面外|不在画面"
+    )
+    for match in mentions:
+        window = blob[max(0, match.start() - 40) : match.end() + 48]
+        if not out_of_frame.search(window):
+            return False
+    return True
+
+
 def action_supporting_figures(*texts: str) -> str:
     """English labels for unnamed companions the panel action itself names."""
     blob = " ".join(part for part in texts if part)
     found: list[str] = []
     for pattern, label in _SUPPORTING_FIGURE_LABELS:
         if pattern.search(blob) and label not in found:
+            if _supporting_label_only_out_of_frame(blob, pattern):
+                continue
             found.append(label)
     return ", ".join(found)
 

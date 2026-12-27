@@ -14956,6 +14956,10 @@ _EMPTY_BED_RULE = (
     "no second person lying on the bed or anywhere else in the frame; "
     "the bed is empty or out of view"
 )
+_VISIBLE_EMPTY_BED_RULE = (
+    "no second person lying on the bed or anywhere else in the frame; "
+    "the bed stays empty and visible as part of the room"
+)
 _BAREFOOT_RULE = "barefoot, no shoes or socks"
 _SOLO_CORRIDOR_RULE = (
     "she is alone in the corridor; no other person, background figure, bystander, "
@@ -16528,7 +16532,16 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and not bed_occupant
         and not re.search(r"(?i)\bcamp beds?\b|行军床", f"{spec.action or ''} {shot.action or ''}")
     ):
-        parts.append(_EMPTY_BED_RULE)
+        bed_text = (
+            f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} {shot.setting or ''}"
+        )
+        if re.search(r"(?i)\b(?:narrow|single|small|wooden)\s+bed\b|\bbed\b", bed_text) and (
+            _wide_or_establishing(spec)
+            or re.search(r"(?i)\b(?:stretches past|past a|past the)\b", bed_text)
+        ):
+            parts.append(_VISIBLE_EMPTY_BED_RULE)
+        else:
+            parts.append(_EMPTY_BED_RULE)
     if _barefoot_action(f"{spec.action or ''} {shot.action or ''} {action}") and (
         _BAREFOOT_RULE not in parts
     ):
@@ -16555,7 +16568,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _strip_unstaged_watcher(
+    prompt = _strip_unstaged_watcher(
         _round78_prompt_fixes(
             _round77_prompt_fixes(
                 _round76_prompt_fixes(
@@ -16571,6 +16584,27 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         ),
         spec,
     )
+    if _wide_or_establishing(spec) and not _paper_closeup_shot(spec):
+        prompt = re.sub(
+            r"(?i)\s*plain blank unruled cream paper with an empty clean surface,?"
+            r"\s*zero handwriting, zero ink lines, zero printed letters\.?",
+            " ",
+            prompt,
+        )
+        prompt = re.sub(r"\s+", " ", prompt).strip()
+    shot = spec.shot_decision
+    hair_blob = " ".join(
+        (person.hair or "") + " " + (person.face or "")
+        for person in ((shot.people if shot else {}) or {}).values()
+    )
+    grey_identity = hair_blob + " " + prompt
+    if (
+        re.search(r"(?i)\b(?:grey|gray)\s+at\s+(?:the\s+)?temples\b", grey_identity)
+        and _DARK_HAIR_RULE in prompt
+    ):
+        prompt = prompt.replace(_DARK_HAIR_RULE, "").replace("..", ".")
+        prompt = re.sub(r"\s+", " ", prompt).strip(" .")
+    return prompt
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
