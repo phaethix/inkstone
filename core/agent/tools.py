@@ -17699,7 +17699,7 @@ def _enforce_locked_verdicts(
             continue
         peers = [other for other_name, other in cast.items() if other_name != name]
         conflict = appearance_conflict(
-            cast[name], visible, faceless=faceless_detail(drawn), peers=peers
+            cast[name], visible, faceless=faceless_detail(drawn), peers=peers, action=drawn
         )
         if conflict:
             forced.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
@@ -21249,8 +21249,13 @@ def _inventory_confirms_stages(
             if not expected or expected == person.stage
             else person.model_copy(update={"stage": expected})
         )
+        shot_action = shot.action or (spec.action if spec is not None else "")
         if appearance_conflict(
-            judged, observation, faceless=faceless_detail(shot.action or ""), peers=peers
+            judged,
+            observation,
+            faceless=faceless_detail(shot.action or ""),
+            peers=peers,
+            action=shot_action,
         ):
             return False
         if _planned_stage_conflict(expected, observation):
@@ -21265,7 +21270,7 @@ def _inventory_confirms_stages(
                 _age_range(str(observation.apparent_age)),
             ):
                 continue
-            if not tween_stages_compatible(judged, stage, peers):
+            if not tween_stages_compatible(judged, stage, peers, action=shot_action):
                 return False
     return True
 
@@ -21934,6 +21939,7 @@ async def _compare_art(
                 visible,
                 faceless=faceless_detail(camera.action or ""),
                 peers=peers,
+                action=camera.action or spec.action,
             )
             if not conflict and _planned_stage_conflict(expected, visible):
                 conflict = "stage"
