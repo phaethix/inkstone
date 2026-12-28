@@ -91,7 +91,7 @@ from core.agent.panel_review import (
     tween_stages_compatible,
     wide_public_shot,
 )
-from core.agent.panel_scene import _COLLECTIVE, camera_view, drawing_references
+from core.agent.panel_scene import _COLLECTIVE, _single_scene, camera_view, drawing_references
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
 from core.agent.scene_evidence import (
     local_scene_look,
@@ -8973,7 +8973,52 @@ def _clause_names_uncast_person(
                 return True
             if "novelist" in token or "小说家" in token:
                 return True
+    shot = spec.shot_decision
+    sole_person = shot.people.get(sole) if shot is not None else None
+    sole_gender = (sole_person.gender or "").strip().casefold() if sole_person is not None else ""
+    sole_label = " ".join(
+        part for part in (sole, sole_person.label if sole_person is not None else "") if part
+    )
+    if re.search(r"(?i)女人|女孩|少女|母亲|女性|\b(?:woman|girl|mother|female)\b", sole_label):
+        sole_gender = "female"
+    elif re.search(r"(?i)男人|男孩|少年|父亲|男性|\b(?:man|boy|father|male)\b", sole_label):
+        sole_gender = "male"
+    if sole_gender in {"male", "female"}:
+        if sole_gender == "female" and _BED_CHILD_ACTION.search(blob):
+            return False
+        opp_re = _FEMALE_PERSON_REF if sole_gender == "male" else _MALE_PERSON_REF
+        for match in opp_re.finditer(blob):
+            before = blob[max(0, match.start() - 24) : match.start()]
+            if _NEGATED_PERSON_BEFORE.search(before):
+                continue
+            token = match.group(0)
+            if token.endswith(("'s", "’s")):
+                after = blob[match.end() :]
+                if (
+                    not _PERSON_BODY_POSSESSIVE.search(after)
+                    and grounding._mention_kind(blob, match.start(), match.end()) != "subject"
+                ):
+                    continue
+            return True
     return False
+
+
+_FEMALE_PERSON_REF = re.compile(
+    r"(?i)\b(?:the|a|an|her|sleeping|young|little|teenage|small)\s+"
+    r"(?:(?:young|little|sleeping|teenage|small)\s+)*"
+    r"(?:girl|woman|lady|mother|daughter)(?:['’]s)?\b|女孩|少女|女人|母亲"
+)
+_MALE_PERSON_REF = re.compile(
+    r"(?i)\b(?:the|a|an|his|sleeping|young|little|old|elderly)\s+"
+    r"(?:(?:young|little|sleeping|old|elderly)\s+)*"
+    r"(?:boy|man|gentleman|writer|novelist|father|son)(?:['’]s)?\b|男孩|少年|男人|作家|小说家|父亲"
+)
+_PERSON_BODY_POSSESSIVE = re.compile(
+    r"(?i)^\s*(?:(?:sleeping|small|thin|slight|pale|young|fragile|dim|dark|shadowy|ghostly)\s+)*"
+    r"(?:form|silhouette|figure|body|face|eyes?|hands?|head|profile|shoulders?|arms?|legs?|back|"
+    r"shadow|posture|frame)\b"
+)
+_NEGATED_PERSON_BEFORE = re.compile(r"(?i)\b(?:no|without|not|neither)\s+(?:other\s+)?$")
 
 
 _CAMERA_ONLY_ACTION = re.compile(
@@ -9256,19 +9301,70 @@ def _off_cast_search_labels(state: AgentState, spec: PagePanelSpec) -> list[str]
     return labels
 
 
+_META_SETTING_DIRECTIVE = re.compile(
+    r"(?i)\b(?:dream[- ]vision\s+panel|struck\s+through|crossed\s+out|"
+    r"split[- ](?:screen|frame|panel)|multi[- ]panel|inset\s+(?:panel|frame|vignette))\b"
+)
+_OFF_CAST_DREAM_DEPICTION = re.compile(
+    r"(?i)\b(?:dream(?:s|ed|t|ing|like|-vision)?|imagin(?:ed|ing)|wearing|beard|glasses|"
+    r"struck\s+through|crossed\s+out)\b|梦见|戴眼镜|白胡子|模样|出现"
+)
+
+
+def _uncast_figure_is_off_cast(state: AgentState, spec: PagePanelSpec, blob: str) -> bool:
+    match = _UNCAST_FIGURE.search(blob)
+    if not match:
+        return False
+    token = match.group(0).casefold()
+    shot = spec.shot_decision
+    kept = (shot.people if shot is not None else spec.resolved_cast) or {}
+    kept_blobs = []
+    for name, person in kept.items():
+        row = bible_row(state, name)
+        kept_blobs.append(
+            " ".join(
+                part
+                for part in (
+                    name,
+                    person.label,
+                    person.stage,
+                    row.role if row is not None else "",
+                    row.identity_line if row is not None else "",
+                )
+                if part
+            ).casefold()
+        )
+    if "elderly" in token or "old man" in token or "older man" in token or "老年人" in token:
+        return not any(
+            "elder" in b or "old man" in b or "older man" in b or "老" in b for b in kept_blobs
+        )
+    if "novelist" in token or "小说家" in token:
+        return not any(
+            "novelist" in b or "writer" in b or "小说家" in b or "作家" in b for b in kept_blobs
+        )
+    return True
+
+
 def _clause_describes_off_cast_person(state: AgentState, spec: PagePanelSpec, clause: str) -> bool:
     """True when a setting clause stages an off-cast person's face, gaze, or action."""
     blob = clause or ""
     if not blob:
         return False
+    if _META_SETTING_DIRECTIVE.search(blob):
+        return True
     folded = blob.casefold()
     named = any(
         mentions(blob, label) or label.casefold() in folded
         for label in _off_cast_search_labels(state, spec)
     )
-    if not named and not _UNCAST_FIGURE.search(blob):
+    uncast_fig = _uncast_figure_is_off_cast(state, spec, blob)
+    if not named and not uncast_fig:
         return False
-    return bool(_OFF_CAST_DEPICTION.search(blob) or _VISIBLE_PERSON_ACTING.search(blob))
+    return bool(
+        _OFF_CAST_DEPICTION.search(blob)
+        or _VISIBLE_PERSON_ACTING.search(blob)
+        or (uncast_fig and _OFF_CAST_DREAM_DEPICTION.search(blob))
+    )
 
 
 def _strip_off_cast_scene_text(state: AgentState, spec: PagePanelSpec, text: str) -> str:
@@ -12859,8 +12955,9 @@ def _action_extra_people(
     words that have no matching cast row. The caller must not then claim the
     listed names are the only people.
     """
-    text = action or ""
-    scene_text = f"{setting} {action}".strip()
+    text = _single_scene(action or "", set())
+    setting_clean = _single_scene(setting or "", set())
+    scene_text = f"{setting_clean} {text}".strip()
     lowered = text.casefold()
     if not lowered.strip() and not (setting or "").strip():
         return [], []
