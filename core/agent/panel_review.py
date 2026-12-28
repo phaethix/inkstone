@@ -1397,8 +1397,29 @@ def _elderly_person_cues(person: PanelPerson, visible: VisiblePerson | None = No
 def _elderly_adult_compatible(
     person: PanelPerson, visible: VisiblePerson, stage: str, ages: tuple[int, int] | None
 ) -> bool:
-    """Adult-grounded elderly people may inventory as adult, elder, or age 55-85."""
-    if (person.stage or "").strip().casefold() != "adult":
+    """Allow adult/elder inventory when elderly cues match the grounded person."""
+    person_stage = (person.stage or "").strip().casefold()
+    if person_stage in {"elder", "elderly"}:
+        if stage and stage not in _ELDERLY_STAGES and stage != "elder":
+            return False
+        if ages:
+            low, high = ages
+            if high < 50 or low > 85:
+                return False
+            if any(age in _ELDERLY_AGE_BAND for age in range(low, high + 1)):
+                return True
+        observed_blob = " ".join(
+            part for part in (visible.hair, visible.face, str(visible.apparent_age or "")) if part
+        )
+        return bool(
+            re.search(
+                r"(?i)\b(?:white[- ]?gr[ae]y|gr[ae]y[- ]?white|white hair|gr[ae]y hair|"
+                r"silver hair|wrinkled|weathered|lined|elderly|aged|older)\b|"
+                r"白发|灰白|花白|皱纹|苍老",
+                observed_blob,
+            )
+        )
+    if person_stage != "adult":
         return False
     if not _elderly_person_cues(person, visible):
         return False

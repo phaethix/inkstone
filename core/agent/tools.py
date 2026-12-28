@@ -15817,7 +15817,7 @@ _PERIOD_MOVERS_RULE = (
     "appears exactly once"
 )
 _DARK_HAIR_RULE = (
-    "his hair is dark brown, glossy and youthful; not blond, not golden, not white or gray"
+    "his hair is dark brown, glossy and neatly groomed; not blond, not golden, not white or gray"
 )
 _CLOSED_BOOK_SPINES_RULE = (
     "the books are closed and stacked, only their spines visible; no open book, no pages "
@@ -16193,6 +16193,29 @@ def _strip_unplanned_cigar(text: str, planned: str) -> str:
         return text
     cleaned = text
     cleaned = re.sub(
+        r"(?i),?\s*(?:and|while|as)\s+(?:his|her|their)\s+(?:left|right|other)\s+hand\s+"
+        r"(?:reaches?|reaching)\s+(?:for|toward|towards)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:his|her|their)\s+(?:left|right|other)\s+hand\s+"
+        r"(?:reaches?|reaching)\s+(?:for|toward|towards)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and|then|while|as)?\s*(?:reaches?|reaching)\s+(?:for|toward|towards)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)\s+(?:beside|next\s+to)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
         r"(?i),?\s*(?:and|then)\s+(?:lifts?|holds?|raises?)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?"
         r"(?:\s+to\s+(?:his|her)\s+lips)?(?:\s+with\s+the\s+other(?:\s+hand)?)?",
         "",
@@ -16204,6 +16227,7 @@ def _strip_unplanned_cigar(text: str, planned: str) -> str:
         " ",
         cleaned,
     )
+    cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
     kept = []
     for clause in re.split(r"(?<=[.;；。])\s*", cleaned):
         piece = clause.strip()
@@ -17766,6 +17790,8 @@ async def _review_image(
     cast = shot.people if shot else {}
     if shot and shot.grounded:
         drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+        if spec is not None and not _cigar_belongs(spec):
+            drawn_action = _strip_unplanned_cigar(drawn_action, "")
         if blank:
             drawn_action = _blank_paper_review_text(drawn_action)
             drawn_setting = _blank_paper_review_text(drawn_setting)
@@ -21041,6 +21067,29 @@ def _inventory_confirms_stages(
     return True
 
 
+def _synthesize_visible_action(visible_people) -> str:
+    """Build a fallback visible_action from per-person observations when top-level is blank."""
+    has_action = any(
+        (getattr(person, "action", "") or "").strip()
+        for person in visible_people
+        if not is_reflection(person)
+    )
+    if not has_action:
+        return ""
+    parts: list[str] = []
+    for person in visible_people:
+        if is_reflection(person):
+            continue
+        name = (getattr(person, "name", "") or "").strip()
+        act = (getattr(person, "action", "") or "").strip()
+        face = (getattr(person, "face", "") or "").strip()
+        detail = act or face
+        if not detail:
+            continue
+        parts.append(f"{name}: {detail}" if name else detail)
+    return "; ".join(parts)
+
+
 async def _compare_art(
     state: AgentState, chat, spec: PagePanelSpec, art: PanelArt, image: str, *, reserve: int = 0
 ) -> PanelReview:
@@ -21049,6 +21098,14 @@ async def _compare_art(
     _sync_shot_framing(state, spec)
     shot = spec.shot_decision or shot
     report = await _review_image(chat, state, art, image=image, reserve=reserve)
+    if (
+        report.action_consistent is True
+        and not (report.visible_action or "").strip()
+        and report.visible_people
+    ):
+        synthesized = _synthesize_visible_action(report.visible_people)
+        if synthesized:
+            report.visible_action = synthesized
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
     drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
