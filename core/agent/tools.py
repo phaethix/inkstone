@@ -2201,13 +2201,18 @@ _ECU_FACE_RULE = (
     "and no background doorway or room; do not pull back to a medium close-up or "
     "head-and-shoulders portrait"
 )
+_ECU_PEEPHOLE_EYE_RULE = (
+    "extreme close-up centered on the small circular brass peephole set into the wooden door, "
+    "with one eye pressed directly against the peephole opening; do not show a detached "
+    "full-face portrait standing away from the peephole"
+)
 _ECU_LOOSE_FRAMING = (
     "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view",
 )
 
 
 def _extreme_closeup_kind(spec: PagePanelSpec) -> str:
-    """'object' or 'face' for an extreme close-up, else ''."""
+    """'object', 'peephole', or 'face' for an extreme close-up, else ''."""
     shot = spec.shot_decision
     action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
     planned = f"{spec.shot or ''} {action}"
@@ -2216,6 +2221,8 @@ def _extreme_closeup_kind(spec: PagePanelSpec) -> str:
         return ""
     if not action:
         return ""
+    if re.search(r"(?i)\bpeephole\b|窥视孔", action) and re.search(r"(?i)\beyes?\b|眼", action):
+        return "peephole"
     # The subject named right after the framing words decides the crop.
     head = re.split(r"[;.]", action, maxsplit=1)[0]
     obj = _ECU_OBJECT_FOCUS.search(head)
@@ -2249,6 +2256,14 @@ def _enforce_extreme_closeup_prompt(prompt: str, spec: PagePanelSpec) -> str:
             _ECU_OBJECT_RULE,
         )
         rule = _ECU_OBJECT_RULE
+    elif kind == "peephole":
+        text = text.replace(
+            "tight close-up filling the frame with the specified eyes, face, "
+            "or expression; keep the face in frame; no full-body person or portrait; "
+            "do not pull back to a portrait crop",
+            _ECU_PEEPHOLE_EYE_RULE,
+        )
+        rule = _ECU_PEEPHOLE_EYE_RULE
     else:
         rule = _ECU_FACE_RULE
     text = re.sub(r"(?:\.\s*){2,}", ". ", text)
@@ -7076,6 +7091,12 @@ _SEPARATE_NARRATOR_MOTHER = re.compile(r"我妈|我的母亲|我母亲|妈妈")
 _FIRST_PERSON_SEEN = re.compile(r"(?:^|[。！？；;，,\s\"“「])我")
 _ACTION_MOTHER_ROLE = re.compile(r"(?i)\b(?:the\s+)?(?:mother|widow)\b|母亲|妈妈")
 _ACTION_NARRATOR_ROLE = re.compile(r"(?i)\b(?:the\s+)?(?:girl|narrator|woman)\b|女孩|姑娘|叙述者")
+_ACTION_GIRL_ROLE = re.compile(
+    r"(?i)\b(?:(?:young|teen(?:age)?|little)\s+)?(?:girl|schoolgirl|daughter)\b|女孩|少女|女儿|小姑娘"
+)
+_GIRL_EVIDENCE_NAME = re.compile(
+    r"女孩|少女|女儿|\b(?:girl|teen(?:ager)?|schoolgirl|daughter)\b", re.I
+)
 _ACTION_CHILD_ROLE = re.compile(r"(?i)\b(?:boy|son|child)\b|儿子|男孩|孩子")
 _BEREAVED_PARENT_BEAT = re.compile(
     r"我的儿子|我死了的孩子|我那死了的孩子|儿子昨天死了|"
@@ -7211,6 +7232,8 @@ def _evidence_person_depicted(
         action or ""
     ):
         return True
+    if _GIRL_EVIDENCE_NAME.search(f"{name} {raw}") and _ACTION_GIRL_ROLE.search(action or ""):
+        return True
     return bool(mentions(action, name) or mentions(action, raw) or name in (action or ""))
 
 
@@ -7289,6 +7312,52 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
             and not _person_tag_mentioned(spec, raw, action)
         ):
             _drop_shot_person(spec, raw)
+            changed = True
+        row_for_name = bible_row(state, name)
+        is_grounded_female_youth = bool(
+            _GIRL_EVIDENCE_NAME.search(f"{name} {raw}")
+            or (
+                row_for_name is not None
+                and row_for_name.narrative_function == "child"
+                and (row_for_name.gender or "").strip() == "female"
+            )
+        )
+        if (
+            is_grounded_female_youth
+            and narrator
+            and name != narrator
+            and narrator in shot.people
+            and narrator not in (shot.person_evidence or {})
+            and not _ACTION_MOTHER_ROLE.search(action)
+            and not _source_depicts_separate_mother(source)
+            and not re.search(
+                r"(?i)\b(?:adult\s+woman|the\s+woman|both\s+women|mother\s+and\s+daughter)\b|成年女子|母女",
+                action,
+            )
+        ):
+            _drop_shot_person(spec, narrator)
+            if spec.characters:
+                person_obj = shot.people.get(name)
+                stage = (person_obj.stage if person_obj is not None else "") or ""
+                replacement = f"{name}@{stage}" if stage else name
+                rebuilt: list[str] = []
+                seen_bases: set[str] = set()
+                for token in spec.characters:
+                    base = (token or "").split("@", 1)[0].strip()
+                    if base == narrator:
+                        if name not in seen_bases:
+                            rebuilt.append(replacement)
+                            seen_bases.add(name)
+                        continue
+                    if base and base not in seen_bases:
+                        rebuilt.append(token)
+                        seen_bases.add(base)
+                if name not in seen_bases:
+                    rebuilt.append(replacement)
+                spec.characters = rebuilt
+            spec.resolved_cast = {
+                key: value.model_copy(deep=True) for key, value in shot.people.items()
+            }
             changed = True
     extras = [
         extra
@@ -11055,8 +11124,16 @@ def _drop_undepicted_male_novelist(state: AgentState, spec: PagePanelSpec) -> bo
             action,
         )
         or re.search(
-            r"(?i)\bhis (?:warm )?gaze\b|\bmeets his\b|\bhis smile\b|\b(?:he|him)\b",
+            r"(?i)\bhis (?:warm )?gaze\b|\bmeets his\b|\bhis smile\b|\b(?:he|him)\b"
+            r"|\bhis\s+(?:face|eyes|head|hand|hands|arm|arms|cap|hat|coat|suit|jacket|youth|step|steps|stride|figure|manner)\b",
             action,
+        )
+        or (
+            not _person_labels_absent(state, novelist, action, spec=spec)
+            and not grounding._explicitly_absent(novelist, action)
+            and (
+                _action_references_bible_name(state, novelist, action) or mentions(action, novelist)
+            )
         )
     )
     if re.search(r"(?i)\bimplied\b", action):
