@@ -16847,7 +16847,89 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     ):
         prompt = prompt.replace(_DARK_HAIR_RULE, "").replace("..", ".")
         prompt = re.sub(r"\s+", " ", prompt).strip(" .")
+    prompt = _round89_edge_sliver_prompt(prompt, spec)
     return prompt
+
+
+_EDGE_SLIVER_EYE_RE = re.compile(
+    r"(?i)\bsliver\s+of\s+(?:the\s+)?(?P<who>person\s+[A-Z](?:'s|’s)|"
+    r"(?:young\s+|little\s+|teen(?:age)?\s+)?(?:girl|woman|boy|child|narrator)(?:'s|’s))"
+    r"\s+(?:eye|eyes|face)\b"
+)
+_FRAME_EDGE_RE = re.compile(r"(?i)\b(?:frame|panel)\s+edge\b|\bedge\s+of\s+the\s+(?:frame|panel)\b")
+_EDGE_SLIVER_RULE = (
+    "edge-sliver framing: {who} is almost entirely outside the frame; only a narrow "
+    "sliver of {who_poss} eye and a thin edge of {who_poss} face are cut off by the extreme "
+    "foreground frame edge; do not show {who_poss} full face, head, shoulders, torso, dress, "
+    "or body, and do not place {who} as a broad foreground figure"
+)
+_EDGE_SLIVER_OUTFIT = "not visible; only a narrow sliver of one eye at the frame edge"
+
+
+def _edge_sliver_person(spec: PagePanelSpec, prompt: str) -> str:
+    """Prompt label ('person B') of a person staged only as an eye sliver at the frame edge."""
+    shot = spec.shot_decision
+    planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    if not _FRAME_EDGE_RE.search(planned):
+        return ""
+    match = _EDGE_SLIVER_EYE_RE.search(planned) or _EDGE_SLIVER_EYE_RE.search(prompt or "")
+    if not match:
+        return ""
+    who = re.sub(r"(?:'s|’s)$", "", match.group("who").strip())
+    if re.fullmatch(r"(?i)person\s+[A-Z]", who):
+        return who.lower().replace("person", "person").strip()
+    prompt_match = _EDGE_SLIVER_EYE_RE.search(prompt or "")
+    if prompt_match:
+        label = re.sub(r"(?:'s|’s)$", "", prompt_match.group("who").strip())
+        if re.fullmatch(r"(?i)person\s+[A-Z]", label):
+            return label
+    if shot is None:
+        return ""
+    names = list(shot.people)
+    girl_like = re.search(r"(?i)girl|woman|narrator", who)
+    for index, name in enumerate(names):
+        person = shot.people[name]
+        if girl_like and (person.gender or "").strip().casefold() == "female":
+            return f"person {chr(ord('A') + index)}"
+        if name and name in who:
+            return f"person {chr(ord('A') + index)}"
+    return ""
+
+
+def _round89_edge_sliver_prompt(prompt: str, spec: PagePanelSpec) -> str:
+    """Keep a foreground observer staged as an eye sliver from becoming a full figure."""
+    text = prompt or ""
+    who = _edge_sliver_person(spec, text)
+    if not who:
+        return text
+    who = "person " + who.strip()[-1].upper()
+    poss = f"{who}'s"
+    rule = _EDGE_SLIVER_RULE.format(who=who, who_poss=poss)
+    clause = re.search(
+        rf"(?i)identity:\s*{re.escape(who)}\s*;.*?(?=\sidentity:\s*person\s+[A-Z]\s*;|"
+        r"\s*the only people|$)",
+        text,
+    )
+    if clause:
+        body = clause.group(0)
+        fixed = re.sub(
+            r"(?i)outfit:\s*[^.;]+(?:\.[^.;]+)?(?=\.|;|$)",
+            f"outfit: {_EDGE_SLIVER_OUTFIT}",
+            body,
+            count=1,
+        )
+        if "outfit:" not in body.casefold():
+            fixed = body.rstrip() + f" outfit: {_EDGE_SLIVER_OUTFIT}."
+        text = text[: clause.start()] + fixed + text[clause.end() :]
+    if rule not in text:
+        text = f"{text.rstrip(' .')}. {rule}"
+    # A full-figure youth description would pull the sliver back into a visible body.
+    text = re.sub(
+        r"(?i)\s*the girl is a young adolescent of about \d+:[^.;]*(?:;[^.]*)?\.",
+        " ",
+        text,
+    )
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -17128,6 +17210,37 @@ def _extreme_wide_outfit_blatant(stated: str, observed: str) -> bool:
     return False
 
 
+_PERIOD_SPORT_WORDING_RE = re.compile(
+    r"(?i)\b(?:sportswear|sports?\s+jackets?|sporting\s+(?:jackets?|suits?)|sports?\s+suits?)\b"
+)
+_PERIOD_SPORT_GARMENT_RE = re.compile(
+    r"(?i)\b(?:jackets?|coats?|shirts?|trousers|waistcoats?|vests?|suits?|ties?)\b"
+)
+_MODERN_SPORT_MARKER_RE = re.compile(
+    r"(?i)\b(?:modern|hoodies?|sneakers?|tracksuits?|jeans|denim|sweatpants|t-?shirts?|"
+    r"tees?|athleisure|trainers|leggings|joggers)\b|卫衣|运动鞋|运动裤|牛仔"
+)
+
+
+def _period_sport_tailoring_observation(observed: str, planned: str) -> bool:
+    """A period sport jacket described as 'sportswear' or 'sport jacket' is not athleisure.
+
+    Only applies when the shot itself stages period sportswear, the observation
+    names tailored garments (jacket, shirt, trousers...), and no genuinely
+    modern marker (hoodie, sneakers, tracksuit, jeans, 'modern') appears.
+    """
+    seen = observed or ""
+    if not _SPORTSWEAR_ACTION_RE.search(planned or "") and not re.search(
+        r"(?i)\bperiod\s+sportswear\b|\bsporting\s+jacket\b", planned or ""
+    ):
+        return False
+    if not _PERIOD_SPORT_WORDING_RE.search(seen):
+        return False
+    if _MODERN_SPORT_MARKER_RE.search(seen):
+        return False
+    return bool(_PERIOD_SPORT_GARMENT_RE.search(seen))
+
+
 def _look_lock_issues(
     state: AgentState,
     shot: ShotDecision,
@@ -17170,16 +17283,29 @@ def _look_lock_issues(
         observed_garments = " ".join(
             part for part in (observed_outfit, observation.action, observation.face) if part
         )
+        stated_sport_outfit = person.outfit or ""
         forbidden_seen = any(
             item and item.casefold() in observed_garments.casefold()
             for item in (state.era_forbidden_wardrobe or [])
         )
+        sport_planned = " ".join(
+            part
+            for part in (
+                shot.action,
+                spec.action if spec is not None else "",
+                person.outfit,
+                stated_sport_outfit,
+            )
+            if part
+        )
+        period_sport_seen = _period_sport_tailoring_observation(observed_garments, sport_planned)
         if historical and (
             outfit_has_modern_tokens(observed_garments)
             or _BLATANT_MODERN_OUTFIT.search(observed_garments)
             or forbidden_seen
         ):
-            issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+            if not (period_sport_seen and not forbidden_seen):
+                issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         elif historical and re.search(r"(?i)\bmodern\b", observed_garments):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         if european and _WRONG_CULTURE_GARMENT.search(observed_garments):
