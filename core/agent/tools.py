@@ -6297,7 +6297,7 @@ _ROLE_SYNONYMS = (
 )
 _FUNCTION_ROLE_NOUNS = {
     "protagonist": ("novelist", "author", "writer", "protagonist"),
-    "servant": ("butler", "servant", "maid"),
+    "servant": ("butler", "servant", "valet", "maid"),
     "parent": ("mother", "father", "widow", "parent", "母亲", "父亲", "寡妇"),
 }
 
@@ -7340,6 +7340,19 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
             and not (shot.person_evidence or {}).get(name)
             and name not in (shot.person_evidence or {})
         )
+        bound_names = {
+            subject.name
+            for subject in (shot.binding.subjects if shot.binding is not None else [])
+            if subject.name
+        }
+        visible_actor = bool(
+            re.search(
+                r"(?i)\b(?:man|valet|butler|servant)\b|男人|仆人|男仆",
+                action,
+            )
+        )
+        if dialogue_only and name in bound_names and visible_actor:
+            continue
         planned_here = {
             (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
         }
@@ -7623,7 +7636,7 @@ def _sanitize_unrenderable_micro_details(spec: PagePanelSpec) -> bool:
         raw = text or ""
         cleaned = _BITTEN_NAIL_SPEC.sub(" ", raw)
         cleaned = _FIFTH_CANDLE_OPTICS.sub(" lit candles ", cleaned)
-        cleaned = _FIFTH_CANDLE_PROP.sub(" five candles ", cleaned)
+        cleaned = _FIFTH_CANDLE_PROP.sub(" candle ", cleaned)
         if cleaned == raw:
             return raw
         return re.sub(r"\s+", " ", cleaned).strip(" ,;.")
@@ -7640,6 +7653,21 @@ def _sanitize_unrenderable_micro_details(spec: PagePanelSpec) -> bool:
             cleaned = _clean(current)
             if cleaned != current:
                 setattr(shot, field, cleaned)
+                changed = True
+    source = f"{spec.source_beat or ''} {(shot.source_beat if shot is not None else '') or ''}"
+    if re.search(r"四支蜡烛|\bfour\s+(?:tall\s+)?candles\b", source, re.I):
+        extra = re.compile(
+            r"(?i)(?:[,;]?\s*)?(?:and\s+)?a woman's hand reaches in from the edge"
+            r" to set a (?:fifth |five )?candles? on the table beside the bed"
+        )
+        for owner, field in ((spec, "action"), (shot, "action")):
+            if owner is None:
+                continue
+            current = getattr(owner, field) or ""
+            cleaned = extra.sub("", current)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+            if cleaned != current:
+                setattr(owner, field, cleaned)
                 changed = True
     return changed
 
@@ -10943,6 +10971,116 @@ def _drop_possessive_only_people(state: AgentState, spec: PagePanelSpec) -> bool
     return dropped
 
 
+def _male_novelist_bible_name(state: AgentState) -> str:
+    found = [name for name in state.bible if _adult_male_novelist(state, name)]
+    return found[0] if len(found) == 1 else ""
+
+
+def _rebind_male_reader_action(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A male-only action must not stay bound to the female letter writer."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    novelist = _male_novelist_bible_name(state)
+    narrator = grounding._narrator_bible_name(state)
+    if not novelist or novelist == narrator:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    male = bool(re.search(r"(?i)\b(?:the man|a man|man's|he)\b", action))
+    if re.search(r"(?i)\b(?:not visible|off-panel|offscreen|off-screen|out of frame)\b", action):
+        return False
+    if re.search(r"(?i)\bnarrator\b", action):
+        return False
+    female = bool(
+        re.search(
+            r"(?i)\b(?:woman|girl|she|her|hers|herself)\b|女人|女孩|她",
+            action,
+        )
+    )
+    if not male or female:
+        return False
+    if re.search(r"(?i)\b(?:boy|child|son|children)\b|男孩|儿子|孩子", action):
+        return False
+    changed = False
+    if narrator and narrator in shot.people and novelist not in shot.people:
+        _rename_shot_person(spec, narrator, novelist)
+        changed = True
+    person = shot.people.get(novelist)
+    if person is not None:
+        if person.stage != "adult":
+            person.stage = "adult"
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) in {
+            "child",
+            "teen",
+        }:
+            person.age = None
+            changed = True
+        if (person.gender or "") != "male":
+            person.gender = "male"
+            changed = True
+    servant = grounding._servant_bible_name(state)
+    if (
+        servant
+        and servant not in shot.people
+        and re.search(r"(?i)\b(?:valet|butler|servant)\b|仆人|男仆", action)
+    ):
+        shot.people[servant] = _restored_person(state, spec, shot, servant)
+        _bind_shot_subject(shot, servant)
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        spec.characters = [
+            f"{name}@{person.stage}" if person.stage else name
+            for name, person in shot.people.items()
+        ]
+    return changed
+
+
+def _drop_undepicted_male_novelist(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop the male novelist when the action does not show him in the frame."""
+    shot = spec.shot_decision
+    novelist = _male_novelist_bible_name(state)
+    if shot is None or not novelist or novelist not in shot.people:
+        return False
+    if len(shot.people) < 2:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    visible = bool(
+        re.search(
+            r"(?i)\b(?:young man|arriving young man|the man|a man|writer|novelist)\b(?!'s\s+door)"
+            r"|\bperson B leaps\b",
+            action,
+        )
+        or re.search(
+            r"(?i)\bhis (?:warm )?gaze\b|\bmeets his\b|\bhis smile\b|\b(?:he|him)\b",
+            action,
+        )
+    )
+    if re.search(r"(?i)\bimplied\b", action):
+        visible = False
+    if visible:
+        return False
+    if not re.search(r"(?i)\b(?:narrator|girl|classmate)\b|她", action):
+        return False
+    _drop_shot_person(spec, novelist)
+    classmate = next((name for name in state.bible if grounding.classmate_name(name)), "")
+    if (
+        classmate
+        and classmate not in shot.people
+        and re.search(r"(?i)\bclassmate\b|女同学", action)
+    ):
+        shot.people[classmate] = _restored_person(state, spec, shot, classmate)
+        _bind_shot_subject(shot, classmate)
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    spec.characters = [
+        f"{name}@{person.stage}" if person.stage else name for name, person in shot.people.items()
+    ]
+    return True
+
+
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     """The one decision for this panel. Later steps read it and do not decide again.
 
@@ -11180,6 +11318,10 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _restore_adult_novelist_stage(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _replace_furniture_outfits(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _rebind_male_reader_action(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_undepicted_male_novelist(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)

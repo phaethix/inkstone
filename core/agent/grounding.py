@@ -1113,9 +1113,43 @@ def _name_index(state: AgentState) -> dict[str, str]:
             key = normalize_name(alias)
             if key in owned and not narrator_variant_name(alias):
                 continue
+            owner = next(
+                (
+                    row
+                    for row in state.bible.values()
+                    if row.name and normalize_name(row.name) == key
+                ),
+                None,
+            )
+            narrator_row = state.bible.get(narrator)
+            if (
+                owner is not None
+                and normalize_name(owner.name) != normalize_name(narrator)
+                and (owner.gender or "").strip().casefold() == "male"
+                and narrator_row is not None
+                and (narrator_row.gender or "").strip().casefold() == "female"
+            ):
+                continue
             index[key] = narrator
+        narrator_gender = (
+            ((state.bible.get(narrator).gender if state.bible.get(narrator) else "") or "")
+            .strip()
+            .casefold()
+        )
+
+        def _distinct_male_row(name: str, gender: str) -> bool:
+            if normalize_name(name) == normalize_name(narrator):
+                return False
+            if (gender or "").strip().casefold() != "male":
+                return False
+            return narrator_gender == "female"
+
         for row in state.bible.values():
             if classmate_name(row.name):
+                continue
+            if _distinct_male_row(row.name, row.gender):
+                continue
+            if re.search(r"的(?:儿子|孩子|男孩|亡儿)$", (row.name or "").strip()):
                 continue
             function = (row.narrative_function or "").strip()
             if (
@@ -1134,6 +1168,12 @@ def _name_index(state: AgentState) -> dict[str, str]:
                 index[normalize_name(row.name)] = narrator
         for card in state.characters:
             if classmate_name(card.name):
+                continue
+            row = state.bible.get(card.name)
+            gender = (row.gender if row is not None else "") or ""
+            if _distinct_male_row(card.name, gender):
+                continue
+            if re.search(r"的(?:儿子|孩子|男孩|亡儿)$", (card.name or "").strip()):
                 continue
             if card.name == narrator or narrator_variant_name(card.name):
                 index[normalize_name(card.name)] = narrator

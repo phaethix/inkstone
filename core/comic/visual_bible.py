@@ -1646,6 +1646,11 @@ def narrator_variant_name(name: str) -> bool:
     if stem.casefold() in folded_names or raw.casefold() in folded_names:
         return True
     folded = stem.casefold()
+    # A possessive relative such as 叙述者的亡儿 is not the narrator.
+    if re.search(r"的(?:儿子|孩子|男孩|亡儿|女儿)$", raw) or re.search(
+        r"的(?:儿子|孩子|男孩|亡儿|女儿)$", stem
+    ):
+        return False
     if "叙述者" in stem or re.search(r"(?i)letter.?writer", folded):
         return "同学" not in stem and "classmate" not in folded
     if re.search(r"(?i)\bnarrator\b", folded) and "classmate" not in folded:
