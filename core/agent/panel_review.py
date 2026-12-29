@@ -365,15 +365,16 @@ _STAGED_FIGURE = re.compile(
 )
 _ACTION_BACKGROUND_EXTRAS = re.compile(
     r"(?i)\b(?:movers?|moving cart|moving van|moving workers?|being carried|servants|"
-    r"passers[- ]?by|crowd|workers?|passengers?|bystanders?|onlookers?)\b"
+    r"passers[- ]?by|crowd|workers?|labou?rers?|porters?|workmen|deliverymen|"
+    r"passengers?|bystanders?|onlookers?)\b"
     r"|搬运夫|搬运|仆人们|路人|人群|工人|乘客"
 )
 _BACKGROUND_EXTRA_LABELS = (
-    (re.compile(r"(?i)\b(?:movers?|moving cart)\b|搬运夫|搬运"), "movers"),
+    (re.compile(r"(?i)\b(?:movers?|moving cart|moving van)\b|搬运夫|搬运"), "movers"),
     (re.compile(r"(?i)\bservants\b|仆人们"), "servants"),
     (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
     (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
-    (re.compile(r"(?i)\bworkers?\b|工人"), "workers"),
+    (re.compile(r"(?i)\b(?:workers?|labou?rers?|porters?|workmen|deliverymen)\b|工人"), "workers"),
     (re.compile(r"(?i)\bpassengers?\b|乘客"), "passengers"),
     (re.compile(r"(?i)\b(?:bystanders?|onlookers?)\b"), "bystanders"),
 )

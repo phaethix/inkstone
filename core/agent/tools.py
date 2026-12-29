@@ -1538,7 +1538,7 @@ _NEGATIVE_SPEECH_BUBBLE_RE = re.compile(
 
 
 def _dedupe_doubled_words(text: str) -> str:
-    """Collapse consecutive duplicated articles/function words like `the the` -> `the`."""
+    """Collapse duplicated articles/function words like `the the` or `a the` -> `the`."""
     blob = text or ""
     if not blob:
         return blob
@@ -1546,6 +1546,7 @@ def _dedupe_doubled_words(text: str) -> str:
     while prev != blob:
         prev = blob
         blob = _DOUBLED_WORD_RE.sub(r"\1", blob)
+        blob = re.sub(r"(?i)\b(?:a|an)\s+(the)\b", r"\1", blob)
     return blob
 
 
@@ -6545,7 +6546,8 @@ _ABSENT_SUBJECT_SCENERY = re.compile(
 )
 _OFF_PANEL_CLAUSE = re.compile(
     r"(?i)(?:^|[;；]\s*|(?<=\.)\s+)"
-    r"[^;；.]*\b(?:off-panel|off-screen|offscreen)\b[^;；.]*"
+    r"[^;；.]*\b(?:off-panel|off-screen|offscreen|"
+    r"(?:barely\s+)?(?:suggested|implied|hinted)\s+off[- ]?frame)\b[^;；.]*"
     r"|(?:^|[;；]\s*|(?<=\.)\s+)[^;；.]*画外[^;；.]*"
 )
 _ABSENCE_MENTION = re.compile(
@@ -8903,6 +8905,59 @@ def _restore_planned_letter_action(spec: PagePanelSpec) -> bool:
     return False
 
 
+_TRUNCATED_SUBJECT_POSE_RE = re.compile(
+    r"(?i)\b(?:girl|boy|woman|man|mother|father|servant|novelist|writer|daughter|son|"
+    r"she|he|person\s+[A-Z]|crouch(?:es|ing)?|kneels?|kneeling|stands?|standing|"
+    r"sits?|sitting|opens?|opening|blocks?|blocking|watches?|watching|peers?|peering|"
+    r"holds?|holding|walks?|walking|looks?|looking|leans?|leaning)\b"
+    r"|女孩|少女|女人|男人|母亲|仆人|蹲|站|坐|推开|看着|窥视|握着|拿着"
+)
+
+
+def _restore_truncated_subject_clause(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Restore a grounded leading subject clause when shot.action kept only a trailing clause."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    planned = (spec.action or "").strip()
+    current = (shot.action or "").strip()
+    if not planned or not current or planned.casefold() == current.casefold():
+        return False
+    if ";" not in planned:
+        return False
+    parts = [part.strip() for part in planned.split(";") if part.strip()]
+    if len(parts) < 2:
+        return False
+    norm_cur = current.rstrip(" .").casefold()
+    norm_tail = parts[-1].rstrip(" .").casefold()
+    if norm_cur != norm_tail:
+        return False
+    if re.search(r"""["“「'].+["”」']|\b\d{2,}\b""", planned) and not re.search(
+        r"""["“「'].+["”」']|\b\d{2,}\b""", current
+    ):
+        return False
+    sole = next(iter(shot.people)) if len(shot.people) == 1 else ""
+    kept_leading = []
+    for clause in parts[:-1]:
+        if _OFF_PANEL_CLAUSE.search(clause) or _ABSENCE_MENTION.search(clause):
+            continue
+        if sole and _clause_names_uncast_person(state, spec, sole, clause):
+            continue
+        kept_leading.append(clause)
+    if not kept_leading:
+        return False
+    leading_blob = "; ".join(kept_leading)
+    if not _TRUNCATED_SUBJECT_POSE_RE.search(leading_blob):
+        return False
+    needs_restore = not _TRUNCATED_SUBJECT_POSE_RE.search(current) or bool(
+        sole and _ORPHAN_SOLO_COLLISION_RE.search(current)
+    )
+    if not needs_restore:
+        return False
+    shot.action = f"{leading_blob}; {current}"
+    return True
+
+
 def _restore_displaced_planned_action(spec: PagePanelSpec) -> bool:
     """Keep the planned visible beat when grounding substituted another sentence."""
     shot = spec.shot_decision
@@ -9770,10 +9825,13 @@ _ORPHAN_SOLO_OTS_RE = re.compile(
 _ORPHAN_SOLO_COLLISION_RE = re.compile(
     r"(?i)(?:[,;]\s*)?\b(?:"
     r"their\s+(?:torsos?|bodies|shoulders?|chests?|faces?)\s+"
+    r"(?:(?:nearly|almost)\s+)?(?:touch(?:ing)?|brush(?:ing)?|bump(?:ing)?)"
+    r"(?:\s+and\s+|\s*[,;]\s*)?"
+    r"|(?:their\s+(?:torsos?|bodies|shoulders?|chests?|faces?)\s+"
     r"(?:near-?colliding|colliding|almost\s+colliding|inches\s+apart|pressing)"
     r"|near-?colliding"
     r"|(?:the\s+)+forward\s+stride\s+is\s+broken"
-    r")\b[^,;.]*[,;]?"
+    r")\b[^,;.]*[,;]?)"
 )
 
 
@@ -11386,6 +11444,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _restore_planned_face_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prefer_full_planned_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_truncated_subject_clause(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_uncast_sole_cast_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -14904,12 +14964,28 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     return tokens
 
 
+_SPEAKING_OR_POSTURE_RE = re.compile(
+    r"(?i)\b(?:speaks?|speaking|talks?|talking|whispers?|whispering|replies?|replying|"
+    r"murmurs?|murmuring|posture|shoulders?|leaning|two[- ]?shot|conversation)\b"
+    r"|说话|开口|低声|姿态|交谈"
+)
+_EXPLICIT_HANDS_ONLY_RE = re.compile(
+    r"(?i)\b(?:inset|hands[- ]?only|only\s+(?:the\s+)?hands?|no\s+face|faceless|"
+    r"crop(?:ped)?\s+to\s+(?:the\s+)?hands?)\b|只有手|不见脸|不露面"
+)
+
+
 def _inset_hand_only(text: str) -> bool:
     """An inset or isolated woman's/mother's hand is a hands-only crop."""
     blob = text or ""
     if not blob or not _INSET_HAND_SHOT.search(blob):
         return False
-    return not bool(_FACE_FOCUS_WORDS.search(_NEGATED_FACE.sub(" ", blob)))
+    cleaned = _NEGATED_FACE.sub(" ", blob)
+    if _FACE_FOCUS_WORDS.search(cleaned):
+        return False
+    if _SPEAKING_OR_POSTURE_RE.search(cleaned) and not _EXPLICIT_HANDS_ONLY_RE.search(cleaned):
+        return False
+    return True
 
 
 def _cast_wants_face_focus(shot: ShotDecision | None, action: str = "") -> bool:
@@ -16032,7 +16108,7 @@ def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     if not re.search(r"(?i)\b(?:corridor|hallway|hall|landing|stairwell)\b|走廊|门道|楼道", place):
         return False
     action = f"{spec.action or ''} {shot.action or ''}"
-    if action_supporting_figures(action):
+    if action_supporting_figures(action) or action_background_extras(action):
         return False
     return not re.search(
         r"(?i)\b(?:figures?|silhouettes?|passers?|someone|somebody|people|crowd)\b|人影|身影",
@@ -16885,6 +16961,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     person_pose = bool(
         re.search(
             r"(?i)\b(?:sits?|sitting|sleeps?|stands?|standing|lies|lying|"
+            r"crouch(?:es|ing)?|kneels?|kneeling|watches?|watching|opens?|opening|"
+            r"blocks?|blocking|looks?|looking|walks?|walking|leans?|leaning|"
             r"closes|closing|peers?|peering|holds?|holding|presses|pressing)\b",
             f"{drawn_action} {action}",
         )
