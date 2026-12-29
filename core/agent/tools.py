@@ -8986,6 +8986,14 @@ def _restore_truncated_subject_clause(state: AgentState, spec: PagePanelSpec) ->
     current = (shot.action or "").strip()
     if not planned or not current or planned.casefold() == current.casefold():
         return False
+    if re.match(r"^\s*['’]s\b", current):
+        if re.search(r"""["“「'].+["”」']|\b\d{2,}\b""", planned) and not re.search(
+            r"""["“「'].+["”」']|\b\d{2,}\b""", current
+        ):
+            return False
+        if _TRUNCATED_SUBJECT_POSE_RE.search(planned):
+            shot.action = planned
+            return True
     if ";" not in planned:
         return False
     parts = [part.strip() for part in planned.split(";") if part.strip()]
@@ -9112,7 +9120,7 @@ def _clause_names_uncast_person(
         canonical = grounding._canonical_name(name, index) or name
         if canonical == sole_canonical or name == sole:
             continue
-        if mentions(blob, name) or name.casefold() in blob.casefold():
+        if mentions(blob, name) or _name_in_text(name, blob):
             return True
         role_text = (role or "").strip()
         if len(role_text) >= 4 and role_text.casefold() in blob.casefold():
@@ -10234,9 +10242,37 @@ def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, act
     if _function_role_in_action(state, name, action):
         return True
     role = _character_role(state, name)
+    _role_stopwords = {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "her",
+        "his",
+        "who",
+        "that",
+        "this",
+        "not",
+        "but",
+        "are",
+        "was",
+        "has",
+        "have",
+        "into",
+        "onto",
+        "over",
+        "under",
+        "narrator",
+        "protagonist",
+        "character",
+        "unknown",
+        "unnamed",
+    }
     if role and any(
         _label_in_action(token, action)
-        for token in re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{1,}", role)
+        for token in re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{2,}", role)
+        if token.casefold() not in _role_stopwords
     ):
         return True
     shot = spec.shot_decision
@@ -10413,16 +10449,33 @@ def _prune_context_cast_pollution(state: AgentState, spec: PagePanelSpec) -> boo
     staged_fit = _action_role_slots(slot_action) >= len(shot.people) > 0 or (
         grounding._joint_presence(slot_action) and len(shot.people) >= 2
     )
-    dropped = []
-    for name, person in list(shot.people.items()):
+    solo_alone = bool(
+        re.search(r"(?i)\balone\b|\bby\s+(?:her|him)self\b|独自|一个人|孤零零", slot_action)
+    )
+    source_blob = f"{spec.source_beat or ''} {shot.source_beat or ''}"
+    parent_absent_in_source = bool(
+        re.search(
+            r"(?i)(?:我妈|母亲|妈妈)(?:不在家|外出|刚躺下睡着|睡着了|已经睡着)"
+            r"|\bmother\s+(?:is|was)\s+(?:not\s+home|away|out|asleep)\b",
+            source_blob,
+        )
+    )
+    visibility = {}
+    for name in shot.people:
         canonical = grounding._canonical_name(name, index) or name
-        visible = (
+        visibility[name] = (
             _name_shown_in_action(state, spec, canonical, action)
             or mentions(action, canonical)
             or mentions(action, name)
             or _function_role_in_action(state, canonical, action)
             or any(_label_in_action(label, action) for label in _planned_labels(state, canonical))
+            or (canonical == narrator and _narrator_depicted_in_action(state, spec, action))
         )
+    any_visible = any(visibility.values())
+    dropped = []
+    for name, person in list(shot.people.items()):
+        canonical = grounding._canonical_name(name, index) or name
+        visible = visibility[name]
         in_plan = name in planned or canonical in planned
         joint_member = joint and (
             canonical == narrator
@@ -10451,16 +10504,38 @@ def _prune_context_cast_pollution(state: AgentState, spec: PagePanelSpec) -> boo
             or bool(re.search(r"儿子|男孩|child|boy|son", f"{name} {canonical}", re.I))
         ):
             continue
+        if (
+            len(shot.people) >= 2
+            and any_visible
+            and not visible
+            and not joint_member
+            and (
+                solo_alone
+                or (_parent_role_name(state, canonical) and parent_absent_in_source)
+                or (_parent_role_name(state, canonical) and not _BED_CHILD_ACTION.search(bed_blob))
+            )
+        ):
+            dropped.append(name)
+            continue
         if planned and not in_plan and not visible and not joint_member and not staged_fit:
             dropped.append(name)
-    if not dropped:
+    if not dropped or len(dropped) >= len(shot.people):
         return False
+    dropped_set = set(dropped)
+    dropped_canon = {grounding._canonical_name(n, index) or n for n in dropped}
     for name in dropped:
         shot.people.pop(name, None)
         if shot.binding is not None:
             shot.binding.subjects = [
                 subject for subject in shot.binding.subjects if subject.name != name
             ]
+    spec.characters = [
+        raw
+        for raw in spec.characters
+        if (raw or "").split("@", 1)[0].strip() not in dropped_set
+        and (grounding._canonical_name((raw or "").split("@", 1)[0].strip(), index) or "")
+        not in dropped_canon
+    ]
     spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
     return True
 
@@ -10572,6 +10647,12 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
             continue
         planned_narrator = is_narrator and name in planned
         if planned_narrator and _narrator_depicted_in_action(state, spec, action):
+            continue
+        if (
+            name in planned
+            and _deathbed_action_panel(spec, shot)
+            and (is_narrator or narrator_variant_name(name) or _mother_clone_name(state, name))
+        ):
             continue
         if _grounded_evidence_keeps(state, spec, name):
             continue
@@ -12544,6 +12625,14 @@ def _drop_ungrounded_undepicted_cast(state: AgentState, spec: PagePanelSpec) -> 
         )
     ):
         kept.add(bed_child)
+    if _deathbed_action_panel(spec, shot) and bed_child and bed_child in kept:
+        planned = {(raw or "").split("@", 1)[0].strip() for raw in spec.characters if raw}
+        narrator = grounding._narrator_bible_name(state)
+        for name in shot.people:
+            if name in planned and (
+                name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
+            ):
+                kept.add(name)
     if not kept:
         return False
     dropped = [name for name in list(shot.people) if name not in kept]
@@ -14282,6 +14371,21 @@ def _one_scene_action(text: str) -> str:
     """Keep one continuous scene; drop a split-panel layout wrapper."""
     cleaned = _SPLIT_PREFIX_RE.sub("", text or "")
     cleaned = re.sub(
+        r"(?:画面)?(?:[上下左右]+角|[上下左右]方)?插入(?:一帧|一小帧|一个小)?"
+        r"(?:记忆|回忆|画面|插图|小图)?[：:，,]?\s*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(r"画中画[：:，,]?\s*", "", cleaned)
+    cleaned = re.sub(
+        r"(?i)(?:^|[;.]\s*)(?:a\s+|the\s+)?(?:small\s+|smaller\s+)?"
+        r"(?:memory|flashback|inset)\s+(?:frame|vignette|panel)\s+"
+        r"(?:inserts?|appears?|shows?|sits?)\s+(?:at|in)\s+(?:the\s+)?"
+        r"(?:upper|lower|top|bottom)[- ]?(?:left|right)(?:\s+corner)?[:;,\s]*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
         r"(?is)(?:[;,]\s*)?\bthe\s+main\s+(?:panel|frame|image|scene)\s+"
         r"(?:keeps?|shows?|holds?|retains?|remains?)[^.;]*",
         "",
@@ -15021,6 +15125,19 @@ def _person_subject_in_action(spec: PagePanelSpec) -> bool:
     return any(_name_in_text(name, action) for name in _planned_and_shot_names(spec))
 
 
+_WIDE_ROOM_FURNITURE_RE = re.compile(
+    r"(?i)(?:emptied|sparse|bare)\s+(?:apartment|room)"
+    r"|\btwo\s+(?:thin\s+)?(?:camp\s+)?beds\b"
+    r"|\bpacked\s+(?:moving\s+)?boxes\b.*\bbeds?\b"
+    r"|\bbeds?\b.*\bpacked\s+(?:moving\s+)?boxes\b"
+)
+
+
+def _wide_room_furniture_action(spec: PagePanelSpec) -> bool:
+    """True when room-scale multi-furniture inventory conflicts with a tight close-up."""
+    return bool(_WIDE_ROOM_FURNITURE_RE.search(_framing_text(spec)))
+
+
 def _full_posture_action(spec: PagePanelSpec) -> bool:
     """A seated, standing or multi-step body action cannot be a headless crop."""
     if not _FULL_BODY_POSE.search(_framing_text(spec)):
@@ -15057,6 +15174,8 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     ):
         replacement = _promoted_shot_token(spec)
         return [replacement if token == "extreme_close" else token for token in tokens]
+    if "close" in tokens and _full_posture_action(spec) and _wide_room_furniture_action(spec):
+        return ["medium" if token == "close" else token for token in tokens]
     return tokens
 
 
@@ -15906,6 +16025,17 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
 def _parent_role_name(state: AgentState, name: str) -> bool:
     """A parent, mother, or widow is an adult, never a child."""
     row = bible_row(state, name)
+    if row is not None:
+        fn = (row.narrative_function or "").strip().casefold()
+        if fn == "parent":
+            return True
+        if fn in {"letter_writer", "narrator"}:
+            return False
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and name == narrator:
+        return False
+    if grounding.bible_stages(state, name) & YOUNG:
+        return False
     blob = " ".join(
         part
         for part in (
@@ -18695,6 +18825,10 @@ def _sync_shot_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -
         spec.shot = _promoted_shot_token(spec)
         tokens = _camera_tokens(spec.shot)
         changed = True
+    elif "close" in tokens and full and _wide_room_furniture_action(spec):
+        spec.shot = ",".join("medium" if token == "close" else token for token in tokens)
+        tokens = _camera_tokens(spec.shot)
+        changed = True
     if full and spec.role == "detail":
         spec.role = "action"
         changed = True
@@ -18761,6 +18895,11 @@ async def _translate_cjk_for_prompt(
             planned_action = neutral(planned_action)
     action = _strip_speech_bubble_clauses(action) or action
     planned_action = _strip_speech_bubble_clauses(planned_action) or planned_action
+    if _CJK_RUN.search(action):
+        action = _one_scene_action(action)
+    if _CJK_RUN.search(planned_action):
+        planned_action = _one_scene_action(planned_action)
+    input_person_tags = list(dict.fromkeys(re.findall(r"\bperson [A-Z]\b", action)))
     local_action = _drawable_scene_text(action, planned_action)
     if local_action and _collapsed_action_prose(local_action) and planned_action:
         if not _collapsed_action_prose(planned_action):
@@ -18852,6 +18991,16 @@ async def _translate_cjk_for_prompt(
                 english_setting = retry_setting
         except Exception:  # noqa: BLE001 — keep the first rewrite or local fallback
             pass
+    english_action = _one_scene_action(english_action)
+    if input_person_tags and english_action:
+        out_tags = list(dict.fromkeys(re.findall(r"\bperson [A-Z]\b", english_action)))
+        if out_tags and len(out_tags) == len(input_person_tags) and out_tags != input_person_tags:
+            remap = dict(zip(out_tags, input_person_tags, strict=True))
+            english_action = re.sub(
+                r"\b(?:" + "|".join(re.escape(k) for k in remap) + r")\b",
+                lambda m: remap[m.group(0)],
+                english_action,
+            )
     drawn = spec.model_copy(deep=True)
     if _usable_english_action_text(english_action):
         if drawn.shot_decision is not None:
