@@ -16091,7 +16091,18 @@ _NO_ADDED_CANDLE_RULE = (
     "no candles, candlesticks, or candle flames anywhere in the frame; "
     "light the scene with ordinary daylight or room light only"
 )
-_CIGAR_CLAUSE_RE = re.compile(r"(?i)\b(?:cigars?|cigarettes?|smoking|smokes)\b|雪茄|香烟")
+_CIGAR_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:cigars?|cigarettes?|smoking|smokes)\b"
+    r"|\b(?:holding|holds?|puffing|lighting|lit)\s+(?:a\s+)?smoke\b"
+    r"|雪茄|香烟|卷烟|纸烟|烟卷|抽烟|吸烟"
+    r"|(?:夹着|叼着|点着|点燃|抽着|吸着)(?:一根|一支|半支)?烟"
+    r"|(?:一根|一支|半支)烟"
+)
+_OPEN_ENVELOPE_OR_LETTER_RE = re.compile(
+    r"(?i)\b(?:open(?:ed|ing|s)?|unfold(?:ed|ing)?|spread(?:\s+open)?|torn\s+open|"
+    r"reading|stops?\s+reading|letter\s+pages?|pages?|sheets?)\b"
+    r"|摊开|打开|拆开|展开|翻开|信纸|阅读"
+)
 
 
 def _scene_mentions_candle(spec: PagePanelSpec) -> bool:
@@ -16462,18 +16473,39 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
+
+    def _novelist_stage_hair(name: str, person: PanelPerson) -> str:
+        row = bible_row(state, name)
+        if row is None or not row.stage_hair:
+            return ""
+        parts: list[str] = []
+        if person.stage and person.timeline:
+            val = row.stage_hair.get(f"{person.stage}@{person.timeline}")
+            if val:
+                parts.append(val)
+        if person.stage:
+            val = row.stage_hair.get(person.stage)
+            if val and val not in parts:
+                parts.append(val)
+        return " ".join(parts)
+
     novelist_hair_blob = " ".join(
         " ".join(
             part
             for part in (
                 person.hair,
                 (bible_row(state, name).hair_lock if bible_row(state, name) else ""),
+                _novelist_stage_hair(name, person),
             )
             if part
         )
         for name, person in (shot.people.items() if shot is not None else ())
         if _adult_male_novelist(state, name)
     )
+    if shot is not None and len(shot.people) == 1:
+        prompt_hair = " ".join(re.findall(r"(?i)\bhair:\s*([^.;]+)", text))
+        if prompt_hair:
+            novelist_hair_blob = f"{novelist_hair_blob} {prompt_hair}".strip()
     non_dark_novelist_hair = bool(
         re.search(
             r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)\b",
@@ -16514,7 +16546,11 @@ def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
             text = f"{text}. no cigar, cigarette, or smoking in the frame"
     if not _scene_mentions_candle(spec) and _NO_ADDED_CANDLE_RULE not in text:
         text = f"{text}. {_NO_ADDED_CANDLE_RULE}"
-    if re.search(r"(?i)\bthick\s+envelope\b", planned) and _THICK_ENVELOPE_RULE not in text:
+    if (
+        re.search(r"(?i)\bthick\s+envelope\b", planned)
+        and not _OPEN_ENVELOPE_OR_LETTER_RE.search(planned)
+        and _THICK_ENVELOPE_RULE not in text
+    ):
         text = f"{text}. {_THICK_ENVELOPE_RULE}"
     if (
         re.search(r"(?i)\b(?:lies|lying)\b[^.;]{0,40}\b(?:floor|ground)\b", planned)
@@ -16588,6 +16624,35 @@ def _strip_unplanned_cigar(text: str, planned: str) -> str:
         " ",
         cleaned,
     )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and\s+|while\s+)?(?:the\s+other|his\s+other|her\s+other)(?:\s+hand)?\s+"
+        r"(?:is\s+)?(?:holding|holds?|raising|raises?|lifting|lifts?|with)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?(?:cigar(?:ette)?|smoke)\b"
+        r"(?:\s+between\s+(?:two|his|her)\s+fingers)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and\s+|while\s+)?(?:one|his|her)\s+hand\s+"
+        r"(?:is\s+)?(?:holding|holds?|raising|raises?|lifting|lifts?)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?(?:cigar(?:ette)?|smoke)\b"
+        r"(?:\s+between\s+(?:two|his|her)\s+fingers)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"[，,]?\s*(?:而|并|且)?(?:另一只手|另一手|左手|右手|一只手|手中|手里|手上|嘴里|口中)?"
+        r"(?:夹着|叼着|拿着|举着|握着|点着|点燃|抽着|吸着)(?:一根|一支|半支)?(?:雪茄|香烟|卷烟|纸烟|烟卷|烟)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"[，,]?\s*(?:而|并|且)?(?:正在)?(?:抽烟|吸烟)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(r"[，,]\s*([；;。\.])", r"\1", cleaned)
+    cleaned = re.sub(r"([；;])\s*[，,]+", r"\1 ", cleaned)
     cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
     kept = []
     for clause in re.split(r"(?<=[.;；。])\s*", cleaned):
