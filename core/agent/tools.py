@@ -2078,9 +2078,12 @@ def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False
 def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
     """Planner English and the frozen shot both describe the paper prop."""
     shot = spec.shot_decision
-    parts = [spec.action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
+    inset = _is_inset_panel(spec)
+    spec_action = _scene_action(spec) if inset else spec.action
+    parts = [spec_action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
     if shot and shot.grounded:
-        parts.extend((unquoted(shot.action), unquoted(shot.setting), shot.source_beat))
+        shot_action = _one_scene_action(unquoted(shot.action)) if inset else unquoted(shot.action)
+        parts.extend((shot_action, unquoted(shot.setting), shot.source_beat))
     blob = _strip_layout_page_refs(" ".join(part for part in parts if part))
     return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
 
@@ -2733,6 +2736,13 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
     """Letter, manuscript, or page close-ups stay blank so unlettered art has no script."""
     if _written_letter_page_closeup(spec):
         return False
+    if _is_inset_panel(spec):
+        cleaned_inset = _scene_action(spec)
+        if not re.search(
+            r"(?i)\b(?:letters?|manuscripts?|pages?|papers?|envelopes?|stationery)\b|信|纸|手稿",
+            cleaned_inset,
+        ):
+            return False
     shot = spec.shot_decision
     if _deathbed_action_panel(spec, shot or ShotDecision()):
         action_blob = _strip_layout_page_refs(
@@ -6903,6 +6913,26 @@ def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
             stage="adult",
         )
         added = True
+    if shot.people and all(_person_gender(state, spec, name) == "male" for name in shot.people):
+        female_pronoun_staged = bool(
+            re.search(
+                r"(?i)\bher\s+(?:eyes?|hands?|fingers?|face|head|gaze|arm|shoulder)\b"
+                r"|\bshe\s+(?:reaches?|watches?|looks?|hovers?|stands?|peeks?|freezes?)\b",
+                action,
+            )
+        )
+        girl_name = _unique_girl_bible_name(state) if female_pronoun_staged else ""
+        if girl_name and girl_name not in shot.people:
+            shot.people[girl_name] = _restored_person(state, spec, shot, girl_name)
+            if shot.binding is None:
+                shot.binding = ShotBinding(subjects=[ActionSubject(name=girl_name)])
+            elif all(subject.name != girl_name for subject in shot.binding.subjects):
+                shot.binding.subjects.append(ActionSubject(name=girl_name))
+            existing_bases = {(raw or "").split("@", 1)[0] for raw in spec.characters}
+            if girl_name not in existing_bases:
+                stage_tag = shot.people[girl_name].stage or "teen"
+                spec.characters.append(f"{girl_name}@{stage_tag}")
+            added = True
     if added:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -6982,7 +7012,12 @@ def _unique_kinship_bible_name(state: AgentState, kind: str) -> str:
 
 _GIRL_IDENTITY_RE = re.compile(r"(?i)\bgirl\b|女孩|姑娘")
 _GIRL_ACTION_RE = re.compile(
-    r"(?i)\b(?:the|a)\s+(?:teenage\s+)?girl\b|\bteenage woman\b|女孩|姑娘|少女"
+    r"(?i)\b(?:the|a)\s+(?:(?:young|small|little|shy|tiny|thin|teenage|school|\d{1,2}-year-old)\s+)*"
+    r"girl(?:['’]s)?\b|\bteenage woman\b|女孩|姑娘|少女"
+)
+_ADULT_WOMAN_ACTION_RE = re.compile(
+    r"(?i)\b(?:the|a)\s+(?:(?:older|adult|grieving|weary|pale|mourning|unknown|strange)\s+)*"
+    r"(?:woman|mother|lady|widow|narrator)(?:['’]s)?\b|母亲|妈妈|女人|叙述者"
 )
 
 
@@ -6996,6 +7031,11 @@ def _unique_girl_bible_name(state: AgentState) -> str:
     unique = list(dict.fromkeys(name for name in names if name))
     if len(unique) == 1:
         return unique[0]
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and narrator in unique:
+        non_narrator = [name for name in unique if name != narrator]
+        if len(non_narrator) == 1:
+            return non_narrator[0]
     return ""
 
 
@@ -10158,13 +10198,27 @@ def _narrator_depicted_in_action(state: AgentState, spec: PagePanelSpec, action:
     narrator = grounding._narrator_bible_name(state)
     if not narrator or grounding.classmate_actor(action):
         return False
+    shot = spec.shot_decision
+    girl = _unique_girl_bible_name(state)
+    has_distinct_young_female = bool(
+        shot is not None
+        and any(
+            other != narrator
+            and _person_gender(state, spec, other) == "female"
+            and ((person.stage or "") in {"child", "teen"} or other == girl)
+            for other, person in shot.people.items()
+        )
+    )
+    if has_distinct_young_female or (
+        girl and girl != narrator and _GIRL_ACTION_RE.search(action or "")
+    ):
+        if mentions(action, narrator):
+            return True
+        return bool(_ADULT_WOMAN_ACTION_RE.search(action or ""))
     if mentions(action, narrator) or _name_shown_in_action(state, spec, narrator, action):
         return True
     if grounding._FIRST_PERSON.search(action or ""):
         return True
-    girl = _unique_girl_bible_name(state)
-    if girl and girl != narrator and _GIRL_ACTION_RE.search(action or ""):
-        return bool(re.search(r"(?i)\b(?:the|a)\s+(?:woman|narrator)\b|叙述者", action or ""))
     return bool(
         re.search(
             r"(?i)\b(?:the|a)\s+(?:teenage\s+)?(?:girl|woman|narrator)\b|女孩|姑娘|少女",
@@ -10376,7 +10430,26 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
                 )
             )
         )
-        planned_narrator = name == grounding._narrator_bible_name(state) and name in planned
+        narrator_name = grounding._narrator_bible_name(state)
+        is_narrator = bool(narrator_name and name == narrator_name)
+        person_obj = shot.people.get(name)
+        has_distinct_young_female = bool(
+            is_narrator
+            and (person_obj is None or (person_obj.stage or "") not in {"child", "teen"})
+            and any(
+                other != name
+                and _person_gender(state, spec, other) == "female"
+                and (
+                    (other_person.stage or "") in {"child", "teen"}
+                    or other == _unique_girl_bible_name(state)
+                )
+                for other, other_person in shot.people.items()
+            )
+        )
+        if has_distinct_young_female and not _narrator_depicted_in_action(state, spec, action):
+            dropped.append(name)
+            continue
+        planned_narrator = is_narrator and name in planned
         if planned_narrator and _narrator_depicted_in_action(state, spec, action):
             continue
         if _grounded_evidence_keeps(state, spec, name):
@@ -10387,12 +10460,23 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
         if visible:
             continue
     if dropped:
+        dropped_set = set(dropped)
+        index = grounding._name_index(state)
         for name in dropped:
             shot.people.pop(name, None)
             if shot.binding is not None:
                 shot.binding.subjects = [
                     subject for subject in shot.binding.subjects if subject.name != name
                 ]
+        spec.characters = [
+            raw
+            for raw in spec.characters
+            if (
+                (raw or "").split("@", 1)[0].strip() not in dropped_set
+                and (grounding._canonical_name((raw or "").split("@", 1)[0].strip(), index) or "")
+                not in dropped_set
+            )
+        ]
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
@@ -11928,6 +12012,24 @@ def _rewrite_mistranslated_long_hair(hair: str) -> str:
     return repair_look_prose(cleaned)
 
 
+_SOURCE_LIGHT_HAIR_CUE_RE = re.compile(
+    r"(?i)银|白|灰|花白|金|浅|淡|红|棕|silver|white|gr[ae]y|blond|blonde|light|fair|pale|auburn"
+)
+_UNGROUNDED_LIGHT_HAIR_RE = re.compile(
+    r"(?i)\b(?:(?:light|pale)\s+)?(?:silver|white|gr[ae]y)"
+    r"(?:\s*[/,-]\s*(?:light|pale|silver|white|gr[ae]y))*(?:\s+hair)?\b"
+)
+
+
+def _strip_ungrounded_light_hair(text: str) -> str:
+    cleaned = _UNGROUNDED_LIGHT_HAIR_RE.sub("", text or "")
+    cleaned = re.sub(r"(?i)\bwith\s*(?=[,.;]|$)", "", cleaned)
+    cleaned = re.sub(r"(?i)\band\s*,", ",", cleaned)
+    cleaned = re.sub(r"\s*[,;/]\s*(?=[,.;/]|$)", "", cleaned)
+    cleaned = re.sub(r"^[\s,;/]+", "", cleaned)
+    return repair_look_prose(cleaned)
+
+
 def _row_hair_evidence(row: BibleCharacter) -> str:
     quotes = (row.stage_evidence or {}).get("hair") or {}
     if isinstance(quotes, dict):
@@ -11936,6 +12038,39 @@ def _row_hair_evidence(row: BibleCharacter) -> str:
 
 
 def _sync_row_hair_locks(row: BibleCharacter, source: str) -> None:
+    is_elder_row = bool(
+        re.search(r"(?i)\belder(?:ly)?\b|老|年迈", f"{row.role or ''} {row.identity_line or ''}")
+    )
+    hair_evidence_map = (
+        (row.stage_evidence or {}).get("hair")
+        if isinstance((row.stage_evidence or {}).get("hair"), dict)
+        else {}
+    )
+    if not is_elder_row:
+        stripped_any = False
+        cleaned_stage_hair: dict[str, str] = {}
+        for key, value in (row.stage_hair or {}).items():
+            if not value:
+                continue
+            stage_is_elder = "elder" in str(key).casefold()
+            quote = str(hair_evidence_map.get(key) or _row_hair_evidence(row) or "").strip()
+            if (
+                not stage_is_elder
+                and quote
+                and not _SOURCE_LIGHT_HAIR_CUE_RE.search(quote)
+                and _UNGROUNDED_LIGHT_HAIR_RE.search(value)
+            ):
+                new_val = _strip_ungrounded_light_hair(value)
+                cleaned_stage_hair[key] = new_val
+                stripped_any = True
+            else:
+                cleaned_stage_hair[key] = value
+        row.stage_hair = {k: v for k, v in cleaned_stage_hair.items() if v}
+        if stripped_any:
+            if row.hair_lock and _UNGROUNDED_LIGHT_HAIR_RE.search(row.hair_lock):
+                row.hair_lock = _strip_ungrounded_light_hair(row.hair_lock)
+            if row.face_lock and _UNGROUNDED_LIGHT_HAIR_RE.search(row.face_lock):
+                row.face_lock = _strip_ungrounded_light_hair(row.face_lock)
     male = (row.gender or "") == "male"
     evidence = _row_hair_evidence(row)
     grew_not_long = _source_grew_hair_not_long(evidence) or (
@@ -12832,6 +12967,12 @@ def _scene_action(spec: PagePanelSpec) -> str:
         return text
     # "Outside the inset, in the margin:" must become "in the margin:", not
     # "Outside the , in the margin:".
+    text = re.sub(
+        r"(?is)(?:[;,]\s*)?\bthe\s+main\s+(?:panel|frame|image|scene)\s+"
+        r"(?:keeps?|shows?|holds?|retains?|remains?)[^.;]*",
+        "",
+        text,
+    )
     text = re.sub(
         r"(?is)\b(?:inside|outside|within|in|on|at)\s+(?:of\s+)?the\s+"
         r"(?:(?:small(?:er)?|framed|drawn|boxed)\s+)?inset\b\s*[,;:]?\s*",
@@ -13984,6 +14125,21 @@ _SPLIT_PREFIX_RE = re.compile(r"(?i)^\s*split\s*:\s*")
 def _one_scene_action(text: str) -> str:
     """Keep one continuous scene; drop a split-panel layout wrapper."""
     cleaned = _SPLIT_PREFIX_RE.sub("", text or "")
+    cleaned = re.sub(
+        r"(?is)(?:[;,]\s*)?\bthe\s+main\s+(?:panel|frame|image|scene)\s+"
+        r"(?:keeps?|shows?|holds?|retains?|remains?)[^.;]*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?is)^\s*(?:an?\s+|the\s+)?(?:(?:small(?:er)?|large(?:r)?|wide|narrow)\s+)?"
+        r"(?:(?:framed|drawn|boxed|rectangular|circular)\s+)?inset\b"
+        r"(?:\s+(?:inside|on|at|in|within)\s+(?:the\s+)?"
+        r"(?:letter\s+page|page|right\s+edge|left\s+edge|upper[- ]right|"
+        r"upper[- ]left|lower[- ]right|lower[- ]left|center))?\s*(?:shows?|depicts?|frames?)?\s*",
+        "",
+        cleaned,
+    )
     cleaned = _SUBPANEL_WRAPPER_RE.sub("", cleaned)
     cleaned = _SPLIT_ACTION_RE.sub("single scene", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;")
@@ -16306,11 +16462,34 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
+    novelist_hair_blob = " ".join(
+        " ".join(
+            part
+            for part in (
+                person.hair,
+                (bible_row(state, name).hair_lock if bible_row(state, name) else ""),
+            )
+            if part
+        )
+        for name, person in (shot.people.items() if shot is not None else ())
+        if _adult_male_novelist(state, name)
+    )
+    non_dark_novelist_hair = bool(
+        re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)\b",
+            novelist_hair_blob,
+        )
+        or re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)"
+            r"(?:-haired|\s+hair)\b",
+            planned,
+        )
+    )
     if (
         shot is not None
         and any(_adult_male_novelist(state, name) for name in shot.people)
         and re.search(r"(?i)\b(?:hair|young hair)\b", planned + " " + text)
-        and not re.search(r"(?i)\bblond|blonde|golden hair\b", planned)
+        and not non_dark_novelist_hair
         and _DARK_HAIR_RULE not in text
     ):
         text = f"{text}. {_DARK_HAIR_RULE}"
@@ -16948,8 +17127,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     grey_identity = hair_blob + " " + prompt
     if (
         re.search(r"(?i)\b(?:grey|gray)\s+at\s+(?:the\s+)?temples\b", grey_identity)
-        and _DARK_HAIR_RULE in prompt
-    ):
+        or re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)\b",
+            hair_blob,
+        )
+    ) and _DARK_HAIR_RULE in prompt:
         prompt = prompt.replace(_DARK_HAIR_RULE, "").replace("..", ".")
         prompt = re.sub(r"\s+", " ", prompt).strip(" .")
     prompt = _round89_edge_sliver_prompt(prompt, spec)
