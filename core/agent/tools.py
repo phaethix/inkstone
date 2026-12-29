@@ -2199,6 +2199,14 @@ _ECU_OBJECT_RULE = (
     "it touches; no face, no head, no torso, no shoulders, and no room wall or doorway in frame; "
     "do not pull back to a medium close-up"
 )
+_ECU_PROP_ONLY_RULE = (
+    "macro extreme close-up: the frame is filled ONLY with the specified object or detail; "
+    "no hands, no fingers, no face, no head, no torso, no person, and no room wall or doorway "
+    "in frame; do not pull back to a medium close-up"
+)
+_ECU_HAND_MENTION_RE = re.compile(
+    r"(?i)\b(?:hands?|fingers?|fingertips?|thumbs?|palms?|wrists?)\b|手|指"
+)
 _ECU_FACE_RULE = (
     "extreme tight crop: ONLY the face, eyes, and expression fill at least 75% of the frame, "
     "with the forehead and chin cropped at the frame edges; no shoulders, no chest, no torso, "
@@ -2253,13 +2261,17 @@ def _enforce_extreme_closeup_prompt(prompt: str, spec: PagePanelSpec) -> str:
         text = text.replace(loose, "")
     text = text.replace(_CLOSEUP_CROP_RULE, "")
     if kind == "object":
+        shot = spec.shot_decision
+        action_blob = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+        has_hand_or_cast = bool((shot and shot.people) or _ECU_HAND_MENTION_RE.search(action_blob))
+        obj_rule = _ECU_OBJECT_RULE if has_hand_or_cast else _ECU_PROP_ONLY_RULE
         text = text.replace(
             "tight close-up filling the frame with the specified eyes, face, "
             "or expression; keep the face in frame; no full-body person or portrait; "
             "do not pull back to a portrait crop",
-            _ECU_OBJECT_RULE,
+            obj_rule,
         )
-        rule = _ECU_OBJECT_RULE
+        rule = obj_rule
     elif kind == "peephole":
         text = text.replace(
             "tight close-up filling the frame with the specified eyes, face, "
@@ -2604,6 +2616,28 @@ _WRITTEN_PAGE_INK_RULE = (
     "dense dark handwritten ink lines and strokes run across the cream sheet, "
     "pure stylized cursive ink strokes, no readable text or glyphs, no readable words"
 )
+_SINGLE_LINE_LETTER_RE = re.compile(
+    r"(?i)\b(?:first|opening|top|single|address|salutation)\s+line\b"
+    r"[^.;]{0,60}\b(?:alone|only|fills?\s+the\s+frame|without\s+a\s+signature)\b"
+    r"|\b(?:address|salutation)\s+line\s+(?:alone|only)\b"
+    r"|\bonly\s+the\s+(?:first|opening|top|address|salutation)\s+line\b"
+)
+_SINGLE_LINE_LETTER_INK_RULE = (
+    "show ONLY a single slanted horizontal row of abstract, illegible dark ink squiggles "
+    "near the top of the cream sheet with wide blank cream paper below; zero readable letters, "
+    "zero English or Latin words, no multi-line paragraphs, no signature"
+)
+_LETTER_RESTS_APART_RE = re.compile(
+    r"(?i)\b(?:letter|envelope)\b[^.;]{0,40}\b(?:rests?|lies?|lying|set|laid|placed)\s+"
+    r"(?:apart|aside|separately|separate)\b"
+    r"|\b(?:apart|aside|separate)\s+from\s+(?:the\s+)?(?:mail|tray|envelopes?|stack|pile)\b"
+    r"|搁在一边的信|放在一旁的信"
+)
+_LETTER_RESTS_APART_RULE = (
+    "place the single thick cream envelope clearly separated on the bare tabletop with a "
+    "visible open gap away from the mail tray of stacked envelopes; do not stack it inside "
+    "or touching the tray"
+)
 
 
 _PLURAL_YOUNG_GROUP_RE = re.compile(
@@ -2644,6 +2678,14 @@ def _cast_filtered_supporting_figures(
                     has_young_male = True
                 elif "gender: female" in low:
                     has_young_female = True
+    cast_blob = ""
+    if shot is not None and shot.people:
+        cast_blob = " ".join(
+            part
+            for name, person in shot.people.items()
+            for part in (name, person.label, person.depicted_role)
+            if part
+        ).casefold()
     kept = []
     for item in (part.strip() for part in supporting.split(",")):
         if not item:
@@ -2651,6 +2693,25 @@ def _cast_filtered_supporting_figures(
         if item == "young man" and has_young_male:
             continue
         if item == "young woman" and has_young_female:
+            continue
+        low_item = item.casefold().strip()
+        if low_item.endswith(("ches", "shes", "sses", "xes", "zes")):
+            stem = low_item[:-2]
+        elif low_item.endswith("s"):
+            stem = low_item[:-1]
+        else:
+            stem = low_item
+        if (
+            stem
+            and len(stem) >= 4
+            and cast_blob
+            and re.search(rf"\b{re.escape(stem)}s?\b", cast_blob)
+            and not re.search(
+                rf"(?i)\b(?:several|many|other|more|group\s+of|crowd\s+of|"
+                rf"two|three|four|five)\s+{re.escape(item)}\b",
+                blob,
+            )
+        ):
             continue
         kept.append(item)
     return ", ".join(kept)
@@ -13720,6 +13781,36 @@ def _period_underlayer_matches(stated: str, observed: str) -> bool:
     )
 
 
+_UNSTATED_UNDERLAYER_OBS_RE = re.compile(
+    r"(?i)\b(?:not\s+(?:wearing\s+)?(?:a\s+)?|missing\s+(?:a\s+|the\s+)?|without\s+(?:a\s+)?|"
+    r"no\s+)(?:white\s+)?(?:collared\s+shirt|dress\s+shirt|white\s+shirt|shirt|"
+    r"(?:dark\s+|black\s+)?(?:neck)?tie|bow[- ]tie|cravat|vest|waistcoat)\b"
+    r"[^.;]{0,60}\b(?:observations?|observed|described)\b"
+)
+
+
+def _unstated_underlayer_observation_noise(text: str, camera: ShotDecision | None) -> bool:
+    """Drop observation-vs-underlayer quibbles not required by the grounded outfit."""
+    blob = text or ""
+    if not _UNSTATED_UNDERLAYER_OBS_RE.search(blob):
+        return False
+    if camera is None or not camera.people:
+        return False
+    matched_people = [
+        person
+        for name, person in camera.people.items()
+        if name and re.search(rf"(?i)\b{re.escape(name)}\b", blob)
+    ]
+    targets = matched_people or list(camera.people.values())
+    for person in targets:
+        outfit = person.outfit or ""
+        if not outfit:
+            continue
+        if _COLLARED_SHIRT_RE.search(blob) and _COLLARED_SHIRT_RE.search(outfit):
+            return False
+    return any(_PERIOD_JACKET_RE.search(person.outfit or "") for person in targets)
+
+
 def _period_underlayer_complaint(text: str, stated: str = "") -> bool:
     blob = text or ""
     if not _UNDERLAYER_COMPLAINT_RE.search(blob) and not (
@@ -16290,6 +16381,11 @@ _TEEN_EXTERIOR_YOUTH_RULE = (
     "childlike adolescent face, and her two dark braids; she must not look like a young woman "
     "of about 20"
 )
+_TEEN_EXTERIOR_YOUTH_GROUP_RULE = (
+    "the teen girls are young adolescents of about 13 with slight youthful teenage proportions "
+    "and distinct hair and outfits as stated for each person; they must not look like identical "
+    "twins or young women of about 20"
+)
 
 
 def _girl_hands_paper_closeup(spec: PagePanelSpec) -> bool:
@@ -16444,6 +16540,8 @@ def _round78_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
 
 def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
     text = prompt or ""
+    shot = spec.shot_decision
+    action_blob = " ".join(filter(None, (spec.action, shot.action if shot else "")))
     if _written_letter_page_closeup(spec):
         text = text.replace(_UNREADABLE_PAPER_CLOSEUP, "")
         text = re.sub(
@@ -16454,8 +16552,15 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         )
         text = re.sub(r"(?i)\bplain unmarked white envelope[^.]*\.?", " ", text)
         text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
-        if _WRITTEN_PAGE_INK_RULE not in text:
-            text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
+        ink_rule = (
+            _SINGLE_LINE_LETTER_INK_RULE
+            if _SINGLE_LINE_LETTER_RE.search(action_blob)
+            else _WRITTEN_PAGE_INK_RULE
+        )
+        if ink_rule not in text:
+            text = f"{text}. {ink_rule}"
+    if _LETTER_RESTS_APART_RE.search(action_blob) and _LETTER_RESTS_APART_RULE not in text:
+        text = f"{text}. {_LETTER_RESTS_APART_RULE}"
     if _girl_hands_paper_closeup(spec) and _GIRL_PAPER_SLEEVE_RULE not in text:
         text = f"{text}. {_GIRL_PAPER_SLEEVE_RULE}"
     if _period_exterior_street(spec, state):
@@ -16463,12 +16568,22 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         if _PERIOD_STREET_VEHICLE_RULE not in text:
             text = f"{text}. {_PERIOD_STREET_VEHICLE_RULE}"
     if _teen_girl_exterior(spec, state):
-        text = text.replace(
-            "distant figure, era-appropriate silhouette",
-            "young adolescent girl of about 13, youthful proportions",
+        text = re.sub(
+            r"(identity:[^.]*?\bgender:\s*female\b[^.]*?\bstage:\s*teen\b[^.]*?)"
+            r"distant figure, era-appropriate silhouette",
+            r"\1young adolescent girl of about 13, youthful proportions",
+            text,
         )
-        if _TEEN_EXTERIOR_YOUTH_RULE not in text:
-            text = f"{text}. {_TEEN_EXTERIOR_YOUTH_RULE}"
+        teen_girls = [
+            person
+            for person in ((shot.people if shot else {}) or {}).values()
+            if (person.gender or "") == "female" and (person.stage or "") == "teen"
+        ]
+        youth_rule = (
+            _TEEN_EXTERIOR_YOUTH_GROUP_RULE if len(teen_girls) > 1 else _TEEN_EXTERIOR_YOUTH_RULE
+        )
+        if youth_rule not in text:
+            text = f"{text}. {youth_rule}"
     text = re.sub(r"\.\s*\.", ".", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -21808,6 +21923,11 @@ async def _compare_art(
     _sync_sportswear_outfit(spec, camera)
     inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
     _sync_sportswear_outfit(spec, inspect_camera)
+    if _omit_extreme_close_outfit(spec):
+        for person in inspect_camera.people.values():
+            person.outfit = ""
+        for person in camera.people.values():
+            person.outfit = ""
     inspect_camera.blank_paper = blank
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
@@ -21895,15 +22015,34 @@ async def _compare_art(
                 if "readable text not required" not in issue.casefold()
                 and "latin cursive handwriting" not in issue.casefold()
             ]
+    all_stated_outfits = " ; ".join(
+        person.outfit for person in camera.people.values() if person.outfit
+    )
+    pre_underlayer_defects = list(inspection.defects)
     inspection.defects = [
         defect
         for defect in inspection.defects
-        if not _period_underlayer_complaint(defect, stated_outfit)
+        if not _period_underlayer_complaint(defect, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(defect, camera)
     ]
+    if pre_underlayer_defects and not inspection.defects:
+        inspection.observations_match = True
+        if (
+            inspection.cast_supported
+            and report.extra_person is not True
+            and report.missing_named is not True
+        ):
+            inspection.people_match = True
     report.issues = [
-        issue for issue in report.issues if not _period_underlayer_complaint(issue, stated_outfit)
+        issue
+        for issue in report.issues
+        if not _period_underlayer_complaint(issue, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(issue, camera)
     ]
-    if report.note and _period_underlayer_complaint(report.note, stated_outfit):
+    if report.note and (
+        _period_underlayer_complaint(report.note, all_stated_outfits)
+        or _unstated_underlayer_observation_noise(report.note, camera)
+    ):
         report.note = ""
     public_wide = wide_public_shot(camera, camera.action, camera.setting)
     extras = [
@@ -22060,7 +22199,8 @@ async def _compare_art(
         and not (hands_crop and _hands_only_review_noise(defect))
         and not (stationery and _stationery_script_complaint(defect))
         and not micro_detail_review_noise(defect)
-        and not _period_underlayer_complaint(defect, stated_outfit)
+        and not _period_underlayer_complaint(defect, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(defect, camera)
         and not (
             "visible outfit contradicts" in (defect or "").casefold()
             and _outfit_semantically_matches(
@@ -22102,6 +22242,18 @@ async def _compare_art(
         if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
+        elif all(
+            _unstated_underlayer_observation_noise(defect, camera)
+            or _period_underlayer_complaint(defect, all_stated_outfits)
+            for defect in raw_defects
+        ):
+            inspection.observations_match = True
+            if (
+                inspection.cast_supported
+                and report.extra_person is not True
+                and report.missing_named is not True
+            ):
+                inspection.people_match = True
         if printed_prop and all(_legible_text_demand(defect) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
@@ -22453,7 +22605,10 @@ async def _compare_art(
     if hands_crop:
         issues[:] = [issue for issue in issues if not _hands_only_review_noise(issue)]
     issues[:] = [
-        issue for issue in issues if not _period_underlayer_complaint(issue, stated_outfit)
+        issue
+        for issue in issues
+        if not _period_underlayer_complaint(issue, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(issue, camera)
     ]
     stated_seen = next((person.outfit for person in camera.people.values() if person.outfit), "")
     observed_seen = next(

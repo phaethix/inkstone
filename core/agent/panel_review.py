@@ -1407,9 +1407,11 @@ def _life_stage_mismatch(
 
 
 _ELDERLY_CUE_RE = re.compile(
-    r"(?i)\b(?:elderly|elder|old servant|old man|old woman|"
+    r"(?i)\b(?:elderly|elder|old servant|old butler|old maid|old man|old woman|"
     r"60s[-–]70s|70s[-–]80s|in (?:his|her) (?:60s|70s|80s)|"
-    r"white[- ]gray hair|gray[- ]white hair|grey[- ]white hair|white hair)\b"
+    r"white[-/\s]gr[ae]y(?:\s+hair)?|gr[ae]y[-/\s]white(?:\s+hair)?|"
+    r"white hair|gr[ae]y(?:ing)? hair|silver hair|"
+    r"thinning,?\s+(?:gr[ae]y|white|silver)|receding\s+(?:gr[ae]y|white|silver))\b"
     r"|老约翰|老仆|老人|白发|头发灰白|灰白|花白"
 )
 _ELDERLY_STAGES = {"adult", "elder", "elderly"}
