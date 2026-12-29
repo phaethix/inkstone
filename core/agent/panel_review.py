@@ -1869,7 +1869,9 @@ _MICRO_DETAIL_DEFECT = re.compile(
     r"fifth candle|5th candle|第五支蜡烛|"
     r"(?:candle|烛).{0,40}(?:cheek|脸颊|reflection|倒影|bokeh|out[- ]of[- ]focus)|"
     r"(?:cheek|脸颊|reflection|倒影).{0,40}(?:candle|烛)|"
-    r"烛焰及其在她脸颊"
+    r"烛焰及其在她脸颊|"
+    r"\bsingle continuous (?:scene|panel|image)(?:\s+with\s+no\s+split\s+panels?)?\b|"
+    r"\bno split panels?\b"
 )
 _REVIEW_SEVERE = re.compile(
     r"(?i)\b(?:blank|missing|unreadable|extra person|replaced|readable text|"

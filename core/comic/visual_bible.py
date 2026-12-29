@@ -1933,6 +1933,15 @@ _PLACEHOLDER_VISUAL_FULL_RE = re.compile(
 )
 _PLACEHOLDER_VISUAL_META_RE = re.compile(
     r"(?i)\b(?:no explicit(?:\s+source)? description|no\s+(?:new\s+)?description(?:\s+given)?|"
+    r"no\s+(?:explicit\s+|stated\s+|specific\s+)?(?:outfit|wardrobe|clothing|attire|garment|hair|face|facial|appearance|visual|color|cut|style)"
+    r"\s+(?:details?|specifics?|description|notes?|info)(?:\s+(?:stated|specified|described|mentioned|given))?|"
+    r"no\s+(?:outfit|wardrobe|clothing|attire|garment|hair|face|appearance|visual\s+details?)"
+    r"\s+(?:stated|specified|described|mentioned|given)|"
+    r"no\s+(?:stated|specified|described|mentioned|given)\s+"
+    r"(?:outfit|wardrobe|clothing|attire|garment|hair|face|facial|appearance|visual|color|cut|style|details?|specifics?)"
+    r"(?:\s+(?:details?|specifics?|description))?|"
+    r"(?:outfit|wardrobe|clothing|attire|garment|hair|face|appearance|color|cut|style|details?|specifics?)"
+    r"\s+(?:is\s+|are\s+)?(?:not\s+(?:stated|specified|described|mentioned|given)|unknown|unspecified|unmentioned)|"
     r"left empty|not specified|not described|not mentioned|not given|unmentioned|"
     r"unspecified|not stated|unknown(?:\s+at\s+(?:the\s+)?time\s+of\s+death)?|"
     r"(?:the\s+)?(?:source|text|passage|story)\s+(?:is\s+)?silent|"
@@ -1949,6 +1958,10 @@ def is_placeholder_visual_text(text: str | None) -> bool:
         return True
     folded = raw.casefold()
     if folded.startswith("untouched") or "no explicit source description" in folded:
+        return True
+    if folded.startswith(("unknown —", "unknown –", "unknown -")) and (
+        "describes" in folded or "not the" in folded
+    ):
         return True
     leftover = _PLACEHOLDER_VISUAL_META_RE.sub(" ", raw)
     leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)

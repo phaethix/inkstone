@@ -81,7 +81,8 @@ _POSE_OR_ACTION = re.compile(
     r"吃|喝|摸|拆|翻|递"
 )
 _JOINT_PRESENCE = re.compile(
-    r"(?i)\b(?:we|us|together|alongside|across from|facing each other)\b"
+    r"(?i)\b(?:we(?!\s+(?:see|look|watch|view|glimpse|follow|observe|behold|find|spot|catch)\b)"
+    r"|us|together|alongside|across from|facing each other)\b"
     r"|\b(?:two|both)\s+(?:\d{1,2}-year-old\s+)?(?:school)?girls\b"
     r"|我们|咱们|我们俩|我跟一个|一起|一同|共同|对坐|相对而坐|两人|二人|两位|彼此"
 )

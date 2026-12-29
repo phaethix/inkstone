@@ -1175,7 +1175,9 @@ _REAL_DEFECT_RE = re.compile(
 )
 _NON_DEFECT_RE = re.compile(
     r"(?i)\b(?:consistent|matches|match|correct|accurate|fine|acceptable|"
-    r"minor detail|not a defect|no issue|okay|good|as expected|faithful)\b"
+    r"minor detail|not a defect|no issue|okay|good|as expected|faithful|"
+    r"single continuous (?:scene|panel|image)(?:\s+with\s+no\s+split\s+panels?)?|"
+    r"no split panels?)\b"
     r"|一致|正确|匹配|没问题|细节"
 )
 _HIDE_HEAD_NOTE_RE = re.compile(
@@ -12451,10 +12453,11 @@ def _person_staged_for_cast_drop(
     ):
         return True
     role = _character_role(state, name)
-    stop = {"the", "old", "and", "with", "from", "letter", "reader", "famous"}
+    role_scan = re.sub(r"(?i)\b(?:letter_writer|letter_reader)\b", " ", role or "")
+    stop = {"the", "old", "and", "with", "from", "letter", "reader", "famous", "voice"}
     if any(
         token.casefold() not in stop and _label_in_action(token, action)
-        for token in re.findall(r"[A-Za-z]{4,}|[\u3400-\u9fff]{2,}", role or "")
+        for token in re.findall(r"[A-Za-z]{4,}|[\u3400-\u9fff]{2,}", role_scan)
     ):
         return True
     shot = spec.shot_decision
@@ -12534,7 +12537,9 @@ def _drop_ungrounded_undepicted_cast(state: AgentState, spec: PagePanelSpec) -> 
         and re.search(
             r"(?i)\b(?:boy|son|child)\b[^.;]{0,40}\b(?:lies|lying|lay)\b"
             r"|\b(?:lies|lying|lay)\b[^.;]{0,40}\b(?:boy|son|child)\b"
-            r"|\bwith the (?:boy|son|child)\b",
+            r"|\bwith the (?:boy|son|child)\b"
+            r"|\bchild'?s\s+bed\b[^.;]{0,40}\b(?:small\s+body|little\s+body|body|form|figure)\b"
+            r"|\b(?:small|little|tiny|still)\s+body\b[^.;]{0,40}\b(?:beneath|under|on|in)\b[^.;]{0,30}\b(?:linen|sheets?|blanket|bed|cover|shroud)\b",
             action,
         )
     ):
