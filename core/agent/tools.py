@@ -2538,7 +2538,13 @@ def _deathbed_visible_constraints(spec: PagePanelSpec, shot: ShotDecision) -> st
     if re.search(r"合上|闭着|eyes closed|closed eyes|眼睛", blob, re.I):
         bits.append("eyes closed")
     if re.search(r"白衬衫|white shirt", blob, re.I):
-        bits.append("white shirt")
+        action_blob = " ".join(filter(None, (spec.action, shot.action)))
+        has_mourning_caregiver = any(
+            re.search(r"(?i)\bmourning\b|丧服|黑衣", person.outfit or "")
+            for person in shot.people.values()
+        )
+        if re.search(r"白衬衫|white shirt", action_blob, re.I) or not has_mourning_caregiver:
+            bits.append("the child lying in the bed wears a white shirt")
     if re.search(r"四支蜡烛|床的四角|four candles|four lit candles", blob, re.I):
         bits.append("four lit candles, one at each corner")
     return "; ".join(bits)
@@ -6304,7 +6310,7 @@ _LATIN_ACTOR = re.compile(
 )
 _ROLE_SYNONYMS = (
     ("novelist", "author", "writer"),
-    ("butler", "servant", "maid"),
+    ("butler", "servant", "valet", "footman", "maid"),
     ("widow", "寡妇"),
     ("protagonist",),
     ("narrator",),
@@ -6312,7 +6318,7 @@ _ROLE_SYNONYMS = (
 )
 _FUNCTION_ROLE_NOUNS = {
     "protagonist": ("novelist", "author", "writer", "protagonist"),
-    "servant": ("butler", "servant", "valet", "maid"),
+    "servant": ("butler", "servant", "valet", "footman", "maid"),
     "parent": ("mother", "father", "widow", "parent", "母亲", "父亲", "寡妇"),
 }
 
@@ -6499,6 +6505,8 @@ _ADULT_ROLE_EXTRAS = {
     "servant",
     "maid",
     "butler",
+    "footman",
+    "valet",
 }
 
 
@@ -7416,7 +7424,7 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
         }
         visible_actor = bool(
             re.search(
-                r"(?i)\b(?:man|valet|butler|servant)\b|男人|仆人|男仆",
+                r"(?i)\b(?:man|valet|butler|servant|footman)\b|男人|仆人|男仆",
                 action,
             )
         )
@@ -16691,7 +16699,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         missing_bits = []
         for sentence in re.split(r"(?<=[.!?])\s+", grounded_action):
             piece = sentence.strip()
-            if len(piece) < 24:
+            if len(piece) < 24 or _collapsed_action_prose(piece):
                 continue
             if re.search(r"(?i)handwrit|手写|ink lines", piece):
                 continue
@@ -18275,6 +18283,17 @@ def _usable_english_action_text(text: str) -> bool:
     return _usable_english_scene_text(text) and not _collapsed_action_prose(text)
 
 
+def _lossy_cjk_visual(text: str) -> bool:
+    """True when local CJK phrase replacement still leaves untranslated CJK."""
+    blob = _strip_stage_tags(text or "")
+    if not blob or not _CJK_RUN.search(blob):
+        return False
+    translated = blob
+    for source, english in _CJK_VISUAL_PHRASES:
+        translated = translated.replace(source, f" {english} ")
+    return bool(_CJK_RUN.search(translated))
+
+
 async def _translate_cjk_for_prompt(
     chat, spec: PagePanelSpec, state: AgentState | None = None
 ) -> PagePanelSpec:
@@ -18302,13 +18321,25 @@ async def _translate_cjk_for_prompt(
         if not _collapsed_action_prose(planned_action):
             local_action = planned_action
     local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
+    planned_clean_english = bool(
+        planned_action
+        and not _CJK_RUN.search(planned_action)
+        and _usable_english_action_text(planned_action)
+    )
+    setting_ref_clean_english = bool(
+        spec.setting_ref
+        and not _CJK_RUN.search(spec.setting_ref)
+        and _usable_english_scene_text(spec.setting_ref)
+    )
     action_ready = (not action) or (
         _usable_english_action_text(local_action)
         and not (_CJK_RUN.search(action) and not local_action)
+        and not (_lossy_cjk_visual(action) and not planned_clean_english)
     )
     setting_ready = (not setting) or (
         _usable_english_scene_text(local_setting)
         and not (_CJK_RUN.search(setting) and not local_setting)
+        and not (_lossy_cjk_visual(setting) and not setting_ref_clean_english)
     )
     needs_model = not (action_ready and setting_ready)
     drawn = spec.model_copy(deep=True)
@@ -18415,6 +18446,28 @@ async def _draw(
     if chat is not None and (remaining is None or remaining > 0):
         prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and prompt_spec.shot_decision.people
+        and set(prompt_spec.shot_decision.people) < set(spec.shot_decision.people)
+    ):
+        kept = set(prompt_spec.shot_decision.people)
+        spec.shot_decision.people = {
+            k: v.model_copy(deep=True) for k, v in spec.shot_decision.people.items() if k in kept
+        }
+        spec.characters = [
+            raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() in kept
+        ]
+        spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in spec.shot_decision.people.items()
+        }
+        if spec.shot_decision.binding is not None:
+            spec.shot_decision.binding.subjects = [
+                subj for subj in spec.shot_decision.binding.subjects if subj.name in kept
+            ]
+        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     if (
         prompt_spec is not spec
         and prompt_spec.shot_decision is not None
@@ -21422,7 +21475,9 @@ async def _compare_art(
     camera.action = drawn_action
     camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
-    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
+    if not _unlettered_paper_closeup(spec) and (
+        _written_letter_shot(spec) or _handwritten_ink_page(spec)
+    ):
         blank = False
     camera.blank_paper = blank
     _sync_sportswear_outfit(spec, camera)
@@ -21432,7 +21487,9 @@ async def _compare_art(
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
     )
-    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
+    if not _unlettered_paper_closeup(spec) and (
+        _written_letter_shot(spec) or _handwritten_ink_page(spec)
+    ):
         inspection.defects = [
             defect
             for defect in inspection.defects

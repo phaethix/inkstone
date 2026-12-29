@@ -987,7 +987,11 @@ def inventory_issues(
         r"|(?:drawn|left|rendered|shown|is|appears)\s+(?:completely\s+|entirely\s+)?blank"
         r"|\bblank\s+(?:letter|paper|page|sheet|envelope)\b"
         r"|(?:no|without|missing|lacks?|absent)\s+(?:visible\s+)?"
-        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script))"
+        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script)"
+        r"|信纸是空白的"
+        r"|纸面.{0,6}空白"
+        r"|空白.{0,12}(?:字迹|笔迹|手写|文字)"
+        r"|(?:未呈现|缺少|没有|缺失).{0,10}(?:字迹|笔迹|手写|墨点))"
     )
     _paper_scene_re = re.compile(
         r"(?i)\b(?:letters?|papers?|stationery|envelopes?|manuscripts?|notes?|"
