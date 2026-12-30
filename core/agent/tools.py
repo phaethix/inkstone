@@ -8073,39 +8073,83 @@ def _planned_parent_name(state: AgentState, spec: PagePanelSpec) -> str:
     return ""
 
 
+_GENERIC_FEMALE_PARENT_ROLES = frozenset({"mother", "widow", "母亲", "寡妇", "妈妈"})
+_GENERIC_MALE_PARENT_ROLES = frozenset(
+    {"father", "stepfather", "older man", "old man", "父亲", "爸爸"}
+)
+_SPECIFIC_MALE_PARENT_RE = re.compile(r"(?i)\bstepfather\b|继父|父亲")
+_SPECIFIC_FEMALE_PARENT_RE = re.compile(r"(?i)\bmother\b|母亲|继母")
+
+
 def _collapse_role_extras_onto_planned(state: AgentState, spec: PagePanelSpec) -> bool:
-    """Map a staged mother/widow extra onto the planned parent bible row."""
+    """Map staged generic parent role extras onto the planned parent character."""
     shot = spec.shot_decision
     if shot is None or not shot.people:
         return False
+    changed = False
     parent = _planned_parent_name(state, spec)
-    if not parent:
-        return False
     planned_names = {
         (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
     }
-    extras = [
-        name
-        for name in list(shot.people)
-        if name != parent
-        and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
-        and name not in planned_names
-    ]
-    if not extras:
-        return False
-    if parent not in shot.people:
-        shot.people[parent] = shot.people[extras[0]].model_copy(deep=True)
-        shot.people[parent].label = parent
-    for extra in extras:
-        shot.people.pop(extra, None)
-        if shot.binding is not None:
-            shot.binding.subjects = [
-                subject for subject in shot.binding.subjects if subject.name != extra
+    if parent:
+        extras = [
+            name
+            for name in list(shot.people)
+            if name != parent
+            and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
+            and name not in planned_names
+        ]
+        if extras:
+            if parent not in shot.people:
+                shot.people[parent] = shot.people[extras[0]].model_copy(deep=True)
+                shot.people[parent].label = parent
+            for extra in extras:
+                shot.people.pop(extra, None)
+                if shot.binding is not None:
+                    shot.binding.subjects = [
+                        subject for subject in shot.binding.subjects if subject.name != extra
+                    ]
+                    if all(subject.name != parent for subject in shot.binding.subjects):
+                        shot.binding.subjects.append(ActionSubject(name=parent))
+            changed = True
+    # Also dedupe generic English/role parent duplicates when a specific parent
+    # of the same gender is already staged (e.g. 继父 + father, 母亲 + mother).
+    for specific_re, generic_set in (
+        (_SPECIFIC_MALE_PARENT_RE, _GENERIC_MALE_PARENT_ROLES),
+        (_SPECIFIC_FEMALE_PARENT_RE, _GENERIC_FEMALE_PARENT_ROLES),
+    ):
+        specific = next(
+            (
+                name
+                for name in shot.people
+                if specific_re.search(name) and name.casefold() not in {"father", "mother"}
+            ),
+            "",
+        )
+        if not specific:
+            continue
+        dups = [
+            name
+            for name in list(shot.people)
+            if name != specific and name.casefold() in generic_set
+        ]
+        if not dups:
+            continue
+        for dup in dups:
+            shot.people.pop(dup, None)
+            if shot.binding is not None:
+                shot.binding.subjects = [
+                    subject for subject in shot.binding.subjects if subject.name != dup
+                ]
+            spec.characters = [
+                raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() != dup
             ]
-            if all(subject.name != parent for subject in shot.binding.subjects):
-                shot.binding.subjects.append(ActionSubject(name=parent))
-    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
-    return True
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
 
 
 _GENERIC_SERVANT_ROLES = frozenset(
@@ -12887,6 +12931,39 @@ def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> P
     return filled
 
 
+_MATURE_FEMALE_PARENT_RE = re.compile(
+    r"(?i)\b(?:mother|stepmother|widow|mom|mama)\b|母亲|妈妈|继母|寡妇"
+)
+_MATURE_MALE_PARENT_RE = re.compile(r"(?i)\b(?:father|stepfather|dad|papa)\b|父亲|爸爸|继父")
+_MATURE_MOTHER_CUE = (
+    "mature middle-aged woman around 38-45 years old, visibly older adult facial "
+    "structure with mature features, distinctly older than a teenager"
+)
+_MATURE_MOTHER_HAIR_CUE = (
+    "mature adult hair styled in a neat pinned bun or chignon, distinctly different "
+    "from any teen's hairstyle"
+)
+_MATURE_FATHER_CUE = (
+    "mature middle-aged man around 40-50 years old, visibly older adult facial "
+    "structure with mature features, distinctly older than a teenager"
+)
+
+
+def _mature_parent_gender(person: PanelPerson, *, name: str = "", role: str = "") -> str:
+    """Identify an adult parent who needs an explicit mature-age cue to avoid teen cloning."""
+    if (person.stage or "") != "adult":
+        return ""
+    if person.age is not None and person.age < 30:
+        return ""
+    # Check primary identity labels; avoid matching a narrator whose role merely mentions family.
+    blob = " ".join(part for part in (name, person.label, person.depicted_role, role) if part)
+    if _MATURE_FEMALE_PARENT_RE.search(blob) and person.gender != "male":
+        return "female"
+    if _MATURE_MALE_PARENT_RE.search(blob) and person.gender != "female":
+        return "male"
+    return ""
+
+
 def _appearance(
     person: PanelPerson,
     *,
@@ -12909,10 +12986,21 @@ def _appearance(
         if not (young_stage and adult_age):
             grounding.enforce_age_stage(person)
     elderly = _elderly_subject(person, name=name, role=role)
+    mature_parent = (
+        ""
+        if reviewing or distant or elderly
+        else _mature_parent_gender(person, name=name, role=role)
+    )
     if person.stage:
         parts.append(f"stage: {person.stage}")
     if (person.stage or "") == "teen" and not distant:
         parts.append(_TEEN_STAGE_CUE)
+    elif mature_parent == "female":
+        parts.append(_MATURE_MOTHER_CUE)
+        if not (person.hair or "").strip():
+            parts.append(_MATURE_MOTHER_HAIR_CUE)
+    elif mature_parent == "male":
+        parts.append(_MATURE_FATHER_CUE)
     if distant:
         parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None and 0 < person.age < 120:
@@ -13357,7 +13445,9 @@ def _action_extra_people(
             continue
         if young_role(token) or token in extra_tokens:
             continue
-        # The token may describe the listed character herself (mother, widow).
+        # The token may describe a listed character directly (e.g. 继父 -> father, 母亲 -> mother).
+        if any(_family(listed_name, token) for listed_name in listed_keys):
+            continue
         if any(_family(role, token) for name, role in people if name.casefold() in listed_keys):
             continue
         if len(listed) == 1 and token in {"mother", "father", "widow"}:
@@ -15161,6 +15251,51 @@ def _explicit_extreme_close_action(spec: PagePanelSpec) -> bool:
     return bool(_EXPLICIT_EXTREME_CLOSE.search(_framing_text(spec)))
 
 
+_CORNER_CANDLES_RE = re.compile(
+    r"(?i)(?:\bfour\s+(?:lit\s+)?candles?\b.{0,80}\bcorners?\b"
+    r"|\bcorners?\b.{0,80}\bfour\s+(?:lit\s+)?candles?\b"
+    r"|\b4\s+(?:lit\s+)?candles?\b.{0,80}\bcorners?\b"
+    r"|床的四角.{0,30}四支蜡烛|四支蜡烛.{0,30}床的四角)"
+)
+_AJAR_DOOR_ROOM_RE = re.compile(
+    r"(?i)(?:\b(?:slightly\s+|partly\s+|half[- ]?)?ajar\b|\bcracked\s+open\b|\bpartly\s+open\b)"
+    r".{0,80}\b(?:show(?:s|ing)?|reveal(?:s|ing)?|into|glimpse|view(?:ing)?)\b"
+    r".{0,80}\b(?:room|interior|bedroom|study|parlor|parlour|chamber|apartment|flat)\b"
+    r"|(?:微开|半开|虚掩).{0,40}(?:露出|可见|看到|显现).{0,40}(?:房间|屋里|室内|卧室)"
+)
+
+
+def _four_corner_candles_scene(spec: PagePanelSpec) -> bool:
+    """True when the panel requires four candles at all four corners of a bed/furniture."""
+    shot = spec.shot_decision
+    blob = " ".join(
+        part
+        for part in (
+            spec.action,
+            shot.action if shot else "",
+            spec.setting_ref,
+            shot.setting if shot else "",
+        )
+        if part
+    )
+    return bool(_CORNER_CANDLES_RE.search(blob))
+
+
+def _has_cross_generation_same_gender(people: dict[str, PanelPerson]) -> bool:
+    """True when a panel pairs a child/teen and an adult/elderly character of the same gender."""
+    for gender in ("female", "male"):
+        stages = {
+            (person.stage or "").strip().casefold()
+            for person in people.values()
+            if person.gender == gender
+        }
+        has_young = bool(stages & {"child", "teen"})
+        has_older = bool(stages & {"adult", "elderly"})
+        if has_young and has_older:
+            return True
+    return False
+
+
 def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     tokens = _camera_tokens(spec.shot)
     if _explicit_extreme_close_action(spec):
@@ -15174,6 +15309,8 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     ):
         replacement = _promoted_shot_token(spec)
         return [replacement if token == "extreme_close" else token for token in tokens]
+    if ("medium" in tokens or "close" in tokens) and _four_corner_candles_scene(spec):
+        return ["wide" if token in {"medium", "close"} else token for token in tokens]
     if "close" in tokens and _full_posture_action(spec) and _wide_room_furniture_action(spec):
         return ["medium" if token == "close" else token for token in tokens]
     return tokens
@@ -17243,13 +17380,34 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
-    candle_count = _STATED_CANDLE_COUNT.search(
-        " ".join(part for part in (spec.action, shot.action, action) if part)
+    if not object_crop and _has_cross_generation_same_gender(shot.people):
+        parts.append(
+            "clearly distinguish the adult and the younger character in apparent age, "
+            "facial structure, hairstyle, and clothing so they never look like twins or duplicates"
+        )
+    candle_scene = " ".join(
+        part for part in (spec.action, shot.action, action, setting, shot.setting) if part
     )
+    candle_count = _STATED_CANDLE_COUNT.search(candle_scene)
     if candle_count:
         parts.append(
             f"draw exactly {candle_count.group(1)} lit candles, all visible in the frame; "
             "do not omit candles and do not draw a different number"
+        )
+    if _CORNER_CANDLES_RE.search(candle_scene):
+        parts.append(
+            "frame the entire bed with all four corners (head-left, head-right, foot-left, "
+            "foot-right) completely visible and uncropped inside the frame from a pulled-back "
+            "three-quarter elevated view; place one tall lit candle clearly visible at each of "
+            "the four corners, and position any kneeling or standing figure beside the bed "
+            "without blocking any of the four corner candles"
+        )
+    if _AJAR_DOOR_ROOM_RE.search(f"{setting} {shot.setting or ''} {action} {spec.action or ''}"):
+        parts.append(
+            "open the ajar door wide enough to clearly reveal the dimly lit room interior "
+            "beyond, showing recognizable interior details (interior wall, floor, and a glimpse "
+            "of modest room furniture in soft dim ambient light) rather than a narrow black slit "
+            "or dark void"
         )
     correction = _strip_speech_bubble_clauses(
         _redraw_correction(
