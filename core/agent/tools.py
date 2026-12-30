@@ -2447,13 +2447,20 @@ def _blank_unlettered_paper_action(text: str) -> str:
     prefix = cleaned
     if _BLANK_CREAM_PAPER_CLOSEUP in prefix:
         prefix = prefix.replace(_BLANK_CREAM_PAPER_CLOSEUP, " ")
+    # Keep negated mentions ("no handwriting, no ink lines"): deleting only the
+    # noun left dangling "no , no ," fragments in the draw prompt.
     prefix = re.sub(
-        r"(?i)\b(?:handwritten|hand-written|handwriting|cursive|manuscript|scrawled|"
+        r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )"
+        r"\b(?:handwritten|hand-written|handwriting|cursive|manuscript|scrawled|"
         r"scribbled)\b",
         " ",
         prefix,
     )
-    prefix = re.sub(r"(?i)\b(?:ink lines?|script lines?)\b", " ", prefix)
+    prefix = re.sub(
+        r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:ink lines?|script lines?)\b",
+        " ",
+        prefix,
+    )
     prefix = re.sub(r"\s+", " ", prefix).strip(" ,;:.")
     cleaned = f"{prefix} {_BLANK_CREAM_PAPER_CLOSEUP}".strip()
     return _collapse_blank_paper_clauses(cleaned)
@@ -5682,7 +5689,7 @@ _BLANK_WRITING_EXPECTATION = re.compile(
     r"|\b(?:written|visible)\s+(?:across|on)\b"
     r"|\b(?:readable|visible)\s+(?:text|words|writing|handwriting|letter)\b"
     r"|\b(?:scrawled|handwritten|uneven)\s+(?:heading|title|handwriting|text|lettering)\b"
-    r"|\b(?:handwritten|hand-written|handwriting)\b"
+    r"|(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwritten|hand-written|handwriting)\b"
     r"|第一行|开篇|写着|标题|手写|笔迹|字迹"
 )
 _PAPER_SURFACE = re.compile(
@@ -5711,7 +5718,8 @@ _VISIBLE_WRITING_DEMAND = re.compile(
     r"|\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
     r"|\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
     r"|\bhandwritten\s+(?:lines?|letter|heading|text)\b"
-    r"|\b(?:handwrit(?:ing|ten)|hand-written|script|written|heading|marks?|text)\b"
+    r"|(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwrit(?:ing|ten)|hand-written)\b"
+    r"|\b(?:script|written|heading|marks?|text)\b"
     r"|标题|第一行|开篇|写着|手写的信|手写字|手写|笔迹"
 )
 
@@ -5765,7 +5773,12 @@ _BLANK_DEMAND_PHRASES = (
         ),
         " ",
     ),
-    (re.compile(r"(?i)\b(?:handwrit(?:ing|ten)|hand-written)\b"), " "),
+    (
+        re.compile(
+            r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwrit(?:ing|ten)|hand-written)\b"
+        ),
+        " ",
+    ),
     (re.compile(r"手写|笔迹|字迹|标题|第一行|开篇|写着"), " "),
 )
 
@@ -10294,6 +10307,10 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
         part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
     )
     bed_child_scene = bool(_BED_CHILD_ACTION.search(bed_blob) or _BED_CHILD_ACTION.search(action))
+    # English "child's bed" / "child's small clenched hand" stages a child who is
+    # already planned in this shot, but never invents one (a background child's
+    # bed alone is not a depicted child).
+    planned_bed_child_scene = bed_child_scene or bool(_EN_CHILD_POSSESSIVE_STAGE.search(bed_blob))
     dropped: list[str] = []
     staged = [
         name
@@ -10301,7 +10318,7 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
         if not _background_cast_label(name)
         and (
             _person_visually_staged(state, spec, name, action)
-            or (bed_child_scene and bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)))
+            or (planned_bed_child_scene and bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)))
         )
     ]
     bed_child_bible = _bed_child_bible_name(state)
@@ -10314,7 +10331,7 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             or grounding.depicted_role(name, action, grounding._name_index(state)) == "offscreen"
         )
         unmentioned = bool(staged) and name not in staged
-        bed_child = bed_child_scene and (
+        bed_child = planned_bed_child_scene and (
             name == bed_child_bible or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
         )
         if bed_child:
@@ -11258,7 +11275,7 @@ _EXPLICIT_TEEN_ACTION = re.compile(
     r"|少女|女学生"
 )
 _EXPLICIT_CHILD_ACTION = re.compile(
-    r"(?i)\b(?:young\s+child|little\s+girl|small\s+child|schoolchild)\b|小女孩|小孩"
+    r"(?i)\b(?:young\s+child|little\s+girl|small\s+child|schoolchild)\b(?!['’]s)|小女孩|小孩"
 )
 _EXPLICIT_ADULT_FOR_SUBJECT = re.compile(
     r"(?i)\b(?:adult\s+woman|grown\s+woman|middle[- ]aged\s+woman|adult\s+man)\b"
@@ -12937,6 +12954,28 @@ def _drop_ungrounded_undepicted_cast(state: AgentState, spec: PagePanelSpec) -> 
         for name in shot.people:
             if name in planned and (
                 name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
+            ):
+                kept.add(name)
+    # A planned child already in this shot stays when the English action or
+    # setting stages the child by possessive ("child's bed", "child's small
+    # clenched hand"). Only an existing planned child is kept; none is invented.
+    en_blob = " ".join(
+        part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
+    )
+    if _EN_CHILD_POSSESSIVE_STAGE.search(en_blob):
+        planned_tags = {
+            (raw or "").split("@", 1)[0].strip(): (raw or "").partition("@")[2].strip().lower()
+            for raw in spec.characters
+            if raw
+        }
+        for name, person in shot.people.items():
+            if name in kept or name not in planned_tags:
+                continue
+            child_named = bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)) or (
+                bed_child and name == bed_child
+            )
+            if child_named and (
+                planned_tags[name] in {"child", "teen"} or (person.stage or "") == "child"
             ):
                 kept.add(name)
     if not kept:
@@ -15345,6 +15384,12 @@ _BED_CHILD_ACTION = re.compile(
     r"\b(?:candles?|candlelight|eyes closed|closed eyes)\b"
     r"|男孩|儿子|儿童床|白衬衫"
 )
+# English possessive staging of the child (translation of 儿童床 / 孩子的手).
+_EN_CHILD_POSSESSIVE_STAGE = re.compile(
+    r"(?i)\bchild(?:'|’)s\s+(?:small\s+|little\s+|narrow\s+)?(?:bed|cot)\b"
+    r"|\b(?:small\s+|little\s+|narrow\s+)?child(?:'|’)s\s+(?:bed|cot)\b"
+    r"|\bchild(?:'|’)s\s+(?:small\s+|little\s+)?(?:clenched\s+|cold\s+)?hands?\b"
+)
 _GRIEVING_MOTHER_SCENE = re.compile(
     r"(?i)\b(?:child lies still|narrow bed|four candles|woman'?s hand|deathbed|"
     r"dead (?:boy|child|son)|griev(?:e|ing))\b"
@@ -16147,6 +16192,15 @@ _PAPER_SHEET_RULE = (
     "with a narrow margin of the desk, table or background visible around the sheet; "
     "never a flat uniform colour field filling the whole frame"
 )
+# Blank paper must stay a clean empty surface: asking for grain, creases or
+# shadows made the generator draw faint lines that review rejects as marks.
+_BLANK_PAPER_SHEET_RULE = (
+    "draw the paper as a physical sheet: show the sheet's edges or corners, "
+    "with a narrow margin of the desk, table or background visible around the sheet; "
+    "the sheet surface stays plain, smooth and empty, with no grain lines, no creases, "
+    "no hatching and no shadow lines drawn across the paper; "
+    "never a flat uniform colour field filling the whole frame"
+)
 _EMPTY_BED_RULE = (
     "no second person lying on the bed or anywhere else in the frame; "
     "the bed is empty or out of view"
@@ -16656,6 +16710,9 @@ def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
     # A candlelit child's-bed vigil is the deathbed even when the boy is not named.
     if not bed and _CANDLE_CHILD_BED_VIGIL.search(blob):
         bed = True
+    # English translation of 儿童床 / 孩子的手 beside the planned adult narrator.
+    if not bed and _EN_CHILD_POSSESSIVE_STAGE.search(blob):
+        bed = True
     child = _bed_child_bible_name(state)
     narrator = grounding._narrator_bible_name(state)
     changed = False
@@ -16666,6 +16723,22 @@ def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
         bereaved = bed and (
             name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
         )
+        if (
+            bereaved
+            and not parent
+            and not _BED_CHILD_ACTION.search(blob)
+            and not _CANDLE_CHILD_BED_VIGIL.search(blob)
+        ):
+            # The English possessive cue alone only protects a narrator the plan
+            # itself staged as adult; a planned @child/@teen flashback stays young.
+            planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
+            planned_adult = planned_stage == "adult" or any(
+                (raw or "").split("@", 1)[0].strip() == name
+                and (raw or "").partition("@")[2].strip().lower() == "adult"
+                for raw in spec.characters
+            )
+            if not planned_adult:
+                bereaved = False
         if not parent and not bereaved:
             continue
         if (person.stage or "") in {"child", "teen", ""}:
@@ -17925,8 +17998,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         (_blank_paper_mode(spec) or _written_letter_page_closeup(spec))
         and _paper_closeup_shot(spec)
         and _PAPER_SHEET_RULE not in parts
+        and _BLANK_PAPER_SHEET_RULE not in parts
     ):
-        parts.append(_PAPER_SHEET_RULE)
+        if _blank_paper_mode(spec) and not _written_letter_page_closeup(spec):
+            parts.append(_BLANK_PAPER_SHEET_RULE)
+        else:
+            parts.append(_PAPER_SHEET_RULE)
     written_letter = _written_letter_shot(spec)
     if _unlettered_paper_closeup(spec):
         joined = " ".join(parts)

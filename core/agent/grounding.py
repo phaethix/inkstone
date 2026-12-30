@@ -5177,6 +5177,27 @@ def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> 
     return True
 
 
+def _planned_adult_woman_narrator(spec: PagePanelSpec, canonical: str, name: str) -> bool:
+    """Planned @adult narrator whose own action calls her a woman, not a girl."""
+    tags = {
+        (raw or "").split("@", 1)[0].strip(): (raw or "").partition("@")[2].strip().lower()
+        for raw in spec.characters or []
+        if raw
+    }
+    if tags.get(canonical) != "adult" and tags.get(name) != "adult":
+        return False
+    shot = spec.shot_decision
+    action = " ".join(
+        part for part in (spec.action, shot.action if shot is not None else "") if part
+    )
+    if not re.search(r"(?i)\bwoman\b|女人", action):
+        return False
+    return not re.search(
+        r"(?i)\b(?:girl|schoolgirl|teenage|teen)\b|女孩|少女|小姑娘|十三岁",
+        action,
+    )
+
+
 def adult_stage_locked(
     state: AgentState,
     name: str,
@@ -5205,6 +5226,15 @@ def adult_stage_locked(
             spec.shot_decision.timeline if spec.shot_decision is not None else ""
         )
     narrator_locked_young = bool((canonical == narrator or name == narrator) and timeline == "past")
+    if (
+        narrator_locked_young
+        and spec is not None
+        and _planned_adult_woman_narrator(spec, canonical, name)
+    ):
+        # The plan staged the narrator as the adult woman (for example the
+        # bereaved mother beside her child's bed); the past-narrator youth
+        # default must not turn her into a child.
+        narrator_locked_young = False
     young_identity = bool(
         _row_is_young(state, canonical)
         or _row_is_young(state, name)
