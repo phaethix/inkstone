@@ -417,7 +417,8 @@ _GENERIC_UNNAMED_ROLE_RE = re.compile(
     r"teen|teenager|youth|person|figure|extra)s?$"
 )
 _AUTHORIZED_SUPPORTING_DEFECT = re.compile(
-    r"(?i)\b(?:unrequested foreground|focal figure|schoolmate|classmate|schoolgirl|student|"
+    r"(?i)\b(?:(?:unrequested|extra|unauthorized)\s+foreground|focal figure|"
+    r"schoolmate|classmate|schoolgirl|student|"
     r"university student|young man|young woman|friend|companion|guest|visitor|"
     r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|bystander|crowd|"
     r"unconfirmed cast|visible inventory does not confirm)\b"
@@ -703,8 +704,8 @@ def action_stages_unnamed_companion(text: str) -> bool:
 
 
 def shot_accounts_for_staged_child(shot: ShotDecision) -> bool:
-    """A named child already in the cast accounts for a staged child."""
-    return any((person.stage or "") == "child" for person in shot.people.values())
+    """A named child or teen already in the cast accounts for a staged child/girl/boy."""
+    return any((person.stage or "") in {"child", "teen"} for person in shot.people.values())
 
 
 def allowed_unnamed_people(shot: ShotDecision, action: str = "") -> int:
@@ -964,7 +965,11 @@ def inventory_issues(
         r"(?i)(?:handwriting\s*:\s*)?"
         r"(?:no\s+visible\s+handwriting(?:\s+on\s+(?:paper|stationery|the\s+page))?"
         r"|missing\s+handwriting"
-        r"|lacks?\s+(?:visible\s+)?handwriting)"
+        r"|lacks?\s+(?:visible\s+)?handwriting"
+        r"|(?:drawn|left|rendered|shown|is|appears)\s+(?:completely\s+|entirely\s+)?blank"
+        r"|\bblank\s+(?:letter|paper|page|sheet|envelope)\b"
+        r"|(?:no|without|missing|lacks?|absent)\s+(?:visible\s+)?"
+        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script))"
     )
     _paper_scene_re = re.compile(
         r"(?i)\b(?:letters?|papers?|stationery|envelopes?|manuscripts?|notes?|"

@@ -2087,6 +2087,8 @@ def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
 
 def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
     """A newspaper uses gray print columns, not unmarked stationery or cursive ink."""
+    if not _newspaper_mentioned(spec, note):
+        return False
     text = _paper_scene_text(spec, note)
     if not _NEWSPAPER_PROP.search(text):
         return False
@@ -2096,16 +2098,14 @@ def _newspaper_print_page(spec: PagePanelSpec, note: str = "") -> bool:
 
 
 def _newspaper_mentioned(spec: PagePanelSpec, note: str = "") -> bool:
-    """True when the action or source beat names a newspaper."""
+    """True when the drawn panel's action, setting, or note names a newspaper."""
     shot = spec.shot_decision
     blob = " ".join(
         part
         for part in (
             spec.action,
-            spec.source_beat,
             spec.setting_ref,
             shot.action if shot is not None else "",
-            shot.source_beat if shot is not None else "",
             shot.setting if shot is not None else "",
             note,
         )
@@ -2581,6 +2581,56 @@ _WRITTEN_PAGE_INK_RULE = (
 )
 
 
+_PLURAL_YOUNG_GROUP_RE = re.compile(
+    r"(?i)\b(?:young\s+men|young\s+women|group\s+of\s+young|several\s+young)\b"
+    r"|一帮年轻人|几个年轻人|一群年轻人"
+)
+
+
+def _cast_filtered_supporting_figures(
+    shot: ShotDecision | None,
+    *texts: str,
+    identities: list[str] | None = None,
+) -> str:
+    """Drop singular 'young man'/'young woman' when a matching young-adult cast member is staged."""
+    supporting = action_supporting_figures(*texts)
+    if not supporting:
+        return ""
+    blob = " ".join(part for part in texts if part)
+    if _PLURAL_YOUNG_GROUP_RE.search(blob):
+        return supporting
+    has_young_male = False
+    has_young_female = False
+    if shot is not None and shot.people:
+        for person in shot.people.values():
+            stage = (person.stage or "").strip().casefold()
+            gender = (person.gender or "").strip().casefold()
+            age = person.age
+            if stage == "adult" and (age is None or age <= 35):
+                if gender == "male":
+                    has_young_male = True
+                elif gender == "female":
+                    has_young_female = True
+    if identities:
+        for ident in identities:
+            low = (ident or "").casefold()
+            if "stage: adult" in low:
+                if "gender: male" in low:
+                    has_young_male = True
+                elif "gender: female" in low:
+                    has_young_female = True
+    kept = []
+    for item in (part.strip() for part in supporting.split(",")):
+        if not item:
+            continue
+        if item == "young man" and has_young_male:
+            continue
+        if item == "young woman" and has_young_female:
+            continue
+        kept.append(item)
+    return ", ".join(kept)
+
+
 def _written_letter_page_closeup(spec: PagePanelSpec) -> bool:
     """A letter-page close-up that asks for ink strokes must not also demand blank paper.
 
@@ -2891,7 +2941,9 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
     if shot.people:
         named = ", ".join(tags.values())
         extras = action_background_extras(framed, action, shot.action, shot.setting)
-        supporting = action_supporting_figures(framed, action, shot.action, shot.setting)
+        supporting = _cast_filtered_supporting_figures(
+            shot, framed, action, shot.action, shot.setting
+        )
         if staged_figure_count(framed):
             if supporting:
                 return (
@@ -14551,6 +14603,12 @@ def _letter_eyes_closeup(spec: PagePanelSpec, action: str = "") -> bool:
     scene = f"{blob} {spec.setting_ref or ''} {(shot.setting if shot else '') or ''}"
     if _BEDSIDE_MEMORY_SCENE.search(scene):
         return False
+    if re.search(
+        r"(?i)\b(?:leans?\s+back|chest\s+height|cigars?|cigarettes?|"
+        r"smolders?|smoulders?|armchair|high[- ]backed\s+chair)\b|靠回|倚着|雪茄",
+        blob,
+    ):
+        return False
     if not _paper_closeup_shot(spec):
         return False
     letter = bool(
@@ -14580,7 +14638,17 @@ def _camera_action(spec: PagePanelSpec, shot: ShotDecision) -> str:
     if _letter_eyes_closeup(spec, shot.action):
         cues = [_LETTER_EYES_CLOSEUP_RULE]
     else:
-        cues = [_CAMERA_FRAMING[t] for t in tokens if t in PAGE_PLAN_SHOTS]
+        cues = [
+            (
+                "over-the-shoulder shot (rear three-quarter angle past the single "
+                "character's shoulder looking toward the prop or scene; only one person "
+                "in frame, no second foreground or facing figure)"
+                if t == "over_shoulder" and len(shot.people) <= 1
+                else _CAMERA_FRAMING[t]
+            )
+            for t in tokens
+            if t in PAGE_PLAN_SHOTS
+        ]
         if (
             _detail_frame(spec)
             and not _action_depicts_visible_person(spec)
@@ -14626,7 +14694,9 @@ def _redraw_correction(
     instructions = []
     framed = action
     if identities:
-        supporting = action_supporting_figures(framed, action, setting)
+        supporting = _cast_filtered_supporting_figures(
+            None, framed, action, setting, identities=identities
+        )
         if staged_figure_count(framed):
             if supporting:
                 instructions.append(
@@ -15057,6 +15127,23 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
         if (visual.stage or "") in {"child", "teen"}:
             noun = "girl's" if gender == "female" else "boy's"
         bits.append(f"; gender: {gender}; {noun} hands and wrists")
+    skin_blob = " ".join(
+        filter(
+            None,
+            (
+                visual.face,
+                row.face_lock if row is not None else "",
+                row.identity_line if row is not None else "",
+            ),
+        )
+    )
+    if re.search(
+        r"(?i)vienna|central european|austrian|european", state.era or ""
+    ) and not re.search(
+        r"(?i)\b(?:dark[- ]skinned|brown skin|black skin|olive skin|tanned|bronze|ebony)\b",
+        skin_blob,
+    ):
+        bits.append("; fair light European skin tone matching the character's complexion")
     outfit = (visual.outfit or "").strip()
     if not outfit and row is not None:
         outfit = (
@@ -15355,10 +15442,19 @@ def _replace_furniture_outfits(state: AgentState, spec: PagePanelSpec) -> bool:
 
 
 _MODEST_FLOOR_RULE = (
-    "modest period clothing: she wears a full knee-length or longer dark school skirt "
-    "that covers her legs, opaque dark stockings or tights, and dark school shoes; "
-    "the skirt stays in place and covers her lap and legs; no bare legs, no underwear, "
-    "no exposed thighs"
+    "modest period clothing matching her stated outfit: her stated dress or school skirt is "
+    "full knee-length or longer and stays in place covering her lap and legs, with "
+    "opaque dark stockings or tights and dark period shoes; do not replace her stated "
+    "dress with a separate blouse and skirt; no bare legs, no underwear, no exposed thighs"
+)
+_LYING_FLOOR_CLOSEUP_RE = re.compile(
+    r"(?i)\b(?:floor[- ]level|lying\s+(?:down|flat|prone|on\s+the\s+floor)|"
+    r"lies?\s+(?:down|flat|prone|on\s+the\s+floor)|prone\s+on\s+the\s+floor)\b|躺在地板|趴在地板"
+)
+_LYING_FLOOR_CLOSEUP_RULE = (
+    "floor-level horizontal close-up: camera resting low on the floorboards; "
+    "the subject lies flat on the wooden floor with head and shoulders low near the floor, "
+    "NOT standing or sitting upright"
 )
 _FLOOR_POSE_RE = re.compile(
     r"(?i)\b(?:lies|lying|lay|prone|floor|kneel\w*|crouch\w*|huddled|curled|"
@@ -15384,6 +15480,9 @@ def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
 
 def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """A young female character on the floor keeps full modest period clothing."""
+    tokens = _effective_camera_tokens(spec)
+    if "close" in tokens or "extreme_close" in tokens:
+        return False
     blob = f"{spec.action or ''} {shot.action or ''}"
     if not _FLOOR_POSE_RE.search(blob):
         return False
@@ -15453,9 +15552,30 @@ _LYING_FLOOR_RULE = (
     "torso low and nearly horizontal, not sitting upright and not seated with knees drawn up; "
     "she is a young teenage girl of about 13-15 with a youthful adolescent face, not an adult woman"
 )
+_SPORTSWEAR_ACTION_RE = re.compile(
+    r"(?i)\bsportswear\b|\bsports?\s+outfit\b|\bsporting\s+outfit\b|运动服"
+)
+
+
+def _sync_sportswear_outfit(spec: PagePanelSpec, camera: ShotDecision) -> None:
+    """Keep review outfit in sync when the draw prompt overrides tweed with period sportswear."""
+    shot = spec.shot_decision
+    planned = " ".join(
+        part for part in (spec.action, shot.action if shot else "", camera.action) if part
+    )
+    if not _SPORTSWEAR_ACTION_RE.search(planned):
+        return
+    for person in (camera.people or {}).values():
+        if (person.gender or "").strip().casefold() == "male" and re.search(
+            r"(?i)tailored brown tweed wool jacket",
+            person.outfit or "",
+        ):
+            person.outfit = "period sportswear, a light sporting jacket"
+
+
 _SPORTSWEAR_RULE = (
-    "he wears period sportswear, a light sporting jacket or sporting suit of the era, "
-    "and holds his hat in his hand; not a formal tweed suit"
+    "he wears period sportswear, a light sporting jacket or sporting suit of the era; "
+    "not a formal tweed suit"
 )
 _THICK_ENVELOPE_RULE = (
     "the envelope on the side table is a thick, sealed, stuffed envelope with visible "
@@ -15716,7 +15836,11 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
     else:
         text = text.replace(". no cigar, cigarette, or smoking in the frame", "")
         text = text.replace("no cigar, cigarette, or smoking in the frame", "")
-    if re.search(r"(?i)\bmov(?:ing|ers?)\b|\bvan\b|搬运", planned):
+    if re.search(
+        r"(?i)\bmovers?\b|\bmoving\s+(?:van|truck|wagon|cart|furniture|day|men|workers?|company)\b"
+        r"|\bfurniture\s+van\b|\bmoving\s+house\b|搬运|搬家",
+        planned,
+    ):
         text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
@@ -15758,7 +15882,7 @@ def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
         and _LYING_FLOOR_RULE not in text
     ):
         text = f"{text}. {_LYING_FLOOR_RULE}"
-    if re.search(r"(?i)\bsportswear\b|\bsports?\s+outfit\b|\bsporting\s+outfit\b|运动服", planned):
+    if _SPORTSWEAR_ACTION_RE.search(planned):
         text = re.sub(
             r"(?i)outfit: tailored brown tweed wool jacket[^.;]*",
             "outfit: period sportswear, a light sporting jacket",
@@ -15877,10 +16001,33 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             visual = _with_bible_anchors(state, name, visual, moment=moment, sole=sole)
             gender = f"; gender: {visual.gender}" if visual.gender in {"male", "female"} else ""
             visible = _face_in_frame(spec, visual, visible_action)
-            if object_crop or hands_only:
+            focus_hand_only = (
+                "extreme_close" in _effective_camera_tokens(spec)
+                and bool(visual.focus)
+                and bool(
+                    re.search(
+                        r"(?i)\b(?:hands?|fingers?|fingertips?|wrists?|arms?)\b|手", visual.focus
+                    )
+                )
+                and not bool(
+                    re.search(
+                        r"(?i)\b(?:face|eyes?|head|profile|mouth|lips?)\b|脸|眼", visual.focus
+                    )
+                )
+            )
+            if object_crop or hands_only or focus_hand_only:
                 identity = f"{tags[name]}; hands only, no face, hair, or outfit portrait"
-                if hands_crop or hands_only:
+                if hands_crop or hands_only or focus_hand_only:
                     identity += _hands_only_identity_cues(state, name, visual)
+                if (
+                    focus_hand_only
+                    and visual.gender == "female"
+                    and (visual.stage or "") in {"child", "teen"}
+                ):
+                    identity += (
+                        "; delicate young girl's hand and dress/blouse sleeve cuff only; "
+                        "do not draw a boy, male child, or second face"
+                    )
             else:
                 row = bible_row(state, name)
                 role = row.role if row else visual.label
@@ -16169,9 +16316,20 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and ("close" in close_tokens or "extreme_close" in close_tokens)
         and "head-and-shoulders" not in " ".join(parts)
     ):
-        parts.append(
-            "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
-        )
+        if _LYING_FLOOR_CLOSEUP_RE.search(f"{spec.action or ''} {shot.action or ''}"):
+            parts.append(_LYING_FLOOR_CLOSEUP_RULE)
+        else:
+            parts.append(
+                "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
+            )
+            parts.append(_CLOSEUP_CROP_RULE)
+    elif (
+        shot.people
+        and not _paper_closeup_shot(spec)
+        and ("close" in close_tokens or "extreme_close" in close_tokens)
+        and _CLOSEUP_CROP_RULE not in parts
+        and not _wide_or_establishing(spec)
+    ):
         parts.append(_CLOSEUP_CROP_RULE)
     if (
         _paper_closeup_shot(spec)
@@ -17344,7 +17502,8 @@ async def _review_image(
         _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
         spec.action if spec is not None else "",
     )
-    supporting = action_supporting_figures(
+    supporting = _cast_filtered_supporting_figures(
+        shot,
         action,
         setting,
         _scenery_safe_scene_text(shot.action, empty_cast=empty_cast) if shot else "",
@@ -17617,6 +17776,25 @@ async def _draw(
     if chat is not None and (remaining is None or remaining > 0):
         prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and "peering intently through" in (prompt_spec.shot_decision.action or "")
+        and "peering intently through" not in (spec.shot_decision.action or "")
+    ):
+        spec.action = prompt_spec.action
+        spec.characters = list(prompt_spec.characters)
+        spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        spec.shot_decision.action = prompt_spec.shot_decision.action
+        spec.shot_decision.people = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        if prompt_spec.shot_decision.binding is not None:
+            spec.shot_decision.binding = prompt_spec.shot_decision.binding.model_copy(deep=True)
+        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     size = panel_size()
     try:
         charge_image(state)
@@ -20570,7 +20748,9 @@ async def _compare_art(
     if _written_letter_shot(spec) or _handwritten_ink_page(spec):
         blank = False
     camera.blank_paper = blank
+    _sync_sportswear_outfit(spec, camera)
     inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
+    _sync_sportswear_outfit(spec, inspect_camera)
     inspect_camera.blank_paper = blank
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
