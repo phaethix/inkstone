@@ -147,12 +147,25 @@ def drawing_references(
                 labels.update(row.aliases)
     refs: dict[str, str] = {}
     for label in labels:
-        if not label or is_pronoun_alias(label):
+        if not label:
+            continue
+        # Pronouns are skipped unless this panel's cast uses the pronoun as the
+        # character's canonical name (e.g. the novelist catalogued as 他).
+        if (
+            is_pronoun_alias(label)
+            and label not in shot.people
+            and _bare_name(label) not in shot.people
+        ):
             continue
         key = label.strip()
-        if len(key) < 2 and key.casefold() not in canonical:
+        if len(key) < 2 and key.casefold() not in canonical and key not in shot.people:
             continue
-        if len(key) == 1 and not key.isascii():
+        if (
+            len(key) == 1
+            and not key.isascii()
+            and key not in shot.people
+            and key.casefold() not in canonical
+        ):
             continue
         # Role nouns in narrative prose are not identifiers; replacing them
         # garbles quoted sentences. Distinctive names still become person tags.
@@ -182,8 +195,15 @@ def drawing_references(
     possessive = re.compile(r"(?:她的|他的|她|他)$")
 
     def neutral(text: str) -> str:
+        blob = text or ""
+        # English "old约翰" / "old 约翰" is a planner spelling of 老约翰.
+        for name in tags:
+            if name.startswith("老") and len(name) > 1:
+                given = name[1:]
+                if given:
+                    blob = re.sub(rf"(?i)\bold\s*{re.escape(given)}", name, blob)
         if not identifiers:
-            rewritten = text or ""
+            rewritten = blob
             rewritten = re.sub(
                 r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b",
                 r"\1",
@@ -193,9 +213,9 @@ def drawing_references(
             return re.sub(r"@(?:child|teen|adult|elder)\b", "", rewritten, flags=re.I)
         pieces = []
         last = 0
-        for match in identifiers.finditer(text or ""):
+        for match in identifiers.finditer(blob):
             start = match.start()
-            prefix = text[last:start]
+            prefix = blob[last:start]
             matched = match.group(0)
             base_matched = _bare_name(matched)
             tag = refs.get(matched.casefold()) or refs.get(base_matched.casefold()) or matched
@@ -206,13 +226,13 @@ def drawing_references(
                     if prefix and not prefix[-1].isspace():
                         tag = f" {tag}"
                     end = match.end()
-                    trailing = text[end] if end < len(text) else ""
+                    trailing = blob[end] if end < len(blob) else ""
                     if trailing and not trailing.isspace() and trailing not in "。．，,;；":
                         tag = f"{tag} "
             pieces.append(prefix)
             pieces.append(tag)
             last = match.end()
-        pieces.append((text or "")[last:])
+        pieces.append(blob[last:])
         rewritten = "".join(pieces)
         rewritten = re.sub(
             r"(person [A-Z])@(?:child|teen|adult|elder|\d+)\b",

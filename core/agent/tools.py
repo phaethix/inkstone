@@ -5384,7 +5384,7 @@ def _resolve_person(
     if person.hair and _hair_copied_from_other(state, name, person.hair):
         person.hair = ""
     person.face = look_statement("face", person.face, person.gender)
-    person.hair = look_statement("hair", person.hair, person.gender)
+    person.hair = _strip_invented_hair_hedge(look_statement("hair", person.hair, person.gender))
     person.outfit = look_statement("outfit", person.outfit, person.gender)
     return person
 
@@ -7204,6 +7204,21 @@ def _unique_role_depicted_in_action(state: AgentState, name: str, action: str) -
     if _unique_kinship_bible_name(state, "mother") == name and re.search(
         r"(?i)\bmother(?:['’]s)?\b|母亲|妈妈",
         blob,
+    ):
+        return True
+    servant = grounding._servant_bible_name(state)
+    if (
+        servant
+        and name == servant
+        and re.search(
+            r"(?i)(?:\b(?:older|old|elderly)\s+(?:figure|person|man|servant|butler)\b"
+            r"|\ban\s+older\b)"
+            r".{0,80}\b(?:dust\w*|cloth|books?)\b"
+            r"|\b(?:dust\w*|cloth)\b.{0,80}"
+            r"\b(?:older|old|elderly)\s+(?:figure|person|man|servant|butler)?\b"
+            r"|掸|灰尘",
+            blob,
+        )
     ):
         return True
     return False
@@ -10252,6 +10267,8 @@ def _person_visually_staged(state: AgentState, spec: PagePanelSpec, name: str, a
         return True
     if _girl_noun_stages_person(state, name, blob):
         return True
+    if _unique_role_depicted_in_action(state, name, blob):
+        return True
     narrator = grounding._narrator_bible_name(state)
     if name == narrator and (
         mentions(blob, narrator)
@@ -11969,6 +11986,15 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_displaced_planned_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if spec.action:
+            repaired = _repair_truncated_older_cloth(spec.action)
+            if repaired != spec.action:
+                spec.action = repaired
+        if spec.shot_decision is not None and spec.shot_decision.action:
+            repaired = _repair_truncated_older_cloth(spec.shot_decision.action)
+            if repaired != spec.shot_decision.action:
+                spec.shot_decision.action = repaired
+                spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _include_action_bible_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_action_depicted_cast(state, spec):
@@ -13263,6 +13289,8 @@ def _appearance(
         if field == "outfit" and raw_val:
             raw_val = strip_transient_look("outfit", raw_val)
         value = _english_identity_look(raw_val)
+        if field == "hair" and value:
+            value = _strip_invented_hair_hedge(value)
         if value and (
             _is_invalid_outfit_lock(value) if field == "outfit" else _is_placeholder_lock(value)
         ):
@@ -14837,13 +14865,18 @@ def _sanitize_plan_settings(state: AgentState, pages: ComicPagePlanSet) -> None:
             chosen = _drawable_scene_text(spec.setting_ref, fallback, setting=True) or fallback
             spec.setting_ref = chosen
             if spec.shot_decision is not None:
-                spec.shot_decision.setting = (
+                spec.shot_decision.setting = _strip_figurative_atmosphere(
                     _drawable_scene_text(
                         spec.shot_decision.setting, chosen or fallback, setting=True
                     )
                     or chosen
                     or fallback
                 )
+            spec.setting_ref = _strip_figurative_atmosphere(spec.setting_ref)
+            if spec.action:
+                spec.action = _repair_truncated_older_cloth(spec.action)
+            if spec.shot_decision is not None and spec.shot_decision.action:
+                spec.shot_decision.action = _repair_truncated_older_cloth(spec.shot_decision.action)
 
 
 def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
@@ -16775,6 +16808,77 @@ _SETTING_ACTION_DRIFT_RE = re.compile(
 )
 
 
+_FIGURATIVE_ATMOSPHERE_RE = re.compile(
+    r"(?i)(?:^|[.;；。]\s*)(?:[^.。;；]{0,40})?"
+    r"(?:(?:faint\s+)?(?:glowing\s+)?(?:halo|aureole|aura)"
+    r"|mysterious\s+atmosphere|rich,\s*exotic,\s*and\s*mysterious"
+    r"|光圈|神秘的氛围|富有、奇特、神秘)"
+    r"[^.。;；]*[.。;；]?"
+)
+_TRUNCATED_OLDER_CLOTH_RE = re.compile(
+    r"(?i)\bdusted\s+by\s+an\s+older\s+the\s+cloth\b"
+    r"|\ban\s+older\s+the\s+cloth\b"
+    r"|\ban\s+older\s+holding\s+a\s+cloth\b"
+)
+_DUSTING_CROUCH_RE = re.compile(
+    r"(?i)(?:\b(?:older|old|elderly)\s+(?:figure|person|man|servant)\b|\ban\s+older\b)"
+    r".{0,100}\b(?:dust\w*|cloth)\b"
+    r"|\b(?:dust\w*|cloth)\b.{0,100}\b(?:book|pile|floor|hallway)\b"
+    r"|\bcrouch\w*.{0,40}\b(?:dust|book|cloth|floor)\b"
+    r"|掸.{0,20}(?:书|灰)|用掸子"
+)
+_DUSTING_CROUCH_RULE = (
+    "the older figure crouches or kneels low on the hallway floor while dusting "
+    "the pile of books with a cloth — not standing upright; no glowing halo or aureole"
+)
+_INVENTED_HAIR_HEDGE_RE = re.compile(r"(?i)\s*\(\s*typical\s+for\s+(?:a\s+)?[^)]+\)\s*")
+_STEREOTYPE_SCHOOLGIRL_HAIR_RE = re.compile(
+    r"(?i)^\s*short\s+dark\s+hair(?:\s*\([^)]*\))?\s*$"
+    r"|^\s*short\s+dark\s+hair,\s*typical\s+1900s\s+schoolgirl\s*$"
+)
+
+
+def _strip_figurative_atmosphere(text: str) -> str:
+    """Drop literary halo/aura metaphors that must not become literal light FX."""
+    blob = text or ""
+    if not blob:
+        return blob
+    cleaned = _FIGURATIVE_ATMOSPHERE_RE.sub(" ", blob)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*([.;；。])\s*", r"\1 ", cleaned)
+    return cleaned.strip(" ,;:.-。；")
+
+
+def _repair_truncated_older_cloth(action: str) -> str:
+    """Repair 'dusted by an older the cloth' into a drawable older-figure clause."""
+    blob = action or ""
+    if not blob:
+        return blob
+    repaired = re.sub(
+        r"(?i)dusted\s+by\s+an\s+older\s+the\s+cloth\b",
+        "dusted by an older figure holding a cloth",
+        blob,
+    )
+    repaired = re.sub(
+        r"(?i)\ban\s+older\s+the\s+cloth\b",
+        "an older figure holding a cloth",
+        repaired,
+    )
+    return repaired
+
+
+def _strip_invented_hair_hedge(hair: str) -> str:
+    """Drop unevidenced '(typical for a 1900s schoolgirl)' hair inventions only."""
+    blob = (hair or "").strip()
+    if not blob:
+        return ""
+    if _INVENTED_HAIR_HEDGE_RE.search(blob):
+        return ""
+    if "typical" in blob.casefold() and "schoolgirl" in blob.casefold():
+        return ""
+    return blob
+
+
 def _strip_setting_action_drift(setting: str, action: str) -> str:
     """A setting must not carry a later story action (lighting a cigar, picking up the letter)."""
     kept = []
@@ -16791,7 +16895,8 @@ def _strip_setting_action_drift(setting: str, action: str) -> str:
                 kept.append(place)
             continue
         kept.append(piece)
-    return " ".join(kept)
+    cleaned = " ".join(kept)
+    return _strip_figurative_atmosphere(cleaned)
 
 
 _STYLE_CANDLE_CLAUSE_RE = re.compile(r"(?i)\b(?:candlelight|candlelit|candles?|candle)\b|烛光|蜡烛")
@@ -17578,7 +17683,10 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     drawn_setting = _strip_setting_action_drift(
         drawn_setting, f"{spec.action or ''} {shot.action or ''}"
     )
+    drawn_setting = _strip_figurative_atmosphere(drawn_setting)
     drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
+    drawn_setting = _strip_figurative_atmosphere(drawn_setting)
+    drawn_action = _repair_truncated_older_cloth(drawn_action)
     if _tight_close_shot(spec):
         drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
         if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
@@ -17604,10 +17712,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         )
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
+    setting = _strip_figurative_atmosphere(setting)
     setting = _drawable_scene_text(visual_text(neutral(setting)), spec.setting_ref, setting=True)
+    setting = _strip_figurative_atmosphere(setting)
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), planned_action
     )
+    action = _repair_truncated_older_cloth(action)
     action = _one_scene_action(action)
     action = _preserve_action_clause(action, _one_scene_action(planned_action) or action)
     if _tight_close_shot(spec):
@@ -17877,6 +17988,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and _LYING_FLOOR_CLOSEUP_RULE not in parts
     ):
         parts.append(_LYING_FLOOR_POSE_RULE)
+    if _DUSTING_CROUCH_RE.search(_pose_blob) and _DUSTING_CROUCH_RULE not in parts:
+        parts.append(_DUSTING_CROUCH_RULE)
     if (
         _paper_closeup_shot(spec)
         and not written_letter

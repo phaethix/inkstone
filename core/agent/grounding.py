@@ -4881,14 +4881,22 @@ def planned_action_is_visual_beat(planned: str) -> bool:
 
 
 def planned_action_displaced(planned: str, rewritten: str) -> bool:
-    """True when a rewrite swapped the planned beat for a different English action."""
+    """True when a rewrite swapped the planned beat for a different action."""
     planned_text = planned or ""
     rewritten_text = rewritten or ""
     if not planned_text.strip() or not rewritten_text.strip():
         return False
     if not planned_action_is_visual_beat(planned_text):
         return False
-    if len(re.findall(r"[\u3400-\u9fff]", rewritten_text)) > 2:
+    cjk_count = len(re.findall(r"[\u3400-\u9fff]", rewritten_text))
+    english_planned = len(re.findall(r"[A-Za-z]{4,}", planned_text)) >= 4
+    cjk_label = cjk_count > 2 and bool(
+        re.search(r"(?i)\b(?:wide|medium|close|extreme[_ -]?close)\b\s*;", rewritten_text)
+        or re.search(r"[\u3400-\u9fff][^:：]{0,16}[:：]", rewritten_text)
+    )
+    if cjk_label and english_planned:
+        return True
+    if cjk_count > 2:
         return False
     planned_tokens = {
         token
