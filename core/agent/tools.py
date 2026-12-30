@@ -183,6 +183,7 @@ from core.comic.visual_bible import (
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_is_hair_description,
+    outfit_is_non_garment_text,
     outfit_violates_era,
     repair_look_prose,
     repair_outfit_lock,
@@ -2473,6 +2474,16 @@ def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
                 owner.action = cleaned
                 changed = True
         return changed
+    if _stale_blank_paper_clause(spec):
+        for owner in (spec, shot):
+            if owner is None:
+                continue
+            current = owner.action or ""
+            cleaned = _strip_stale_blank_paper(current)
+            if cleaned != current:
+                owner.action = cleaned
+                changed = True
+        return changed
     rewrite = (
         _blank_unlettered_paper_action
         if _unlettered_paper_closeup(spec)
@@ -3386,6 +3397,41 @@ _STYLE_BOILERPLATE_RE = re.compile(
 def _is_placeholder_lock(value: str | None) -> bool:
     """An empty or placeholder stage value is not a real appearance lock."""
     return is_placeholder_visual_text(value)
+
+
+def _is_invalid_outfit_lock(value: str | None) -> bool:
+    """An empty, placeholder, or non-garment action/scene phrase is not an outfit lock."""
+    return _is_placeholder_lock(value) or outfit_is_non_garment_text(value or "")
+
+
+_YOUNG_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:daughter|son|child|children|boy|girl|teen|teenager|youth|kid|infant|baby|"
+    r"schoolgirl|schoolboy)\b|女儿|儿子|女孩|男孩|孩子|少女|少年"
+)
+_ELDER_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:older|elderly|elder|aged|old)\s+"
+    r"(?:servant|man|woman|butler|valet|maid|housekeeper|lady|gentleman|cook|porter|"
+    r"coachman|footman)\b"
+    r"|\b(?:elderly|aged)\b|老仆|老人|年迈|老管家"
+)
+_ADULT_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:servant|butler|valet|footman|maid|housekeeper|porter|coachman|mother|"
+    r"father|stepfather|widow|widower|wife|husband|doctor|"
+    r"professor|landlord|landlady|concierge)\b"
+    r"|仆人|男仆|女仆|管家|母亲|父亲|继父|寡妇|妻子|丈夫|医生|教授"
+)
+
+
+def _adult_or_elder_role_floor(name: str, role: str = "", label: str = "") -> str:
+    """Minimum life stage for an explicitly adult/elder occupational or parental role."""
+    blob = " ".join(part.strip() for part in (name, role, label) if part and part.strip())
+    if not blob or _YOUNG_ROLE_IDENTITY_RE.search(blob):
+        return ""
+    if _ELDER_ROLE_IDENTITY_RE.search(blob):
+        return "elder"
+    if _ADULT_ROLE_IDENTITY_RE.search(blob):
+        return "adult"
+    return ""
 
 
 def _stage_value(mapping: dict[str, str] | None, stage: str) -> str:
@@ -5192,7 +5238,18 @@ def _resolve_person(
             age = stated
             stage = grounding.stage_for_grounded_age(stated)
     function = _row_function(name, row, card)
-    if function == "child" and (stage or "") not in {"child", "teen"}:
+    role_floor = _adult_or_elder_role_floor(
+        name,
+        (row.role if row else "") or (card.role if card else ""),
+        label,
+    )
+    if role_floor == "adult" and _own_elder_identity(state, name):
+        role_floor = "elder"
+    if role_floor and (stage or "") in YOUNG and name != grounding._narrator_bible_name(state):
+        stage = role_floor
+        if age is not None and grounding.stage_for_grounded_age(age) in YOUNG:
+            age = None
+    if function == "child" and not role_floor and (stage or "") not in {"child", "teen"}:
         adult_age = age is not None and grounding.stage_for_grounded_age(age) in {
             "adult",
             "elder",
@@ -5755,20 +5812,20 @@ def _outfit_stage_fallback(
     outfits = mapping or {}
     stage = (person.stage or "").strip().lower()
     timed = _timed_lock(outfits, fallback, person, shared=person.stage not in YOUNG)
-    if timed and not _is_placeholder_lock(timed):
+    if timed and not _is_invalid_outfit_lock(timed):
         return timed
     lock = (fallback or "").strip()
-    if lock and not _is_placeholder_lock(lock):
+    if lock and not _is_invalid_outfit_lock(lock):
         return lock
     for key, value in outfits.items():
         key_stage, _, _timeline = (key or "").partition("@")
         text = (value or "").strip()
-        if key_stage.strip().lower() == stage and text and not _is_placeholder_lock(text):
+        if key_stage.strip().lower() == stage and text and not _is_invalid_outfit_lock(text):
             return text
     if stage not in YOUNG:
         for fallback_key in ("adult@present", "adult", "adult@past", "default@present", "default"):
             text = (outfits.get(fallback_key) or "").strip()
-            if text and not _is_placeholder_lock(text):
+            if text and not _is_invalid_outfit_lock(text):
                 return text
     row = bible_row(state, name)
     gender = person.gender if person.gender in {"male", "female"} else ""
@@ -5791,7 +5848,7 @@ def _outfit_stage_fallback(
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
     outfit = strip_transient_look("outfit", (person.outfit or "").strip())
-    if _is_placeholder_lock(outfit):
+    if _is_invalid_outfit_lock(outfit):
         outfit = ""
     gender = person.gender
     row = bible_row(state, name)
@@ -5815,8 +5872,9 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             or row.outfit_lock
         )
         own = strip_transient_look("outfit", own)
-        if _is_placeholder_lock(own):
-            own = ""
+        if _is_invalid_outfit_lock(own):
+            fallback_lock = strip_transient_look("outfit", (row.outfit_lock or "").strip())
+            own = "" if _is_invalid_outfit_lock(fallback_lock) else fallback_lock
     if outfit:
         outfit = _rewrite_period_sport_coat(outfit, state.era, state.style_guide)
     if outfit and re.search(
@@ -11611,6 +11669,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_panel_letter_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _normalize_period_moving_vehicle_action(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_planned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if grounding.dedupe_panel_identities(state, spec):
@@ -11654,6 +11714,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _collapse_singular_present_mother(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_panel_letter_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _normalize_period_moving_vehicle_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_named_props(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -11956,6 +12018,16 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             and name != narrator
         ):
             intended = person.stage
+        row_for_floor = bible_row(state, name)
+        card_for_floor = next((item for item in state.characters if item.name == name), None)
+        role_floor = _adult_or_elder_role_floor(
+            name,
+            (row_for_floor.role if row_for_floor else "")
+            or (card_for_floor.role if card_for_floor else ""),
+            person.label or "",
+        )
+        if role_floor == "adult" and _own_elder_identity(state, name):
+            role_floor = "elder"
         if (
             name.casefold() in _ADULT_ROLE_EXTRAS
             or (person.label or "").casefold() in _ADULT_ROLE_EXTRAS
@@ -11964,9 +12036,17 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         if (
             planned in {"child", "teen"}
             and not adult_override
+            and not (role_floor and name != narrator)
             and (timeline == "past" or grounding._young_stage_holds(state, name, planned))
         ):
             intended = planned
+        if role_floor and name != narrator and (intended in YOUNG or person.stage in YOUNG):
+            intended = person.stage if person.stage in {"adult", "elder"} else role_floor
+            if person.face and re.search(
+                r"(?i)child facial proportions|round cheeks, no age lines", person.face
+            ):
+                person.face = ""
+                changed = True
         young_hold = (
             intended in {"child", "teen"}
             and not adult_override
@@ -12066,6 +12146,15 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             if person.depicted_role != "hands_only":
                 person.depicted_role = "hands_only"
                 changed = True
+        if role_floor and name != narrator and person.stage in YOUNG:
+            person.stage = role_floor
+            if person.age is not None and grounding.stage_for_grounded_age(person.age) in YOUNG:
+                person.age = None
+            if person.face and re.search(
+                r"(?i)child facial proportions|round cheeks, no age lines", person.face
+            ):
+                person.face = ""
+            changed = True
         if _align_stage_outfit(state, name, person):
             changed = True
         outfit = person.outfit or ""
@@ -13002,7 +13091,12 @@ def _appearance(
     elif mature_parent == "male":
         parts.append(_MATURE_FATHER_CUE)
     if distant:
-        parts.append("distant figure, era-appropriate silhouette")
+        if elderly:
+            parts.append(
+                "elderly figure in their 60s-70s, distinctly older posture and weathered features"
+            )
+        else:
+            parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None and 0 < person.age < 120:
         time = "present-day" if person.timeline == "present" else person.timeline
         parts.append(
@@ -13020,7 +13114,9 @@ def _appearance(
         if field == "outfit" and raw_val:
             raw_val = strip_transient_look("outfit", raw_val)
         value = _english_identity_look(raw_val)
-        if value and _is_placeholder_lock(value):
+        if value and (
+            _is_invalid_outfit_lock(value) if field == "outfit" else _is_placeholder_lock(value)
+        ):
             value = ""
         if value:
             parts.append(f"{field}: {value}")
@@ -16599,11 +16695,36 @@ _CIGAR_FACE_RE = re.compile(
     r"(?i)\s*;?\s*(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?\s+in\s+(?:one|his|her)\s+hand"
 )
 _PERIOD_MOVERS_RULE = (
-    "the moving vehicle outside is a period horse-drawn furniture wagon or an early-1900s "
-    "delivery cart, not a modern van or truck; the movers are ordinary working men in plain "
-    "work clothes, not a second copy of the elderly gray-haired servant; each named person "
-    "appears exactly once"
+    "the moving vehicle outside is a plain wooden period horse-drawn furniture wagon or an "
+    "early-1900s delivery cart (not an ornate upholstered passenger carriage, and not a modern "
+    "van or truck); the movers are ordinary working men in plain work clothes, not a second "
+    "copy of the elderly gray-haired servant; each named person appears exactly once"
 )
+
+
+def _rewrite_period_moving_vehicle(text: str, era: str, style_guide: str = "") -> str:
+    """Rewrite modern moving van/truck phrasing to period furniture wagon under pre-1935 eras."""
+    blob = text or ""
+    if not blob or not _pre_1935_era(era, style_guide):
+        return blob
+    return re.sub(r"(?i)\bmoving\s+(?:van|truck)s?\b", "period furniture wagon", blob)
+
+
+def _normalize_period_moving_vehicle_action(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Normalize modern moving truck/van phrasing on spec & shot actions under pre-1935 eras."""
+    if not _pre_1935_era(state.era, state.style_guide):
+        return False
+    changed = False
+    for owner in (spec, spec.shot_decision):
+        if owner is None or not owner.action:
+            continue
+        rewritten = _rewrite_period_moving_vehicle(owner.action, state.era, state.style_guide)
+        if rewritten != owner.action:
+            owner.action = rewritten
+            changed = True
+    return changed
+
+
 _DARK_HAIR_RULE = (
     "his hair is dark brown, glossy and neatly groomed; not blond, not golden, not white or gray"
 )
@@ -16837,7 +16958,16 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         text = f"{text}. {_GIRL_PAPER_SLEEVE_RULE}"
     if _period_exterior_street(spec, state):
         text = re.sub(r"(?i)\bmotorcycles?\b|\bmotorbikes?\b", "period carriage", text)
-        if _PERIOD_STREET_VEHICLE_RULE not in text:
+        _action_has_vehicle_or_street = bool(
+            re.search(
+                r"(?i)\b(?:street|curb|road|car|automobile|motorcar|carriage|wagon|cart|"
+                r"truck|van|motorcycle|motorbike|vehicle)\b|街|马车|汽车|轿车|车",
+                action_blob,
+            )
+        )
+        if (
+            not _tight_close_shot(spec) or _action_has_vehicle_or_street
+        ) and _PERIOD_STREET_VEHICLE_RULE not in text:
             text = f"{text}. {_PERIOD_STREET_VEHICLE_RULE}"
     if _teen_girl_exterior(spec, state):
         text = re.sub(
@@ -16930,10 +17060,10 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         text = text.replace("no cigar, cigarette, or smoking in the frame", "")
     if re.search(
         r"(?i)\bmovers?\b|\bmoving\s+(?:van|truck|wagon|cart|furniture|day|men|workers?|company)\b"
-        r"|\bfurniture\s+van\b|\bmoving\s+house\b|搬运|搬家",
+        r"|\bfurniture\s+(?:van|wagon)\b|\bmoving\s+house\b|搬运|搬家",
         planned,
     ):
-        text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
+        text = _rewrite_period_moving_vehicle(text, state.era, state.style_guide)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
 
@@ -17532,8 +17662,23 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and ("close" in close_tokens or "extreme_close" in close_tokens)
         and "head-and-shoulders" not in " ".join(parts)
     ):
-        if _LYING_FLOOR_CLOSEUP_RE.search(f"{spec.action or ''} {shot.action or ''}"):
+        _closeup_blob = f"{spec.action or ''} {shot.action or ''}"
+        _tabletop_hands_prop = bool(
+            re.search(
+                r"(?i)\b(?:hand|hands|holds?|holding|grips?|gripping|places?|placing|"
+                r"sets?|setting|writes?|writing)\b|手|握|拿|放",
+                _closeup_blob,
+            )
+            and re.search(
+                r"(?i)\b(?:table|desk|candle|pen|quill|paper|letter|envelope|book|tray|"
+                r"cup|brush)\b|桌|蜡烛|笔|纸|信|书|托盘",
+                _closeup_blob,
+            )
+        )
+        if _LYING_FLOOR_CLOSEUP_RE.search(_closeup_blob):
             parts.append(_LYING_FLOOR_CLOSEUP_RULE)
+        elif _tabletop_hands_prop:
+            parts.append(_CLOSEUP_CROP_RULE)
         else:
             parts.append(
                 "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
@@ -17561,6 +17706,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if _stale_blank_paper_clause(spec):
         parts = [_strip_stale_blank_paper(part) for part in parts]
         parts = [part for part in parts if part]
+        for _owner in (spec, shot):
+            if _owner is not None and _owner.action:
+                _cleaned_action = _strip_stale_blank_paper(_owner.action)
+                if _cleaned_action != _owner.action:
+                    _owner.action = _cleaned_action
     if _written_letter_page_closeup(spec):
         parts = [
             _strip_blank_paper_clauses_for_written_page(
@@ -18172,11 +18322,11 @@ def _look_lock_issues(
             sole=len(shot.people) == 1,
         )
         stated_outfit = anchored.outfit or person.outfit or ""
-        if _is_placeholder_lock(stated_outfit):
+        if _is_invalid_outfit_lock(stated_outfit):
             stated_outfit = ""
         if not stated_outfit and row and not (row.stage_outfits or {}):
             stated_outfit = row.outfit_lock
-        if _is_placeholder_lock(stated_outfit):
+        if _is_invalid_outfit_lock(stated_outfit):
             stated_outfit = ""
         if stated_outfit:
             stated_outfit = repair_outfit_lock(

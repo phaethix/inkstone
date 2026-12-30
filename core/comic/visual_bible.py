@@ -1077,6 +1077,7 @@ def repair_outfit_lock(
         or _VACUOUS_OUTFIT_RE.search(text)
         or _outfit_is_held_prop(text)
         or outfit_is_hair_description(text)
+        or outfit_is_non_garment_text(text)
     ):
         if canonical_name:
             return deterministic_outfit_lock(
@@ -2544,6 +2545,36 @@ def outfit_is_hair_description(outfit: str) -> bool:
         r"|衣|裙|裤|衫|服|外套|西装",
         text,
     )
+
+
+_GARMENT_OR_FABRIC_RE = re.compile(
+    r"(?i)\b(?:shirt|blouse|jacket|coat|overcoat|cloak|cape|shawl|scarf|dress|skirt|"
+    r"frock|gown|smock|tunic|vest|waistcoat|cardigan|sweater|jumper|trousers|pants|"
+    r"breeches|suit|uniform|clothes|clothing|outfit|wardrobe|attire|garment|robe|"
+    r"apron|livery|collar|cuff|sleeve|tie|necktie|cravat|ribbon|hat|cap|bonnet|veil|"
+    r"hood|boots?|shoes?|slippers?|stockings?|gloves?|tweed|wool|linen|cotton|silk|"
+    r"velvet|lace|plaid|flannel|denim|leather|fur|corduroy|kerchief|kimono|hanfu|"
+    r"qipao|mourning)\b"
+    r"|衣|裙|裤|衫|服|袍|外套|西装|大衣|礼服|马甲|围巾|披肩|面纱|帽|鞋|靴|领|袖|补钉|校服|罩裙|丧服"
+)
+_NON_GARMENT_ACTION_OR_SCENE_RE = re.compile(
+    r"(?i)\b(?:stepping|walking|running|leaping|jumping|standing|sitting|leaning|"
+    r"looking|gazing|turning|opening|closing|entering|leaving|arriving|stopping|"
+    r"moving|rushing|dashing|driving|riding|motion|movement|moment|gesture|posture|"
+    r"expression|demeanor|temperament|aura|car|automobile|carriage|doorway|threshold|"
+    r"gate|curb|street|stairs|staircase|corridor|hallway|room|window|desk|table)\b"
+    r"|步出|迈出|走出|奔跑|动作|姿态|神情|瞬间|汽车|门口|街道"
+)
+
+
+def outfit_is_non_garment_text(outfit: str) -> bool:
+    """True when an outfit lock describes an action, motion, or scene with no garment."""
+    text = (outfit or "").strip()
+    if not text:
+        return False
+    if _GARMENT_OR_FABRIC_RE.search(text):
+        return False
+    return bool(_NON_GARMENT_ACTION_OR_SCENE_RE.search(text))
 
 
 def _outfit_is_held_prop(outfit: str) -> bool:
