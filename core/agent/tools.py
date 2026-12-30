@@ -5543,7 +5543,10 @@ _HANDWRITING_CUE = re.compile(
     r"(?:lines|text|words|letters|notes|characters)\b"
     r"|\b(?:small|unsteady|uneven|shaky)\s+(?:handwritten\s+)?(?:characters|letters|lines|handwriting)\b"
     r"|\b(?:scrawled|handwritten)\s+(?:heading|title|line|text|lettering)\b"
-    r"|\b(?:visible|written)\s+(?:letter|text|words|writing|handwriting)\b"
+    # "visible letter" can demand readable mail text; "written letter" after a hyphen
+    # (stranger-written letter) is a physical mail prop, not a handwriting cue.
+    r"|\bvisible\s+(?:letter|text|words|writing|handwriting)\b"
+    r"|(?<![\w-])written\s+(?:text|words|writing|handwriting)\b"
     r"|手写|笔迹|字迹|标题|一行[^。；;]{0,12}(?:字|手写)"
 )
 _FEMININE_GARMENT = re.compile(
@@ -5713,7 +5716,16 @@ _VISIBLE_WRITING_DEMAND = re.compile(
 )
 
 
+_POSE_KEEP_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:leans?(?:\s+back)?|leaning|sits?|sitting|seated|stands?|standing|"
+    r"lies|lying|kneels?|kneeling|walks?|walking|waits?|waiting|holds?|holding|"
+    r"resting|reaches?|reaching)\b"
+    r"|往.{0,8}一靠|靠|坐|站|躺|跪|走|等|拿|握|伸"
+)
+
+
 def _blank_paper_wording(text: str) -> str:
+    """Strip handwriting demands without deleting a person-pose clause that names a letter prop."""
     kept = []
     cream = _BLANK_CREAM_PAPER_CLOSEUP
     for clause in re.split(r"(?<=[.!?。！？;；])\s*", text or ""):
@@ -5723,6 +5735,12 @@ def _blank_paper_wording(text: str) -> str:
             kept.append(clause.strip())
             continue
         if _HANDWRITING_CUE.search(clause):
+            if _POSE_KEEP_CLAUSE_RE.search(clause) or _FULL_BODY_POSE.search(clause):
+                cleaned_clause = _HANDWRITING_CUE.sub(" ", clause)
+                cleaned_clause = re.sub(r"\s+", " ", cleaned_clause).strip(" ,;.-")
+                if cleaned_clause:
+                    kept.append(cleaned_clause)
+                continue
             continue
         kept.append(clause.strip())
     cleaned = " ".join(kept)
@@ -8431,21 +8449,30 @@ def _is_co_cast_young_narrator_row(state: AgentState, name: str, narrator: str) 
     blob = f"{row.name} {row.role}"
     if re.search(r"(?i)\b(?:mother|widow|parent|son|boy)\b|母亲|寡妇|妈妈|儿子|男孩", blob):
         return False
+    if not _YOUNG_NARRATOR_ROLE_RE.search(blob):
+        return False
+    if re.search(
+        r"(?i)(?:\bnarrator\b|\bletter[- ]?writer\b|"
+        r"\b(?:version|self|form)\s+of\s+(?:the\s+)?"
+        r"(?:(?:letter[- ]?)?writer|woman|unknown\s+woman|protagonist)\b|"
+        r"叙述者|写信人)",
+        row.role or "",
+    ):
+        return True
+    # Catalogued thirteen-year-old / schoolgirl self of the letter writer, e.g.
+    # 「十三岁的小女孩」 whose role is "the girl when she first met the novelist".
     return bool(
         re.search(
-            r"(?i)(?:\bnarrator\b|\bletter[- ]?writer\b|"
-            r"\b(?:version|self|form)\s+of\s+(?:the\s+)?"
-            r"(?:(?:letter[- ]?)?writer|woman|unknown\s+woman|protagonist)\b|"
-            r"叙述者|写信人)",
-            row.role or "",
+            r"(?i)(?:十三岁|第一次|初遇|初见|first\s+met|when\s+she\s+(?:first\s+)?met|"
+            r"schoolgirl|at\s+the\s+entrance|门口)",
+            blob,
         )
-        and _YOUNG_NARRATOR_ROLE_RE.search(blob)
     )
 
 
 _GENERIC_YOUTH_NARRATOR_PLACEHOLDER_RE = re.compile(
     r"(?i)^(?:the\s+)?(?:young\s+|teen(?:age)?\s+|little\s+)?(?:girl|schoolgirl|daughter)$"
-    r"|^女孩$|^少女$|^小女孩$"
+    r"|^女孩$|^少女$|^小女孩$|^十三岁的小女孩$|^13[- ]?year[- ]?old\s+girl$"
 )
 
 
@@ -10244,11 +10271,19 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
     if shot is None or not shot.people:
         return False
     action = f"{spec.action or ''} {shot.action or ''}"
+    bed_blob = " ".join(
+        part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
+    )
+    bed_child_scene = bool(_BED_CHILD_ACTION.search(bed_blob) or _BED_CHILD_ACTION.search(action))
     dropped: list[str] = []
     staged = [
         name
         for name in shot.people
-        if not _background_cast_label(name) and _person_visually_staged(state, spec, name, action)
+        if not _background_cast_label(name)
+        and (
+            _person_visually_staged(state, spec, name, action)
+            or (bed_child_scene and bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)))
+        )
     ]
     bed_child_bible = _bed_child_bible_name(state)
     for name in list(shot.people):
@@ -10260,9 +10295,8 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             or grounding.depicted_role(name, action, grounding._name_index(state)) == "offscreen"
         )
         unmentioned = bool(staged) and name not in staged
-        bed_child = bool(_BED_CHILD_ACTION.search(action)) and (
-            name == _bed_child_bible_name(state)
-            or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
+        bed_child = bed_child_scene and (
+            name == bed_child_bible or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
         )
         if bed_child:
             continue
@@ -10273,9 +10307,17 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             and name in planned_names
             and bed_child_bible
             and bed_child_bible in shot.people
-            and bool(_BED_CHILD_ACTION.search(action))
+            and bed_child_scene
         ):
             # The planned bereaved mother stays beside her dead child in bed.
+            continue
+        if (
+            name == narrator
+            and name in planned_names
+            and bed_child_scene
+            and any(re.search(r"儿子|男孩|child|boy|son", other, re.I) for other in shot.people)
+        ):
+            # Synthetic bed child ("boy") co-cast with the planned bereaved mother.
             continue
         if absent or unmentioned:
             dropped.append(name)
@@ -15150,14 +15192,17 @@ _SINGULAR_MOTHER_ACTION = re.compile(
     r"|母亲"
 )
 _BED_CHILD_ACTION = re.compile(
-    r"(?i)\b(?:dead\s+)?(?:boy|son)\b.{0,80}\b(?:lies?|lying|still|bed|white shirt|eyes closed)\b"
+    r"(?i)\b(?:dead\s+)?(?:boy|son)\b.{0,80}"
+    r"\b(?:lies?|lying|still|bed|white shirt|eyes closed|closed eyes)\b"
     r"|\b(?:boy|son)\s+lies\b"
     r"|\bchild'?s small cold hand\b"
     r"|\b(?:boy|child|son).{0,40}\bwhite shirt\b"
+    r"|\bchild'?s\s+(?:closed\s+)?eyes\b"
     r"|\bchild lies still\b"
     r"|\bnarrow bed\b"
-    r"|\beyes closed\b.{0,40}\bwhite shirt\b"
-    r"|\bwhite shirt\b.{0,40}\b(?:candles?|eyes closed)\b"
+    r"|\b(?:eyes closed|closed eyes)\b.{0,60}\bwhite shirt\b"
+    r"|\bwhite shirt\b.{0,60}"
+    r"\b(?:candles?|candlelight|eyes closed|closed eyes)\b"
     r"|男孩|儿子|儿童床|白衬衫"
 )
 _GRIEVING_MOTHER_SCENE = re.compile(
@@ -15394,6 +15439,14 @@ def _has_cross_generation_same_gender(people: dict[str, PanelPerson]) -> bool:
 
 def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     tokens = _camera_tokens(spec.shot)
+    # Four corner candles need a room-scale frame; even an explicit extreme close
+    # on the face cannot show candles at all four bed corners.
+    if _four_corner_candles_scene(spec):
+        angle = [token for token in tokens if token in _CAMERA_ANGLES]
+        extras = [
+            token for token in tokens if token not in _FRAMING_SIZES and token not in _CAMERA_ANGLES
+        ]
+        return ["wide", *angle, *extras]
     if _explicit_extreme_close_action(spec):
         angle = [token for token in tokens if token in _CAMERA_ANGLES]
         extras = [
@@ -15405,8 +15458,6 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     ):
         replacement = _promoted_shot_token(spec)
         return [replacement if token == "extreme_close" else token for token in tokens]
-    if ("medium" in tokens or "close" in tokens) and _four_corner_candles_scene(spec):
-        return ["wide" if token in {"medium", "close"} else token for token in tokens]
     if "close" in tokens and _full_posture_action(spec) and _wide_room_furniture_action(spec):
         return ["medium" if token == "close" else token for token in tokens]
     return tokens
@@ -16596,8 +16647,10 @@ def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecisio
 
 
 _SETTING_ACTION_DRIFT_RE = re.compile(
-    r"(?i)\b(?:cigars?|cigarettes?|smok\w*|lights?|lit|picks? up|retriev\w*|"
-    r"reaches for|then)\b|雪茄|香烟|点上|拿过来"
+    r"(?i)\b(?:cigars?|cigarettes?|smok\w*|picks? up|retriev\w*|reaches for|then)\b"
+    r"|\blights?(?:\s+(?:a\s+|the\s+)?(?:cigar|cigarette|pipe|candle|lamp|match))\b"
+    r"|(?<![\w-])lit\s+(?:cigar|cigarette|pipe|candle|lamp|match)\b"
+    r"|雪茄|香烟|点上|拿过来"
 )
 
 

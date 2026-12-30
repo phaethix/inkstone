@@ -4938,8 +4938,17 @@ def retain_counted_props(shot: ShotDecision) -> None:
     """Keep cited counted props that blocking or a rewrite dropped from the view."""
     framed = f"{shot.action} {shot.setting}".casefold()
     extras = []
+    # Narrative next-beat clauses (lighting a cigar, picking up the letter) are
+    # not setting props even when they contain a counted noun.
+    action_drift = re.compile(
+        r"(?i)\b(?:cigars?|cigarettes?|smok\w*|picks? up|retriev\w*|reaches for|then)\b"
+        r"|\blights?(?:\s+(?:a\s+|the\s+)?(?:cigar|cigarette|pipe|candle|lamp|match))\b"
+        r"|雪茄|香烟|点上|拿过来"
+    )
     for clause in re.split(r"[.;。；\n]", shot.source_beat or ""):
         clause = clause.strip(" ,，")
+        if not clause or action_drift.search(clause):
+            continue
         props = counted_prop_phrases(clause)
         if not props or any(prop.casefold() in framed for prop in props):
             continue

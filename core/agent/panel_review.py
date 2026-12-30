@@ -1149,7 +1149,17 @@ def inventory_issues(
                 and observed_norm != person_norm
                 and not elderly_ok
             ):
-                if not tween_stages_compatible(person, observed_stage, peers, action=shot_action):
+                tween_ok = tween_stages_compatible(
+                    person, observed_stage, peers, action=shot_action
+                )
+                age_band = _age_range(str(observation.apparent_age))
+                tween_age_ok = bool(
+                    person.stage in YOUNG
+                    and observed_norm == "adult"
+                    and age_band
+                    and any(age in _TWEEN_AGES for age in range(age_band[0], age_band[1] + 1))
+                )
+                if not tween_ok and not tween_age_ok:
                     if conflict != "stage":
                         categories.add("stage_unconfirmed")
                     issues.append(f"{name}: stage not confirmed")
@@ -1501,7 +1511,17 @@ def appearance_conflict(
             return "stage"
         return ""
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
-        if not tween_stages_compatible(person, stage, peers, action=action):
+        if tween_stages_compatible(person, stage, peers, action=action):
+            pass
+        elif (
+            person.stage in YOUNG
+            and stage == "adult"
+            and ages
+            and any(age in _TWEEN_AGES for age in range(ages[0], ages[1] + 1))
+        ):
+            # Reviewer may label a 13–15 subject "adult" while the age band is still tween.
+            pass
+        else:
             return "stage"
     if ages:
         low, high = ages
