@@ -898,6 +898,20 @@ _LETTER_AUTHOR_RE = re.compile(
     r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
     r"|(?i:\bwrites the letters?\b)"
 )
+_DIRECT_LETTER_AUTHOR_RE = re.compile(
+    r"信(?:件)?的作者"
+    r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?(?:anonymous\s+)?letters?\b)"
+    r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
+)
+
+
+def _matches_letter_author(raw: str, stripped: str) -> bool:
+    """Match letter-author wording on own identity without possessive owner leakage."""
+    return bool(
+        _LETTER_AUTHOR_RE.search(stripped or "") or _DIRECT_LETTER_AUTHOR_RE.search(raw or "")
+    )
+
+
 _ENGLISH_NARRATOR_WRITER_NAMES = frozenset(
     {
         "the stranger woman",
@@ -947,6 +961,8 @@ _CHILD_FUNCTION_MARKERS = (
     "daughter",
     "儿子",
     "女儿",
+    "独子",
+    "独女",
 )
 _LOVE_INTEREST_MARKERS = ("情人", "lover", "love interest", "被爱")
 _PROTAGONIST_MARKERS = ("protagonist", "主角", "novelist", "小说家", "作家")
@@ -1401,9 +1417,9 @@ def _infer_narrative_function_from_markers(
     ):
         return "parent"
     if (
-        _LETTER_AUTHOR_RE.search(name or "")
-        or _LETTER_AUTHOR_RE.search(role or "")
-        or _LETTER_AUTHOR_RE.search(alias_blob)
+        _matches_letter_author(name or "", name_blob)
+        or _matches_letter_author(role or "", role_blob)
+        or _matches_letter_author(alias_blob, strip_possessive_mentions(alias_blob))
     ):
         return "letter_writer"
     if _blob_has_marker(name_blob, _LETTER_WRITER_MARKERS):
@@ -1783,8 +1799,8 @@ def singleton_narrator_identity(
         narrator_variant_name(name)
         or youth_narrator_clone_identity(name=name, role=role, aliases=aliases)
         or _narrator_alias_identity(name=name, aliases=aliases)
-        or _LETTER_AUTHOR_RE.search(role or "")
-        or _LETTER_AUTHOR_RE.search(name or "")
+        or _matches_letter_author(role or "", strip_possessive_mentions(role or ""))
+        or _matches_letter_author(name or "", strip_possessive_mentions(name or ""))
         or function in _SINGLETON_NARRATOR_FUNCTIONS
     )
     if _mother_identity_row(name, role) and not narrator_markers:

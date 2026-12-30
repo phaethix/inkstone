@@ -98,14 +98,17 @@ def camera_view(shot: ShotDecision) -> ShotDecision:
         and not (p.focus or p.face or p.hair or p.outfit)
     }
     drop_people = groups | bg_groups
-    updates = {
-        "action": _single_scene(shot.action, groups),
-        "setting": _single_scene(shot.setting, groups),
-    }
+    copied = shot.model_copy(deep=True)
+    copied.action = _single_scene(copied.action, groups)
+    copied.setting = _single_scene(copied.setting, groups)
     if drop_people:
         for field in ("people", "person_evidence", "evidence", "look_spans"):
-            updates[field] = {k: v for k, v in getattr(shot, field).items() if k not in drop_people}
-    return shot.model_copy(update=updates)
+            setattr(
+                copied,
+                field,
+                {k: v for k, v in getattr(copied, field).items() if k not in drop_people},
+            )
+    return copied
 
 
 _STAGE_SUFFIX = re.compile(r"@(?:child|teen|adult|elder|\d+)$", re.I)

@@ -1734,7 +1734,10 @@ def _adult_narrator_identity(state: AgentState, name: str) -> bool:
     row = bible_row(state, name)
     function = (row.narrative_function if row is not None else "") or ""
     folded = (name or "").strip().casefold()
-    if re.search(r"(?i)\b(?:teen|child|girl|boy)\b|十三|女孩|少女|瘦小的女儿", name or ""):
+    if re.search(
+        r"(?i)\b(?:teen|child|girl|boy|son|daughter)\b|十三|女孩|男孩|少女|少年|儿子|女儿|孩子|独子|独女|瘦小的女儿",
+        name or "",
+    ):
         if folded not in {"the narrator girl", "narrator girl"}:
             return False
     if folded in {
@@ -1785,7 +1788,7 @@ def _row_is_young(state: AgentState, name: str) -> bool:
         if part
     )
     if re.search(
-        r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿|"
+        r"(?i)\b(?:child|teen|girl|boy|son|daughter|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿|孩子|独子|独女|"
         r"13\s*[–-]\s*15|age\s*1[3-5]",
         own or blob,
     ):
