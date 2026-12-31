@@ -397,6 +397,13 @@ _SUPPORTING_FIGURE_LABELS = (
     (re.compile(r"(?i)\bservants?\b|仆人"), "servants"),
     (re.compile(r"(?i)\bworkers?\b|工人|搬家工人"), "workers"),
     (re.compile(r"(?i)\bmovers?\b|搬运夫"), "movers"),
+    (
+        re.compile(
+            r"(?i)\b(?:police(?:men|man|\s+officers?)?|officers?|constables?|gendarmes?|bailiffs?)\b|警察|警官|警员|巡警"
+        ),
+        "police",
+    ),
+    (re.compile(r"(?i)\b(?:guards?|soldiers?)\b|守卫|卫兵|士兵"), "guards"),
     (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
     (re.compile(r"(?i)\bbystanders?\b"), "bystanders"),
     (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
@@ -405,15 +412,17 @@ _SUPPORTING_FIGURE_NOUN = re.compile(
     r"(?i)\b(?:university students?|schoolgirls?|schoolboys?|schoolmates?|classmates?|students?|"
     r"young man|young woman|friends?|companions?|peers?|colleagues?|acquaintances?|"
     r"guests?|visitors?|neighbou?rs?|drivers?|waiters?|porters?|servants?|attendants?|"
-    r"workers?|movers?|passers[- ]?by|bystanders?|onlookers?|pedestrians?|commuters?|"
+    r"workers?|movers?|police(?:men|man|\s+officers?)?|officers?|constables?|guards?|gendarmes?|soldiers?|"
+    r"passers[- ]?by|bystanders?|onlookers?|pedestrians?|commuters?|"
     r"strangers?|crowd|unnamed|unknown|anonymous)\b"
-    r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|路人|人群|同伴"
+    r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|警察|警官|警员|巡警|守卫|卫兵|路人|人群|同伴"
 )
 _GENERIC_UNNAMED_ROLE_RE = re.compile(
     r"(?i)^(?:(?:the|a|an|her|his|their|other|second|third|another|nearby|background|"
     r"unnamed|unknown|anonymous|young|female|male|teen(?:age)?|fellow)\s+)*"
     r"(?:schoolmate|classmate|schoolgirl|schoolboy|student|friend|companion|peer|"
-    r"mover|worker|passer[- ]?by|bystander|onlooker|pedestrian|neighbor|neighbour|"
+    r"mover|worker|police|policeman|policemen|officer|constable|guard|gendarme|soldier|"
+    r"passer[- ]?by|bystander|onlooker|pedestrian|neighbor|neighbour|"
     r"guest|visitor|servant|driver|waiter|porter|stranger|girl|boy|woman|man|"
     r"teen|teenager|youth|person|figure|extra)s?$"
 )
@@ -421,9 +430,9 @@ _AUTHORIZED_SUPPORTING_DEFECT = re.compile(
     r"(?i)\b(?:(?:unrequested|extra|unauthorized)\s+foreground|focal figure|"
     r"schoolmate|classmate|schoolgirl|student|"
     r"university student|young man|young woman|friend|companion|guest|visitor|"
-    r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|bystander|crowd|"
+    r"neighbou?r|driver|waiter|porter|servant|worker|mover|police(?:man|men|\s+officer)?|officer|constable|guard|passerby|bystander|crowd|"
     r"unconfirmed cast|visible inventory does not confirm)\b"
-    r"|同学|学生|大学生|年轻人"
+    r"|同学|学生|大学生|年轻人|警察|警官|警员|守卫"
 )
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
 _HANDS_ONLY_SHOT = re.compile(

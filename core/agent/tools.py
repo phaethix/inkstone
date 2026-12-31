@@ -93,6 +93,12 @@ from core.agent.panel_review import (
 )
 from core.agent.panel_scene import _COLLECTIVE, _single_scene, camera_view, drawing_references
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
+from core.agent.render_contract import (
+    WRITTEN_UNREADABLE_INK_RULE,
+    PanelContract,
+    build_panel_contract,
+    is_solo_corridor,
+)
 from core.agent.scene_evidence import (
     local_scene_look,
     look_statement,
@@ -2921,9 +2927,36 @@ def _opened_handwritten_letter_page(spec: PagePanelSpec) -> bool:
 
 
 def _ink_page_rule(spec: PagePanelSpec) -> str:
-    if _opened_handwritten_letter_page(spec):
-        return _ABSTRACT_INK_RULE
-    return _INK_SCRIPT_RULE
+    del spec
+    return WRITTEN_UNREADABLE_INK_RULE
+
+
+def _panel_contract(
+    state: AgentState | None,
+    spec: PagePanelSpec,
+    shot: ShotDecision | None = None,
+    *,
+    note: str = "",
+    rendered_setting: str = "",
+    rendered_action: str = "",
+) -> PanelContract:
+    """Single-source-of-truth PanelContract builder shared by draw and review."""
+    return build_panel_contract(
+        state,
+        spec,
+        shot,
+        note=note,
+        camera_tokens=_effective_camera_tokens(spec),
+        rendered_setting=rendered_setting,
+        rendered_action=rendered_action,
+        wide_or_establishing=_wide_or_establishing(spec),
+        blank_mode=_blank_paper_mode(spec, note),
+        written_page_closeup=_written_letter_page_closeup(spec),
+        unlettered_closeup=_unlettered_paper_closeup(spec, note),
+        written_letter_shot=_written_letter_shot(spec, note),
+        handwritten_ink_page=_handwritten_ink_page(spec, note),
+        newspaper_page=_newspaper_print_page(spec, note),
+    )
 
 
 def _blank_envelope_panel(spec: PagePanelSpec, note: str = "") -> bool:
@@ -2945,35 +2978,37 @@ def _blank_envelope_panel(spec: PagePanelSpec, note: str = "") -> bool:
     return bool(re.search(r"(?i)\benvelopes?\b|信封", text))
 
 
-def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") -> str:
+def _exclusive_paper_prompt(
+    prompt: str,
+    spec: PagePanelSpec,
+    note: str = "",
+    *,
+    contract: PanelContract | None = None,
+) -> str:
     """Blank-paper, cursive-ink, and newspaper clauses never share one prompt."""
     text = prompt or ""
-    ink = _handwritten_ink_page(spec, note)
-    blank = _blank_paper_mode(spec, note)
-    newspaper = _newspaper_print_page(spec, note)
-    if ink:
-        text = text.replace(_PRINT_RULE, "")
-        text = re.sub(
-            r"(?i)completely blank, unmarked paper[^.]*",
-            "",
-            text,
-        )
-        if _written_letter_page_closeup(spec):
-            text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
-            text = re.sub(
-                r"(?i)\bblank\b[^.]*?(?:zero handwriting|zero ink lines)[^.]*\.?", " ", text
-            )
-            text = re.sub(r"(?i)\bzero handwriting\b,?|\bzero ink lines\b,?", " ", text)
-            if _WRITTEN_PAGE_INK_RULE not in text:
-                text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
-    elif blank:
-        text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
-        text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
-        text = _collapse_blank_paper_clauses(text)
-    elif newspaper:
+    resolved = contract or _panel_contract(None, spec, spec.shot_decision, note=note)
+    if resolved.is_written_paper:
         text = text.replace(_PRINT_RULE, "")
         text = text.replace(_INK_SCRIPT_RULE, "")
         text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
+        text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
+        text = re.sub(r"(?i)\bblank\b[^.]*?(?:zero handwriting|zero ink lines)[^.]*\.?", " ", text)
+        text = re.sub(r"(?i)\bzero handwriting\b,?|\bzero ink lines\b,?", " ", text)
+        if resolved.paper_surface == "written_ink_page" and _WRITTEN_PAGE_INK_RULE not in text:
+            text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
+    elif resolved.is_blank_paper:
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
+        text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
+        text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
+        text = _collapse_blank_paper_clauses(text)
+    elif resolved.is_newspaper:
+        text = text.replace(_PRINT_RULE, "")
+        text = text.replace(_INK_SCRIPT_RULE, "")
+        text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
+        text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
         text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
         text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
         if _NEWSPAPER_RULE not in text:
@@ -2983,6 +3018,7 @@ def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") ->
     else:
         text = text.replace(_INK_SCRIPT_RULE, "")
         text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
         text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
         if not _shot_has_paper_prop(spec, note) and "Correction:" not in text:
             text = text.replace(_PRINT_RULE, "")
@@ -14416,6 +14452,7 @@ def _prompt_requests_decorative_cursive(spec: PagePanelSpec, prompt: str = "") -
         _handwritten_ink_page(spec)
         or _letter_page_closeup(spec)
         or _INK_SCRIPT_RULE in (prompt or "")
+        or WRITTEN_UNREADABLE_INK_RULE in (prompt or "")
         or _SCRIPT_RULE in (prompt or "")
         or "faint unreadable texture" in blob.casefold()
         or re.search(
@@ -16839,18 +16876,7 @@ _FLOOR_POSE_RE = re.compile(
 
 def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """One staged person alone in a corridor or hallway, with nobody else described."""
-    if len(shot.people) != 1:
-        return False
-    place = f"{spec.setting_ref or ''} {shot.setting or ''} {spec.action or ''} {shot.action or ''}"
-    if not re.search(r"(?i)\b(?:corridor|hallway|hall|landing|stairwell)\b|走廊|门道|楼道", place):
-        return False
-    action = f"{spec.action or ''} {shot.action or ''}"
-    if action_supporting_figures(action) or action_background_extras(action):
-        return False
-    return not re.search(
-        r"(?i)\b(?:figures?|silhouettes?|passers?|someone|somebody|people|crowd)\b|人影|身影",
-        action,
-    )
+    return is_solo_corridor(spec, shot)
 
 
 def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
@@ -17728,9 +17754,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             identities.append(identity)
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
-    drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
-    ink_page = _handwritten_ink_page(spec)
-    newspaper = _newspaper_print_page(spec)
+    contract = _panel_contract(state, spec, shot)
+    drawn_action, drawn_setting, _ = _drawn_surface(spec, shot)
+    blank = contract.is_blank_paper
+    ink_page = contract.is_written_paper
+    newspaper = contract.is_newspaper
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
@@ -18101,61 +18129,26 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts = [part for part in parts if part]
         if _WRITTEN_PAGE_INK_RULE not in parts:
             parts.append(_WRITTEN_PAGE_INK_RULE)
-    prompt_blob = " ".join(parts)
-    bed_blob = (
-        f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
-        f"{shot.setting or ''} {prompt_blob}"
+    final_contract = _panel_contract(
+        state, spec, shot, rendered_setting=setting, rendered_action=action
     )
-    bed_occupant = bool(
-        re.search(
-            r"(?i)\b(?:lies|lying|lay)\b.{0,48}\b(?:bed|deathbed)\b|"
-            r"\b(?:bed|deathbed)\b.{0,48}\b(?:lies|lying)\b|"
-            r"\beyes closed\b.{0,48}\bwhite shirt\b|"
-            r"\bwhite shirt\b.{0,48}\b(?:candles?|eyes closed)\b"
-            r"|躺在.{0,16}床|儿童床",
-            bed_blob,
-        )
-        and (
-            any(
-                (person.stage or "") == "child"
-                or bool(re.search(r"儿子|男孩|boy|child|son", name, re.I))
-                for name, person in shot.people.items()
-            )
-            or bool(_BED_CHILD_ACTION.search(bed_blob))
-        )
-    )
-    scene_blob = (
-        f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
-        f"{shot.setting or ''} {setting} {action}"
-    )
-    if (
-        len(shot.people) == 1
-        and _BED_SCENE.search(scene_blob)
-        and _EMPTY_BED_RULE not in parts
-        and not bed_occupant
-        and not re.search(r"(?i)\bcamp beds?\b|行军床", f"{spec.action or ''} {shot.action or ''}")
-    ):
-        bed_text = (
-            f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} {shot.setting or ''}"
-        )
-        if re.search(r"(?i)\b(?:narrow|single|small|wooden)\s+bed\b|\bbed\b", bed_text) and (
-            _wide_or_establishing(spec)
-            or re.search(r"(?i)\b(?:stretches past|past a|past the)\b", bed_text)
-        ):
-            parts.append(_VISIBLE_EMPTY_BED_RULE)
-        else:
-            parts.append(_EMPTY_BED_RULE)
+    if final_contract.bed_state == "empty_visible" and _VISIBLE_EMPTY_BED_RULE not in parts:
+        parts.append(_VISIBLE_EMPTY_BED_RULE)
+    elif final_contract.bed_state == "empty_or_out_of_view" and _EMPTY_BED_RULE not in parts:
+        parts.append(_EMPTY_BED_RULE)
     if _barefoot_action(f"{spec.action or ''} {shot.action or ''} {action}") and (
         _BAREFOOT_RULE not in parts
     ):
         parts.append(_BAREFOOT_RULE)
     if _modest_floor_pose(state, spec, shot):
         parts.append(_MODEST_FLOOR_RULE)
-    if _solo_corridor_shot(spec, shot) and _SOLO_CORRIDOR_RULE not in parts:
+    if final_contract.solo_corridor and _SOLO_CORRIDOR_RULE not in parts:
         parts.append(_SOLO_CORRIDOR_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     final = _finalize_t2i_prompt(
-        _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec))
+        _collapse_blank_paper_clauses(
+            _exclusive_paper_prompt(". ".join(parts), spec, contract=final_contract)
+        )
     )
     if _stale_blank_paper_clause(spec):
         final = _strip_stale_blank_paper(final)
@@ -18394,9 +18387,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     action = _strip_outfit_phrases(action, forbidden_outfits)
     clean_note = _strip_outfit_phrases(clean_note, forbidden_outfits)
     writing = _depicts_writing(spec)
-    blank_paper = _blank_paper_mode(spec, note)
-    ink_page = _handwritten_ink_page(spec, note)
-    newspaper = _newspaper_print_page(spec, note)
+    contract = _panel_contract(state, spec, spec.shot_decision, note=note)
+    blank_paper = contract.is_blank_paper
+    ink_page = contract.is_written_paper
+    newspaper = contract.is_newspaper
     # A prop the panel says is blank is not a place for decorative marks.
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
@@ -18464,7 +18458,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     parts.append(suffix)
     return _enforce_extreme_closeup_prompt(
         _finalize_t2i_prompt(
-            _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec, note))
+            _collapse_blank_paper_clauses(
+                _exclusive_paper_prompt(". ".join(parts), spec, note, contract=contract)
+            )
         ),
         spec,
     )
@@ -22743,7 +22739,9 @@ async def _compare_art(
             report.visible_action = synthesized
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
-    drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
+    contract = _panel_contract(state, spec, camera)
+    drawn_action, drawn_setting, _ = _drawn_surface(spec, camera)
+    blank = contract.is_blank_paper
     if not _cigar_belongs(spec):
         drawn_action = _strip_unplanned_cigar(drawn_action, "")
     if blank:
@@ -22752,10 +22750,6 @@ async def _compare_art(
     camera.action = drawn_action
     camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
-    if not _unlettered_paper_closeup(spec) and (
-        _written_letter_shot(spec) or _handwritten_ink_page(spec)
-    ):
-        blank = False
     camera.blank_paper = blank
     _sync_sportswear_outfit(spec, camera)
     inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
@@ -22769,9 +22763,7 @@ async def _compare_art(
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
     )
-    if not _unlettered_paper_closeup(spec) and (
-        _written_letter_shot(spec) or _handwritten_ink_page(spec)
-    ):
+    if contract.is_written_paper:
         inspection.defects = [
             defect
             for defect in inspection.defects
