@@ -1950,21 +1950,51 @@ _PLACEHOLDER_VISUAL_FULL_RE = re.compile(
 )
 _PLACEHOLDER_VISUAL_META_RE = re.compile(
     r"(?i)\b(?:no explicit(?:\s+source)? description|no\s+(?:new\s+)?description(?:\s+given)?|"
-    r"no\s+(?:explicit\s+|stated\s+|specific\s+)?(?:outfit|wardrobe|clothing|attire|garment|hair|face|facial|appearance|visual|color|cut|style)"
-    r"\s+(?:details?|specifics?|description|notes?|info)(?:\s+(?:stated|specified|described|mentioned|given))?|"
-    r"no\s+(?:outfit|wardrobe|clothing|attire|garment|hair|face|appearance|visual\s+details?)"
-    r"\s+(?:stated|specified|described|mentioned|given)|"
-    r"no\s+(?:stated|specified|described|mentioned|given)\s+"
-    r"(?:outfit|wardrobe|clothing|attire|garment|hair|face|facial|appearance|visual|color|cut|style|details?|specifics?)"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|stated|separate|special|definite|"
+    r"fixed|certain|new|further|additional)?\s*"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|facial|"
+    r"appearance|visual|color|cut|style)"
+    r"\s+(?:details?|specifics?|description|notes?|info)"
+    r"(?:\s+(?:stated|specified|described|mentioned|given|noted|provided))?|"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|stated|separate|special|definite|"
+    r"fixed|certain|new|further|additional)?\s*"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|"
+    r"appearance|visual\s+details?)"
+    r"\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|separate|special|definite|fixed|certain)\s+"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress)|"
+    r"no\s+(?:stated|specified|described|mentioned|given|noted|provided)\s+"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|facial|"
+    r"appearance|visual|color|cut|style|details?|specifics?)"
     r"(?:\s+(?:details?|specifics?|description))?|"
-    r"(?:outfit|wardrobe|clothing|attire|garment|hair|face|appearance|color|cut|style|details?|specifics?)"
-    r"\s+(?:is\s+|are\s+)?(?:not\s+(?:stated|specified|described|mentioned|given)|unknown|unspecified|unmentioned)|"
-    r"left empty|not specified|not described|not mentioned|not given|unmentioned|"
-    r"unspecified|not stated|unknown(?:\s+at\s+(?:the\s+)?time\s+of\s+death)?|"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|appearance|"
+    r"color|cut|style|details?|specifics?)"
+    r"\s+(?:is\s+|are\s+)?(?:not\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"unknown|unspecified|unmentioned)|"
+    r"none\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"left empty|"
+    r"not\s+(?:further\s+)?(?:specified|described|mentioned|given|stated|noted|provided)|"
+    r"unmentioned|unspecified|unknown(?:\s+at\s+(?:the\s+)?time\s+of\s+death)?|"
     r"(?:the\s+)?(?:source|text|passage|story)\s+(?:is\s+)?silent|"
     r"at\s+(?:the\s+)?time\s+of\s+death|same as above|"
     r"as above|see above|ditto)\b"
-    r"|未详述|未描述|留空|不详|同上|如上"
+    r"|未描述(?:服装|衣着|着装)?|未指定(?:服装|衣着|着装)?|未提及(?:服装|衣着|着装)?|"
+    r"未给出(?:服装|衣着|着装)?|未说明(?:服装|衣着|着装)?|无明确(?:服装|衣着|着装)|"
+    r"没有(?:具体|明确|特定)(?:服装|衣着|着装)|无特定(?:服装|衣着|着装)|无服装描述|"
+    r"(?:服装|衣着|着装)(?:未描述|未指定|未提及|未详述|未详|不详)|"
+    r"未详述|留空|不详|同上|如上"
+)
+_PLACEHOLDER_SCOPE_QUALIFIER_RE = re.compile(
+    r"(?i)\b(?:"
+    r"for\s+(?:the\s+|this\s+|that\s+)?(?:[\w@'-]+\s+){0,4}"
+    r"(?:stage|scene|panel|chapter|age|moment|era|period|timeline|part|section|"
+    r"boy|girl|woman|man|child|teen|adult|elder)\b|"
+    r"for\s+age[- ]?\d+(?:\s+[\w'-]+)?\b|"
+    r"in\s+(?:the\s+|this\s+|that\s+)?(?:source|text|passage|story|chapter|"
+    r"scene|panel|novel|book)(?:\s+\d+)?\b|"
+    r"at\s+(?:the\s+|this\s+|that\s+)?(?:stage|age(?:\s+\d+)?|moment|time|point)\b|"
+    r"source|untouched|here|yet|either|further"
+    r")\b"
 )
 
 
@@ -1980,11 +2010,30 @@ def is_placeholder_visual_text(text: str | None) -> bool:
         "describes" in folded or "not the" in folded
     ):
         return True
+    had_meta = bool(_PLACEHOLDER_VISUAL_META_RE.search(raw))
     leftover = _PLACEHOLDER_VISUAL_META_RE.sub(" ", raw)
-    leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
-    leftover = re.sub(r"(?i)\buntouched\b", " ", leftover)
+    if had_meta:
+        leftover = _PLACEHOLDER_SCOPE_QUALIFIER_RE.sub(" ", leftover)
+    else:
+        leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
+        leftover = re.sub(r"(?i)\buntouched\b", " ", leftover)
     leftover = re.sub(r"[\s\(\)\[\]（）:：,，.;；-]+", "", leftover)
     return not leftover
+
+
+def is_placeholder_outfit(value: str | None) -> bool:
+    """Canonical check: True when an outfit is empty, a meta-placeholder, or non-garment prose."""
+    text = (value or "").strip()
+    if not text:
+        return True
+    return is_placeholder_visual_text(text) or outfit_is_non_garment_text(text)
+
+
+def canonical_outfit(value: str | None) -> str:
+    """Normalize placeholder/unspecified/non-garment outfits to '' (unspecified)."""
+    if is_placeholder_outfit(value):
+        return ""
+    return (value or "").strip()
 
 
 _PLACEHOLDER_CHARACTER_NAMES = frozenset(

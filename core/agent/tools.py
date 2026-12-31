@@ -97,6 +97,9 @@ from core.agent.render_contract import (
     WRITTEN_UNREADABLE_INK_RULE,
     PanelContract,
     build_panel_contract,
+    canonical_outfit,
+    depicted_cast_names,
+    is_placeholder_outfit,
     is_reading_written_letter,
     is_solo_corridor,
     resolve_canonical_setting,
@@ -192,7 +195,6 @@ from core.comic.visual_bible import (
     normalize_face_lock,
     outfit_has_modern_tokens,
     outfit_is_hair_description,
-    outfit_is_non_garment_text,
     outfit_violates_era,
     repair_look_prose,
     repair_outfit_lock,
@@ -3479,7 +3481,7 @@ def _is_placeholder_lock(value: str | None) -> bool:
 
 def _is_invalid_outfit_lock(value: str | None) -> bool:
     """An empty, placeholder, or non-garment action/scene phrase is not an outfit lock."""
-    return _is_placeholder_lock(value) or outfit_is_non_garment_text(value or "")
+    return is_placeholder_outfit(value)
 
 
 _YOUNG_ROLE_IDENTITY_RE = re.compile(
@@ -17678,6 +17680,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         raise ValueError(f"{spec.panel_id}: no confirmed source moment; replan the panel")
     _sync_shot_framing(state, spec)
     shot = camera_view(spec.shot_decision or shot)
+    depicted = set(depicted_cast_names(spec, shot, state=state))
+    if depicted != set(shot.people):
+        shot = shot.model_copy(
+            update={"people": {k: v for k, v in shot.people.items() if k in depicted}}
+        )
     tags, neutral = drawing_references(state, shot)
     planned_action = _strip_speech_bubble_clauses(neutral(spec.action) or spec.action)
     visible_action = _strip_speech_bubble_clauses(
@@ -18706,21 +18713,19 @@ def _look_lock_issues(
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         if european and _WRONG_CULTURE_GARMENT.search(observed_garments):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
-        raw_outfit = person.outfit or ""
+        raw_outfit = canonical_outfit(person.outfit)
         bible_outfit = ""
         if row:
-            bible_outfit = next(
-                (
-                    value
-                    for value in (row.stage_outfits or {}).values()
-                    if value and not _is_placeholder_lock(value)
-                ),
-                "",
-            ) or (row.outfit_lock or "")
-        placeholder_stated = (
-            _is_placeholder_lock(raw_outfit)
-            or (not raw_outfit.strip() and _is_placeholder_lock(bible_outfit))
-            or (not raw_outfit.strip() and not (bible_outfit or "").strip())
+            bible_outfit = _timed_lock(
+                row.stage_outfits,
+                row.outfit_lock,
+                person,
+                shared=person.stage not in YOUNG,
+            )
+            if not bible_outfit and not (row.stage_outfits or {}):
+                bible_outfit = row.outfit_lock or ""
+        placeholder_stated = is_placeholder_outfit(raw_outfit) and is_placeholder_outfit(
+            bible_outfit
         )
         anchored = _with_bible_anchors(
             state,

@@ -23,6 +23,7 @@ from core.agent.panel_review import (
     action_supporting_figures,
     staged_figure_count,
 )
+from core.agent.panel_scene import camera_view
 from core.agent.state import AgentState
 from core.agent.unlettered import (
     handwritten_marks,
@@ -30,7 +31,9 @@ from core.agent.unlettered import (
     unquoted,
     visible_written_stationery,
 )
-from core.schemas import PagePanelSpec, ShotDecision
+from core.comic.visual_bible import canonical_outfit as canonical_outfit
+from core.comic.visual_bible import is_placeholder_outfit as is_placeholder_outfit
+from core.schemas import PagePanelSpec, PanelPerson, ShotDecision
 
 PaperSurface = Literal[
     "none",
@@ -238,32 +241,162 @@ def resolve_canonical_setting(spec: PagePanelSpec, shot: ShotDecision | None) ->
     return (spec.setting_ref or "").strip()
 
 
+_SUBCLAUSE_SPLIT_RE = re.compile(
+    r"(?i)[;；。.!?]+|(?:,\s*(?:and|while|whereas|but)\s+)|[，,]\s*(?:而|但|同时)?"
+)
+_OFF_FRAME_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:(?:just\s+)?outside\s+(?:the\s+|of\s+)?frame|"
+    r"(?:just\s+)?out\s+of\s+frame|"
+    r"off[- ]?frame|off[- ]?screen|offscreen|off-panel|not\s+in\s+frame|"
+    r"not\s+yet\s+visible|not\s+visible|absent\s+from\s+(?:the\s+)?(?:frame|shot|panel)|"
+    r"remains?\s+off-panel|does\s+not\s+appear|never\s+appears?)\b"
+    r"|画面外|不在画面|不出镜|未出镜|未露面"
+)
+
+
+def _person_mention_labels(
+    name: str,
+    *,
+    person: PanelPerson | None = None,
+    state: AgentState | None = None,
+) -> tuple[str, ...]:
+    labels: list[str] = []
+    for raw in (name, person.label if person is not None else ""):
+        clean = (raw or "").split("@", 1)[0].strip()
+        if clean and clean not in labels:
+            labels.append(clean)
+    if state is not None:
+        row = state.bible.get(name)
+        if row is not None:
+            for alias in row.aliases:
+                clean = (alias or "").split("@", 1)[0].strip()
+                if clean and len(clean) >= 2 and clean not in labels:
+                    labels.append(clean)
+    return tuple(labels)
+
+
+def _label_matches_text(label: str, text: str) -> bool:
+    if not label or not text:
+        return False
+    if label.isascii():
+        return bool(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text, re.I))
+    return label in text
+
+
+def is_person_off_frame(
+    name: str,
+    action_text: str,
+    *,
+    person: PanelPerson | None = None,
+    state: AgentState | None = None,
+) -> bool:
+    """True when every mention of name in action_text places them off-frame."""
+    if person is not None:
+        if person.action_only:
+            return True
+        if (person.depicted_role or "").strip().lower() == "offscreen":
+            return True
+    blob = (action_text or "").strip()
+    if not blob:
+        return False
+    labels = _person_mention_labels(name, person=person, state=state)
+    if not labels:
+        return False
+    subclauses = [seg.strip() for seg in _SUBCLAUSE_SPLIT_RE.split(blob) if seg.strip()]
+    matched_clauses = [
+        clause for clause in subclauses if any(_label_matches_text(lbl, clause) for lbl in labels)
+    ]
+    if not matched_clauses:
+        return False
+    return all(bool(_OFF_FRAME_CLAUSE_RE.search(clause)) for clause in matched_clauses)
+
+
+def depicted_cast_names(
+    spec: PagePanelSpec,
+    shot: ShotDecision | None,
+    *,
+    state: AgentState | None = None,
+) -> tuple[str, ...]:
+    """Canonical depicted cast names, excluding off-frame/offscreen/action_only people."""
+    if shot is None or not shot.people:
+        return ()
+    view = camera_view(shot)
+    action_text = " ".join(filter(None, (spec.action, view.action)))
+    kept: list[str] = []
+    for name, person in view.people.items():
+        if is_person_off_frame(name, action_text, person=person, state=state):
+            continue
+        kept.append(name)
+    return tuple(kept)
+
+
+def _filter_cast_covered_roles(
+    roles: tuple[str, ...],
+    cast_names: tuple[str, ...],
+    shot: ShotDecision | None,
+) -> tuple[str, ...]:
+    """Drop supporting/background role labels already represented by a depicted cast member."""
+    if not roles or not cast_names:
+        return roles
+    cast_labels: list[str] = []
+    for name in cast_names:
+        bare = (name or "").split("@", 1)[0].strip()
+        if bare:
+            cast_labels.append(bare)
+        if shot is not None and name in shot.people:
+            lbl = (shot.people[name].label or "").split("@", 1)[0].strip()
+            if lbl and lbl not in cast_labels:
+                cast_labels.append(lbl)
+    if not cast_labels:
+        return roles
+    covered = set(_split_roles(action_supporting_figures(*cast_labels))) | set(
+        _split_roles(action_background_extras(*cast_labels))
+    )
+    if not covered:
+        return roles
+    return tuple(role for role in roles if role not in covered)
+
+
 def is_solo_corridor(
     spec: PagePanelSpec,
     shot: ShotDecision | None,
     *,
     supporting_roles: tuple[str, ...] | None = None,
     background_roles: tuple[str, ...] | None = None,
+    cast_names: tuple[str, ...] | None = None,
+    depicted_action: str | None = None,
 ) -> bool:
-    """True only when 1 cast person is genuinely alone in a corridor/hallway."""
-    if shot is None or len(shot.people) != 1:
+    """True only when 1 depicted cast person is genuinely alone in a corridor/hallway."""
+    if shot is None:
+        return False
+    depicted = cast_names if cast_names is not None else depicted_cast_names(spec, shot)
+    if len(depicted) != 1:
         return False
     canonical_setting = resolve_canonical_setting(spec, shot)
-    place = f"{canonical_setting} {spec.action or ''} {shot.action or ''}"
+    grounded_action = (shot.action or "").strip()
+    action = (
+        depicted_action
+        if depicted_action is not None
+        else (grounded_action or (spec.action or "").strip())
+    )
+    place = f"{canonical_setting} {spec.action or ''} {grounded_action}"
     if not _CORRIDOR_RE.search(place):
         return False
-    action = f"{spec.action or ''} {shot.action or ''}"
     if supporting_roles is None:
-        supporting_roles = _split_roles(action_supporting_figures(action))
+        supporting_roles = _filter_cast_covered_roles(
+            _split_roles(action_supporting_figures(action)), depicted, shot
+        )
     if background_roles is None:
-        background_roles = _split_roles(action_background_extras(action))
+        background_roles = _filter_cast_covered_roles(
+            _split_roles(action_background_extras(action)), depicted, shot
+        )
     if supporting_roles or background_roles:
         return False
     if staged_figure_count(action):
         return False
     if _OTHER_PERSON_CORRIDOR_RE.search(action):
         return False
-    sole_person = next(iter(shot.people.values()))
+    sole_person = shot.people[depicted[0]]
     if sole_person.gender == "male" and _FEMALE_STAGED_PERSON_RE.search(action):
         return False
     if sole_person.gender == "female" and _MALE_STAGED_PERSON_RE.search(action):
@@ -452,33 +585,50 @@ def build_panel_contract(
     newspaper_page: bool = False,
 ) -> PanelContract:
     """Build the canonical PanelContract shared by draw and review."""
-    del state  # Reserved for future bible/era contract fields.
     resolved_shot = shot if shot is not None else spec.shot_decision
-    cast_names = tuple(resolved_shot.people.keys()) if resolved_shot else ()
+    cast_names = depicted_cast_names(spec, resolved_shot, state=state)
     cast_count = len(cast_names)
     canonical_setting = resolve_canonical_setting(spec, resolved_shot)
 
+    # Prefer grounded shot.action for depicted supporting figures so stale clauses
+    # dropped from spec.action (e.g. "the receding figure") never create false extras.
+    grounded_action = (resolved_shot.action or "").strip() if resolved_shot else ""
+    primary_action = grounded_action or (spec.action or "").strip()
+    depicted_action = " ".join(filter(None, (primary_action, rendered_action)))
     action_blob = " ".join(
         filter(
             None,
             (
                 spec.action,
-                resolved_shot.action if resolved_shot else "",
+                grounded_action,
                 rendered_action,
             ),
         )
     )
     # Scope supporting/background figures strictly to the panel's depicted action
-    # (and explicit redraw note), never background source prose copied into shot.setting.
-    supporting_roles = _split_roles(action_supporting_figures(action_blob, note))
-    background_roles = _split_roles(action_background_extras(action_blob, note))
-    has_supporting = bool(supporting_roles or background_roles or staged_figure_count(action_blob))
+    # (and explicit redraw note), never background source prose copied into shot.setting,
+    # and exclude role labels already represented by depicted cast members.
+    supporting_roles = _filter_cast_covered_roles(
+        _split_roles(action_supporting_figures(depicted_action, note)),
+        cast_names,
+        resolved_shot,
+    )
+    background_roles = _filter_cast_covered_roles(
+        _split_roles(action_background_extras(depicted_action, note)),
+        cast_names,
+        resolved_shot,
+    )
+    has_supporting = bool(
+        supporting_roles or background_roles or staged_figure_count(depicted_action)
+    )
 
     solo_corr = is_solo_corridor(
         spec,
         resolved_shot,
         supporting_roles=supporting_roles,
         background_roles=background_roles,
+        cast_names=cast_names,
+        depicted_action=depicted_action,
     )
     bed_state = derive_bed_state(
         spec,

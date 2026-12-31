@@ -565,3 +565,330 @@ def test_supporting_figures_scoped_to_action_not_background_setting_prose(tmp_pa
     assert contract.action_supporting_roles == ()
     prompt = tools._grounded_prompt(state, spec, state.style_guide)
     assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_placeholder_outfit_normalized_in_bible_camera_view_draw_and_review(tmp_path):
+    """Phase 3 Bug 1: placeholder meta-notes like 'no distinct outfit given for age-13 scene'
+    must normalize to '' in camera_view, never leak into draw prompts, and never trigger
+    'visible outfit contradicts the stated outfit' in review."""
+    from core.agent.render_contract import canonical_outfit, is_placeholder_outfit
+    from core.comic.visual_bible import is_placeholder_visual_text
+
+    placeholders = [
+        "",
+        "no distinct outfit given for age-13 scene",
+        "not described for adult stage",
+        "no specific outfit described",
+        "no outfit given for this panel",
+        "no clothing specified in source",
+        "outfit not given",
+        "outfit not described for child stage",
+        "not specified for childhood scene",
+        "unspecified",
+        "none specified",
+        "no particular clothing for this scene",
+        "未描述服装",
+        "未指定服装",
+        "无明确服装",
+        "没有具体服装",
+    ]
+    for raw in placeholders:
+        assert is_placeholder_outfit(raw) is True, raw
+        assert canonical_outfit(raw) == "", raw
+
+    real_outfits = [
+        "grey school smock over plain clothes; square patch on the left side",
+        "always in mourning clothes",
+        "dark wool coat for winter scene",
+    ]
+    for real in real_outfits:
+        assert is_placeholder_outfit(real) is False, real
+        assert canonical_outfit(real) == real, real
+
+    # Real look with trailing meta note must NOT be treated as a pure placeholder
+    assert (
+        is_placeholder_visual_text("dark hair, simple style, not further described in source")
+        is False
+    )
+
+    state = _make_state(tmp_path)
+    state.bible["我"] = BibleCharacter(
+        name="我",
+        gender="female",
+        face_lock="shy girl",
+        hair_lock="",
+        outfit_lock="not described for adult stage",
+        stage_outfits={
+            "child@past": "no distinct outfit given for age-13 scene",
+            "adult@present": "not described for adult stage",
+            "teen@past": "grey school smock over plain clothes; square patch on the left side",
+        },
+    )
+    action = "我 lies flat on the bare corridor floor under the small round brass peephole."
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="bare corridor floor outside the apartment door",
+        timeline="past",
+        action=action,
+        people={
+            "我": PanelPerson(
+                timeline="past",
+                stage="child",
+                label="我",
+                identity="identity: 我 (female)",
+                gender="female",
+                outfit="no distinct outfit given for age-13 scene",
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p02_p4",
+        role="story",
+        shot="medium",
+        characters=["我@child"],
+        action=action,
+        setting_ref="bare corridor floor",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    view = camera_view(shot)
+    assert view.people["我"].outfit == ""
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert "no distinct outfit given" not in prompt.casefold()
+    assert "not described for adult stage" not in prompt.casefold()
+
+    # Review must NOT flag 'visible outfit contradicts the stated outfit' for placeholder stage
+    issues = tools._look_lock_issues(
+        state,
+        view,
+        [VisiblePerson(name="我", outfit="plain dark early-1900s dress")],
+        spec=spec,
+    )
+    assert not any("contradicts the stated outfit" in item for item in issues), issues
+
+    # Sanity check: a stage WITH a real stated outfit is still strictly checked
+    teen_shot = shot.model_copy(deep=True)
+    teen_shot.people["我"].stage = "teen"
+    teen_shot.people["我"].outfit = "grey school smock over plain clothes"
+    teen_issues = tools._look_lock_issues(
+        state,
+        camera_view(teen_shot),
+        [VisiblePerson(name="我", outfit="tailored three-piece wool suit and trousers")],
+        spec=spec,
+    )
+    assert any("contradicts the stated outfit" in item for item in teen_issues), teen_issues
+
+
+def test_off_frame_cast_excluded_from_contract_and_draw_identities(tmp_path):
+    """Phase 3 Bug 2 (Ch2 ch2_p02_p1): off-frame characters ('waits just outside the frame',
+    action_only, depicted_role='offscreen') are excluded from both PanelContract.cast_count
+    and rendered draw prompt identities."""
+    from core.agent.render_contract import (
+        _PROMPT_IDENTITY_RE,
+        depicted_cast_names,
+        is_person_off_frame,
+    )
+
+    state = _make_state(tmp_path)
+    state.bible["我"] = BibleCharacter(
+        name="我",
+        gender="female",
+        face_lock="thin teenage girl",
+        hair_lock="dark hair loosely tied",
+        outfit_lock="grey school smock over plain clothes",
+    )
+    state.bible["因斯布鲁克商人"] = BibleCharacter(
+        name="因斯布鲁克商人",
+        gender="male",
+        face_lock="well-groomed beard",
+        hair_lock="neat short hair",
+        outfit_lock="formal dark early-1900s business suit",
+    )
+    spec_action = (
+        "The apartment is bare: two canvas field cots sit against the wall, and movers' shadows "
+        "cross the floor. 我 sits small on a cot, hugging her knees; 母亲 stands near the door, "
+        "and 因斯布鲁克商人 waits just outside the frame."
+    )
+    shot_action = (
+        "A wide high-angle view of a bare apartment: two canvas field cots sit against the wall; "
+        "The girl sits small on one cot, hugging her knees; Her mother stands near the door; "
+        "Movers' shadows cross the floor."
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="bare apartment with packed boxes",
+        timeline="past",
+        action=shot_action,
+        people={
+            "我": PanelPerson(
+                timeline="past",
+                stage="teen",
+                label="我",
+                gender="female",
+                outfit="grey school smock over plain clothes",
+            ),
+            "母亲": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="母亲",
+                gender="female",
+                outfit="always in mourning clothes",
+            ),
+            "因斯布鲁克商人": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="因斯布鲁克商人",
+                gender="male",
+                outfit="formal dark early-1900s business suit",
+            ),
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p02_p1",
+        role="story",
+        shot="wide",
+        characters=["我@teen", "母亲@adult", "因斯布鲁克商人@adult"],
+        action=spec_action,
+        setting_ref="bare apartment",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    assert is_person_off_frame("母亲", spec_action, state=state) is False
+    assert is_person_off_frame("因斯布鲁克商人", spec_action, state=state) is True
+    assert depicted_cast_names(spec, shot, state=state) == ("我", "母亲")
+
+    contract = tools._panel_contract(state, spec, shot)
+    assert contract.cast_names == ("我", "母亲")
+    assert contract.cast_count == 2
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert len(_PROMPT_IDENTITY_RE.findall(prompt)) == 2
+    assert validate_prompt_consistency(contract, prompt) == []
+
+    # Also verify action_only and depicted_role='offscreen' exclusions
+    shot_flags = shot.model_copy(deep=True)
+    shot_flags.people["母亲"].action_only = True
+    shot_flags.people["因斯布鲁克商人"].depicted_role = "offscreen"
+    assert depicted_cast_names(spec, shot_flags, state=state) == ("我",)
+
+
+def test_supporting_figures_prefer_grounded_action_and_dedupe_cast_roles(tmp_path):
+    """Phase 3 Bug 3: (a) Ch1 p2-d drops stale 'the receding figure' from spec.action when
+    grounded shot.action dropped it; (b) Ch2 ch2_p01_p2 does not double-count cast member
+    女同学 as an unnamed supporting figure."""
+    state = _make_state(tmp_path)
+    state.bible["我"] = BibleCharacter(
+        name="我",
+        gender="female",
+        face_lock="shy teenage girl",
+        hair_lock="dark hair",
+        outfit_lock="grey school smock",
+    )
+    state.bible["女同学"] = BibleCharacter(
+        name="女同学",
+        gender="female",
+        face_lock="gossipy schoolgirl",
+        hair_lock="braided hair",
+        outfit_lock="plain early-1900s school dress",
+    )
+
+    # (a) Ch1 p2-d: spec.action has 'the receding figure', grounded shot.action dropped it
+    p2d_shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="bright staircase landing",
+        timeline="past",
+        action=(
+            "The girl's wide-eyed face fills the frame, lips parted in a small gasp, "
+            "hair falling forward slightly"
+        ),
+        people={
+            "我": PanelPerson(
+                timeline="past",
+                stage="teen",
+                age=13,
+                label="我",
+                gender="female",
+                outfit="grey school smock",
+            )
+        },
+    )
+    p2d_spec = PagePanelSpec(
+        panel_id="p2-d",
+        role="story",
+        shot="extreme_close",
+        characters=["我@teen"],
+        action=(
+            "我’s face fills the frame: wide-eyed, lips parted in a small gasp; "
+            "behind her, out of focus, the bright staircase and the receding figure "
+            "are suggested by blurred light."
+        ),
+        setting_ref="bright staircase landing",
+        shot_decision=p2d_shot,
+    )
+    p2d_shot.inputs = grounding.fingerprint(state, p2d_spec, p2d_shot)
+
+    p2d_contract = tools._panel_contract(state, p2d_spec, p2d_shot)
+    assert p2d_contract.has_action_supporting_figures is False
+    assert p2d_contract.action_supporting_roles == ()
+    p2d_prompt = tools._grounded_prompt(state, p2d_spec, state.style_guide)
+    assert validate_prompt_consistency(p2d_contract, p2d_prompt) == []
+
+    # (b) Ch2 ch2_p01_p2: 女同学 is already in cast_names -> not an unnamed supporting figure
+    p12_action = (
+        "我 and 女同学 stand talking by the building entrance; the girl's school braid "
+        "shifts and her expression turns gossipy while 我 looks toward the approaching street."
+    )
+    p12_shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="building entrance on a Viennese street",
+        timeline="past",
+        action=p12_action,
+        people={
+            "我": PanelPerson(
+                timeline="past",
+                stage="teen",
+                label="我",
+                gender="female",
+                outfit="grey school smock",
+            ),
+            "女同学": PanelPerson(
+                timeline="past",
+                stage="teen",
+                label="女同学",
+                gender="female",
+                outfit="plain early-1900s school dress",
+            ),
+        },
+    )
+    p12_spec = PagePanelSpec(
+        panel_id="ch2_p01_p2",
+        role="story",
+        shot="medium",
+        characters=["我@teen", "女同学@teen"],
+        action=p12_action,
+        setting_ref="building entrance",
+        shot_decision=p12_shot,
+    )
+    p12_shot.inputs = grounding.fingerprint(state, p12_spec, p12_shot)
+
+    p12_contract = tools._panel_contract(state, p12_spec, p12_shot)
+    assert p12_contract.cast_names == ("我", "女同学")
+    assert p12_contract.action_supporting_roles == ()
+    assert p12_contract.has_action_supporting_figures is False
+    p12_prompt = tools._grounded_prompt(state, p12_spec, state.style_guide)
+    assert validate_prompt_consistency(p12_contract, p12_prompt) == []
+
+    # (c) Uncast supporting role alongside cast member 女同学 is still preserved
+    p12_extra_shot = p12_shot.model_copy(
+        update={"action": p12_action + " Distant movers carry boxes past the doorway."}
+    )
+    p12_extra_contract = build_panel_contract(state, p12_spec, p12_extra_shot)
+    assert p12_extra_contract.action_supporting_roles == ("movers",)
+    assert p12_extra_contract.has_action_supporting_figures is True

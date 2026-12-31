@@ -9,6 +9,7 @@ from string import ascii_uppercase
 from core.agent.gates import is_pronoun_alias
 from core.agent.panel_review import _inventory_name, _short_name
 from core.agent.state import AgentState
+from core.comic.visual_bible import canonical_outfit
 from core.schemas import ShotDecision
 
 INSET_LAYOUT = re.compile(
@@ -108,6 +109,8 @@ def camera_view(shot: ShotDecision) -> ShotDecision:
                 field,
                 {k: v for k, v in getattr(copied, field).items() if k not in drop_people},
             )
+    for person in copied.people.values():
+        person.outfit = canonical_outfit(person.outfit)
     return copied
 
 
