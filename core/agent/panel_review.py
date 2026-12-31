@@ -365,15 +365,16 @@ _STAGED_FIGURE = re.compile(
 )
 _ACTION_BACKGROUND_EXTRAS = re.compile(
     r"(?i)\b(?:movers?|moving cart|moving van|moving workers?|being carried|servants|"
-    r"passers[- ]?by|crowd|workers?|passengers?|bystanders?|onlookers?)\b"
+    r"passers[- ]?by|crowd|workers?|labou?rers?|porters?|workmen|deliverymen|"
+    r"passengers?|bystanders?|onlookers?)\b"
     r"|搬运夫|搬运|仆人们|路人|人群|工人|乘客"
 )
 _BACKGROUND_EXTRA_LABELS = (
-    (re.compile(r"(?i)\b(?:movers?|moving cart)\b|搬运夫|搬运"), "movers"),
+    (re.compile(r"(?i)\b(?:movers?|moving cart|moving van)\b|搬运夫|搬运"), "movers"),
     (re.compile(r"(?i)\bservants\b|仆人们"), "servants"),
     (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
     (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
-    (re.compile(r"(?i)\bworkers?\b|工人"), "workers"),
+    (re.compile(r"(?i)\b(?:workers?|labou?rers?|porters?|workmen|deliverymen)\b|工人"), "workers"),
     (re.compile(r"(?i)\bpassengers?\b|乘客"), "passengers"),
     (re.compile(r"(?i)\b(?:bystanders?|onlookers?)\b"), "bystanders"),
 )
@@ -396,6 +397,13 @@ _SUPPORTING_FIGURE_LABELS = (
     (re.compile(r"(?i)\bservants?\b|仆人"), "servants"),
     (re.compile(r"(?i)\bworkers?\b|工人|搬家工人"), "workers"),
     (re.compile(r"(?i)\bmovers?\b|搬运夫"), "movers"),
+    (
+        re.compile(
+            r"(?i)\b(?:police(?:men|man|\s+officers?)?|officers?|constables?|gendarmes?|bailiffs?)\b|警察|警官|警员|巡警"
+        ),
+        "police",
+    ),
+    (re.compile(r"(?i)\b(?:guards?|soldiers?)\b|守卫|卫兵|士兵"), "guards"),
     (re.compile(r"(?i)\bpassers[- ]?by\b|路人"), "passersby"),
     (re.compile(r"(?i)\bbystanders?\b"), "bystanders"),
     (re.compile(r"(?i)\bcrowd\b|人群"), "crowd"),
@@ -404,15 +412,17 @@ _SUPPORTING_FIGURE_NOUN = re.compile(
     r"(?i)\b(?:university students?|schoolgirls?|schoolboys?|schoolmates?|classmates?|students?|"
     r"young man|young woman|friends?|companions?|peers?|colleagues?|acquaintances?|"
     r"guests?|visitors?|neighbou?rs?|drivers?|waiters?|porters?|servants?|attendants?|"
-    r"workers?|movers?|passers[- ]?by|bystanders?|onlookers?|pedestrians?|commuters?|"
+    r"workers?|movers?|police(?:men|man|\s+officers?)?|officers?|constables?|guards?|gendarmes?|soldiers?|"
+    r"passers[- ]?by|bystanders?|onlookers?|pedestrians?|commuters?|"
     r"strangers?|crowd|unnamed|unknown|anonymous)\b"
-    r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|路人|人群|同伴"
+    r"|大学生|女同学|同学|学生|年轻人|客人|朋友|邻居|司机|侍者|仆人|工人|搬家工人|警察|警官|警员|巡警|守卫|卫兵|路人|人群|同伴"
 )
 _GENERIC_UNNAMED_ROLE_RE = re.compile(
     r"(?i)^(?:(?:the|a|an|her|his|their|other|second|third|another|nearby|background|"
     r"unnamed|unknown|anonymous|young|female|male|teen(?:age)?|fellow)\s+)*"
     r"(?:schoolmate|classmate|schoolgirl|schoolboy|student|friend|companion|peer|"
-    r"mover|worker|passer[- ]?by|bystander|onlooker|pedestrian|neighbor|neighbour|"
+    r"mover|worker|police|policeman|policemen|officer|constable|guard|gendarme|soldier|"
+    r"passer[- ]?by|bystander|onlooker|pedestrian|neighbor|neighbour|"
     r"guest|visitor|servant|driver|waiter|porter|stranger|girl|boy|woman|man|"
     r"teen|teenager|youth|person|figure|extra)s?$"
 )
@@ -420,9 +430,9 @@ _AUTHORIZED_SUPPORTING_DEFECT = re.compile(
     r"(?i)\b(?:(?:unrequested|extra|unauthorized)\s+foreground|focal figure|"
     r"schoolmate|classmate|schoolgirl|student|"
     r"university student|young man|young woman|friend|companion|guest|visitor|"
-    r"neighbou?r|driver|waiter|porter|servant|worker|mover|passerby|bystander|crowd|"
+    r"neighbou?r|driver|waiter|porter|servant|worker|mover|police(?:man|men|\s+officer)?|officer|constable|guard|passerby|bystander|crowd|"
     r"unconfirmed cast|visible inventory does not confirm)\b"
-    r"|同学|学生|大学生|年轻人"
+    r"|同学|学生|大学生|年轻人|警察|警官|警员|守卫"
 )
 _UNKNOWN_PERSON = {"", "unknown", "unnamed", "anonymous"}
 _HANDS_ONLY_SHOT = re.compile(
@@ -587,12 +597,30 @@ def action_background_extras(*texts: str) -> str:
     return ", ".join(found)
 
 
+def _supporting_label_only_out_of_frame(blob: str, pattern: re.Pattern[str]) -> bool:
+    """True when every mention of this supporting figure is explicitly out of frame."""
+    mentions = list(pattern.finditer(blob or ""))
+    if not mentions:
+        return False
+    out_of_frame = re.compile(
+        r"(?i)\b(?:just\s+)?(?:out of frame|off-frame|off frame|offscreen|off-screen)\b"
+        r"|画面外|不在画面"
+    )
+    for match in mentions:
+        window = blob[max(0, match.start() - 40) : match.end() + 48]
+        if not out_of_frame.search(window):
+            return False
+    return True
+
+
 def action_supporting_figures(*texts: str) -> str:
     """English labels for unnamed companions the panel action itself names."""
     blob = " ".join(part for part in texts if part)
     found: list[str] = []
     for pattern, label in _SUPPORTING_FIGURE_LABELS:
         if pattern.search(blob) and label not in found:
+            if _supporting_label_only_out_of_frame(blob, pattern):
+                continue
             found.append(label)
     return ", ".join(found)
 
@@ -969,7 +997,11 @@ def inventory_issues(
         r"|(?:drawn|left|rendered|shown|is|appears)\s+(?:completely\s+|entirely\s+)?blank"
         r"|\bblank\s+(?:letter|paper|page|sheet|envelope)\b"
         r"|(?:no|without|missing|lacks?|absent)\s+(?:visible\s+)?"
-        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script))"
+        r"(?:handwrit(?:ing|ten)|ink\s+lines?|written\s+lines?|scrawl|writing|script)"
+        r"|信纸是空白的"
+        r"|纸面.{0,6}空白"
+        r"|空白.{0,12}(?:字迹|笔迹|手写|文字)"
+        r"|(?:未呈现|缺少|没有|缺失).{0,10}(?:字迹|笔迹|手写|墨点))"
     )
     _paper_scene_re = re.compile(
         r"(?i)\b(?:letters?|papers?|stationery|envelopes?|manuscripts?|notes?|"
@@ -1102,7 +1134,10 @@ def inventory_issues(
         if observation is None:
             continue
         peers = [other for other_name, other in shot.people.items() if other_name != name]
-        conflict = appearance_conflict(person, observation, faceless=hidden_look, peers=peers)
+        shot_action = shot.action or action
+        conflict = appearance_conflict(
+            person, observation, faceless=hidden_look, peers=peers, action=shot_action
+        )
         if conflict:
             categories.add(f"{conflict}_conflict")
             issues.append(f"{name}: visible {conflict} contradicts the shot")
@@ -1123,7 +1158,17 @@ def inventory_issues(
                 and observed_norm != person_norm
                 and not elderly_ok
             ):
-                if not tween_stages_compatible(person, observed_stage, peers):
+                tween_ok = tween_stages_compatible(
+                    person, observed_stage, peers, action=shot_action
+                )
+                age_band = _age_range(str(observation.apparent_age))
+                tween_age_ok = bool(
+                    person.stage in YOUNG
+                    and observed_norm == "adult"
+                    and age_band
+                    and any(age in _TWEEN_AGES for age in range(age_band[0], age_band[1] + 1))
+                )
+                if not tween_ok and not tween_age_ok:
                     if conflict != "stage":
                         categories.add("stage_unconfirmed")
                     issues.append(f"{name}: stage not confirmed")
@@ -1137,7 +1182,7 @@ def inventory_issues(
                 and (
                     observed_norm == person_norm
                     or elderly_ok
-                    or tween_stages_compatible(person, observed_stage, peers)
+                    or tween_stages_compatible(person, observed_stage, peers, action=shot_action)
                 )
             )
             if (
@@ -1286,14 +1331,41 @@ def _peer_people(peers) -> list[PanelPerson]:
     return [person for person in peers if isinstance(person, PanelPerson)]
 
 
-def _stated_tween_age(person: PanelPerson) -> int | None:
-    """Grounded age, or an age baked into the panel label when grounding omitted it."""
+def _action_tween_age(person: PanelPerson, action: str, peers=None) -> int | None:
+    """Return a tween age stated for this young subject in the shot action."""
+    text = (action or "").strip()
+    if person.age is not None or person.stage not in YOUNG or not text:
+        return None
+    young_peers = [peer for peer in _peer_people(peers) if peer.stage in YOUNG]
+    label = (person.label or "").strip()
+    if label:
+        for match in re.finditer(re.escape(label), text, flags=re.I):
+            after = text[match.end() : match.end() + 32]
+            age = _age_from_text(after)
+            if age is not None:
+                return age if age in _TWEEN_AGES else None
+            before = text[max(0, match.start() - 32) : match.start()]
+            age = _age_from_text(before)
+            if age is not None:
+                return age if age in _TWEEN_AGES else None
+    if not young_peers:
+        for part in re.split(r"[;,\.!?。！？\n]+", text):
+            age = _age_from_text(part)
+            if age is not None and age in _TWEEN_AGES:
+                return age
+    return None
+
+
+def _stated_tween_age(person: PanelPerson, action: str = "", peers=None) -> int | None:
+    """Grounded age, or an age baked into the panel label or shot action when omitted."""
     if person.age is not None:
         return person.age
     for blob in (person.label, person.identity, person.depicted_role):
         age = _age_from_text(blob or "")
         if age is not None:
             return age
+    if action:
+        return _action_tween_age(person, action, peers)
     return None
 
 
@@ -1305,12 +1377,25 @@ def _peer_tween(peers) -> bool:
     )
 
 
-def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool:
+def _child_boundary_age_compatible(person: PanelPerson, stage: str, low: int, high: int) -> bool:
+    """Allow the 12/13 child-teen boundary when the reviewer itself sees stage='child'."""
+    return (
+        person.stage == "child"
+        and person.age is None
+        and stage == "child"
+        and low <= 13
+        and high <= 14
+    )
+
+
+def tween_stages_compatible(
+    person: PanelPerson, stage: str, peers=None, *, action: str = ""
+) -> bool:
     """Child and teen labels can both fit a grounded tween or early-teen age."""
     observed = (stage or "").casefold().strip()
     if person.stage not in YOUNG or observed not in YOUNG:
         return False
-    age = _stated_tween_age(person)
+    age = _stated_tween_age(person, action, peers)
     if age is not None and age in _TWEEN_AGES:
         return True
     if age is None and person.stage in YOUNG and observed in YOUNG:
@@ -1320,7 +1405,9 @@ def tween_stages_compatible(person: PanelPerson, stage: str, peers=None) -> bool
     return age is None and person.stage == "child" and _peer_tween(peers)
 
 
-def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -> bool:
+def _life_stage_mismatch(
+    person: PanelPerson, low: int, high: int, peers=None, *, action: str = ""
+) -> bool:
     stated = _stated_life_stage(person)
     if not stated:
         return False
@@ -1330,7 +1417,7 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -
     if stated == "adult":
         return observed.isdisjoint({"adult", "elder"})
     if stated in YOUNG and observed and observed <= YOUNG:
-        age = _stated_tween_age(person)
+        age = _stated_tween_age(person, action, peers)
         if age is not None and age in _TWEEN_AGES:
             return False
         if age is None and stated == "child" and _peer_tween(peers):
@@ -1339,9 +1426,11 @@ def _life_stage_mismatch(person: PanelPerson, low: int, high: int, peers=None) -
 
 
 _ELDERLY_CUE_RE = re.compile(
-    r"(?i)\b(?:elderly|elder|old servant|old man|old woman|"
+    r"(?i)\b(?:elderly|elder|old servant|old butler|old maid|old man|old woman|"
     r"60s[-–]70s|70s[-–]80s|in (?:his|her) (?:60s|70s|80s)|"
-    r"white[- ]gray hair|gray[- ]white hair|grey[- ]white hair|white hair)\b"
+    r"white[-/\s]gr[ae]y(?:\s+hair)?|gr[ae]y[-/\s]white(?:\s+hair)?|"
+    r"white hair|gr[ae]y(?:ing)? hair|silver hair|"
+    r"thinning,?\s+(?:gr[ae]y|white|silver)|receding\s+(?:gr[ae]y|white|silver))\b"
     r"|老约翰|老仆|老人|白发|头发灰白|灰白|花白"
 )
 _ELDERLY_STAGES = {"adult", "elder", "elderly"}
@@ -1379,8 +1468,29 @@ def _elderly_person_cues(person: PanelPerson, visible: VisiblePerson | None = No
 def _elderly_adult_compatible(
     person: PanelPerson, visible: VisiblePerson, stage: str, ages: tuple[int, int] | None
 ) -> bool:
-    """Adult-grounded elderly people may inventory as adult, elder, or age 55-85."""
-    if (person.stage or "").strip().casefold() != "adult":
+    """Allow adult/elder inventory when elderly cues match the grounded person."""
+    person_stage = (person.stage or "").strip().casefold()
+    if person_stage in {"elder", "elderly"}:
+        if stage and stage not in _ELDERLY_STAGES and stage != "elder":
+            return False
+        if ages:
+            low, high = ages
+            if high < 50 or low > 85:
+                return False
+            if any(age in _ELDERLY_AGE_BAND for age in range(low, high + 1)):
+                return True
+        observed_blob = " ".join(
+            part for part in (visible.hair, visible.face, str(visible.apparent_age or "")) if part
+        )
+        return bool(
+            re.search(
+                r"(?i)\b(?:white[- ]?gr[ae]y|gr[ae]y[- ]?white|white hair|gr[ae]y hair|"
+                r"silver hair|wrinkled|weathered|lined|elderly|aged|older)\b|"
+                r"白发|灰白|花白|皱纹|苍老",
+                observed_blob,
+            )
+        )
+    if person_stage != "adult":
         return False
     if not _elderly_person_cues(person, visible):
         return False
@@ -1396,7 +1506,12 @@ def _elderly_adult_compatible(
 
 
 def appearance_conflict(
-    person: PanelPerson, visible: VisiblePerson, *, faceless: bool = False, peers=None
+    person: PanelPerson,
+    visible: VisiblePerson,
+    *,
+    faceless: bool = False,
+    peers=None,
+    action: str = "",
 ) -> str:
     stage = _normalized_life_stage(visible.apparent_stage)
     ages = _age_range(str(visible.apparent_age))
@@ -1405,11 +1520,22 @@ def appearance_conflict(
             return "stage"
         return ""
     if stage in {*YOUNG, "adult", "elder"} and person.stage and stage != person.stage:
-        if not tween_stages_compatible(person, stage, peers):
+        if tween_stages_compatible(person, stage, peers, action=action):
+            pass
+        elif (
+            person.stage in YOUNG
+            and stage == "adult"
+            and ages
+            and any(age in _TWEEN_AGES for age in range(ages[0], ages[1] + 1))
+        ):
+            # Reviewer may label a 13–15 subject "adult" while the age band is still tween.
+            pass
+        else:
             return "stage"
     if ages:
         low, high = ages
-        if _life_stage_mismatch(person, low, high, peers):
+        child_boundary_ok = _child_boundary_age_compatible(person, stage, low, high)
+        if not child_boundary_ok and _life_stage_mismatch(person, low, high, peers, action=action):
             return "stage" if person.stage else "age"
         if faceless:
             return ""
@@ -1417,7 +1543,7 @@ def appearance_conflict(
             slack = _age_slack(person, low, high)
             if high < person.age - slack or low > person.age + slack:
                 return "age"
-        if person.stage and person.age is None:
+        if person.stage and person.age is None and not child_boundary_ok:
             expected = person.stage
             if not any(
                 stage_for_grounded_age(age) == expected
@@ -1430,7 +1556,7 @@ def appearance_conflict(
                 for age in range(low, high + 1)
             ):
                 if not any(
-                    tween_stages_compatible(person, _life_stage_for_age(age), peers)
+                    tween_stages_compatible(person, _life_stage_for_age(age), peers, action=action)
                     for age in range(low, high + 1)
                 ):
                     return "stage"
@@ -1583,7 +1709,9 @@ def subject_issues(
             if stage:
                 normalized = visible.model_copy(update={"apparent_stage": stage})
                 peers = [other for other_name, other in cast.items() if other_name != name]
-                conflict = appearance_conflict(cast[name], normalized, faceless=True, peers=peers)
+                conflict = appearance_conflict(
+                    cast[name], normalized, faceless=True, peers=peers, action=action
+                )
                 if conflict:
                     issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
                     continue
@@ -1594,7 +1722,7 @@ def subject_issues(
             continue
         normalized = visible.model_copy(update={"apparent_stage": stage})
         peers = [other for other_name, other in cast.items() if other_name != name]
-        conflict = appearance_conflict(cast[name], normalized, peers=peers)
+        conflict = appearance_conflict(cast[name], normalized, peers=peers, action=action)
         if conflict:
             issues.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
         else:
@@ -1640,7 +1768,7 @@ def subject_issues(
                 expected = cast[name].stage
                 peers = [other for other_name, other in cast.items() if other_name != name]
                 if expected and stage != expected:
-                    if tween_stages_compatible(cast[name], stage, peers):
+                    if tween_stages_compatible(cast[name], stage, peers, action=action):
                         confirmed.add(name)
                     else:
                         issues.append(f"{name}: visible stage contradicts the depicted subject")
@@ -1648,7 +1776,9 @@ def subject_issues(
                     confirmed.add(name)
             elif len(cast) == 1:
                 person = next(iter(cast.values()))
-                if person.stage not in {stage, ""} and not tween_stages_compatible(person, stage):
+                if person.stage not in {stage, ""} and not tween_stages_compatible(
+                    person, stage, action=action
+                ):
                     issues.append("visible subject contradicts the depicted stage")
     missing = [name for name in cast if name not in confirmed]
     return issues, missing
@@ -1768,7 +1898,9 @@ _MICRO_DETAIL_DEFECT = re.compile(
     r"fifth candle|5th candle|第五支蜡烛|"
     r"(?:candle|烛).{0,40}(?:cheek|脸颊|reflection|倒影|bokeh|out[- ]of[- ]focus)|"
     r"(?:cheek|脸颊|reflection|倒影).{0,40}(?:candle|烛)|"
-    r"烛焰及其在她脸颊"
+    r"烛焰及其在她脸颊|"
+    r"\bsingle continuous (?:scene|panel|image)(?:\s+with\s+no\s+split\s+panels?)?\b|"
+    r"\bno split panels?\b"
 )
 _REVIEW_SEVERE = re.compile(
     r"(?i)\b(?:blank|missing|unreadable|extra person|replaced|readable text|"
@@ -1863,7 +1995,9 @@ def numeric_age_reject_is_spurious(
         if observation is None:
             continue
         peers = [other for other_name, other in shot.people.items() if other_name != name]
-        if appearance_conflict(person, observation, faceless=faceless, peers=peers):
+        if appearance_conflict(
+            person, observation, faceless=faceless, peers=peers, action=shot.action or ""
+        ):
             return False
         ages = _age_range(str(observation.apparent_age))
         if person.age is None or not ages:

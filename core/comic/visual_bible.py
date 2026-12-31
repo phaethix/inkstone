@@ -898,6 +898,20 @@ _LETTER_AUTHOR_RE = re.compile(
     r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
     r"|(?i:\bwrites the letters?\b)"
 )
+_DIRECT_LETTER_AUTHOR_RE = re.compile(
+    r"信(?:件)?的作者"
+    r"|(?i:\b(?:author|writer)\s+of\s+(?:the\s+)?(?:anonymous\s+)?letters?\b)"
+    r"|(?i:\bletters?(?:'s|’s)\s+(?:author|writer)\b)"
+)
+
+
+def _matches_letter_author(raw: str, stripped: str) -> bool:
+    """Match letter-author wording on own identity without possessive owner leakage."""
+    return bool(
+        _LETTER_AUTHOR_RE.search(stripped or "") or _DIRECT_LETTER_AUTHOR_RE.search(raw or "")
+    )
+
+
 _ENGLISH_NARRATOR_WRITER_NAMES = frozenset(
     {
         "the stranger woman",
@@ -947,6 +961,8 @@ _CHILD_FUNCTION_MARKERS = (
     "daughter",
     "儿子",
     "女儿",
+    "独子",
+    "独女",
 )
 _LOVE_INTEREST_MARKERS = ("情人", "lover", "love interest", "被爱")
 _PROTAGONIST_MARKERS = ("protagonist", "主角", "novelist", "小说家", "作家")
@@ -1077,6 +1093,7 @@ def repair_outfit_lock(
         or _VACUOUS_OUTFIT_RE.search(text)
         or _outfit_is_held_prop(text)
         or outfit_is_hair_description(text)
+        or outfit_is_non_garment_text(text)
     ):
         if canonical_name:
             return deterministic_outfit_lock(
@@ -1400,9 +1417,9 @@ def _infer_narrative_function_from_markers(
     ):
         return "parent"
     if (
-        _LETTER_AUTHOR_RE.search(name or "")
-        or _LETTER_AUTHOR_RE.search(role or "")
-        or _LETTER_AUTHOR_RE.search(alias_blob)
+        _matches_letter_author(name or "", name_blob)
+        or _matches_letter_author(role or "", role_blob)
+        or _matches_letter_author(alias_blob, strip_possessive_mentions(alias_blob))
     ):
         return "letter_writer"
     if _blob_has_marker(name_blob, _LETTER_WRITER_MARKERS):
@@ -1646,6 +1663,11 @@ def narrator_variant_name(name: str) -> bool:
     if stem.casefold() in folded_names or raw.casefold() in folded_names:
         return True
     folded = stem.casefold()
+    # A possessive relative such as 叙述者的亡儿 is not the narrator.
+    if re.search(r"的(?:儿子|孩子|男孩|亡儿|女儿)$", raw) or re.search(
+        r"的(?:儿子|孩子|男孩|亡儿|女儿)$", stem
+    ):
+        return False
     if "叙述者" in stem or re.search(r"(?i)letter.?writer", folded):
         return "同学" not in stem and "classmate" not in folded
     if re.search(r"(?i)\bnarrator\b", folded) and "classmate" not in folded:
@@ -1777,8 +1799,8 @@ def singleton_narrator_identity(
         narrator_variant_name(name)
         or youth_narrator_clone_identity(name=name, role=role, aliases=aliases)
         or _narrator_alias_identity(name=name, aliases=aliases)
-        or _LETTER_AUTHOR_RE.search(role or "")
-        or _LETTER_AUTHOR_RE.search(name or "")
+        or _matches_letter_author(role or "", strip_possessive_mentions(role or ""))
+        or _matches_letter_author(name or "", strip_possessive_mentions(name or ""))
         or function in _SINGLETON_NARRATOR_FUNCTIONS
     )
     if _mother_identity_row(name, role) and not narrator_markers:
@@ -1928,12 +1950,51 @@ _PLACEHOLDER_VISUAL_FULL_RE = re.compile(
 )
 _PLACEHOLDER_VISUAL_META_RE = re.compile(
     r"(?i)\b(?:no explicit(?:\s+source)? description|no\s+(?:new\s+)?description(?:\s+given)?|"
-    r"left empty|not specified|not described|not mentioned|not given|unmentioned|"
-    r"unspecified|not stated|unknown(?:\s+at\s+(?:the\s+)?time\s+of\s+death)?|"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|stated|separate|special|definite|"
+    r"fixed|certain|new|further|additional)?\s*"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|facial|"
+    r"appearance|visual|color|cut|style)"
+    r"\s+(?:details?|specifics?|description|notes?|info)"
+    r"(?:\s+(?:stated|specified|described|mentioned|given|noted|provided))?|"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|stated|separate|special|definite|"
+    r"fixed|certain|new|further|additional)?\s*"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|"
+    r"appearance|visual\s+details?)"
+    r"\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"no\s+(?:distinct|specific|particular|clear|explicit|separate|special|definite|fixed|certain)\s+"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress)|"
+    r"no\s+(?:stated|specified|described|mentioned|given|noted|provided)\s+"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|facial|"
+    r"appearance|visual|color|cut|style|details?|specifics?)"
+    r"(?:\s+(?:details?|specifics?|description))?|"
+    r"(?:outfit|wardrobe|clothing|clothes|attire|garment|dress|hair|face|appearance|"
+    r"color|cut|style|details?|specifics?)"
+    r"\s+(?:is\s+|are\s+)?(?:not\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"unknown|unspecified|unmentioned)|"
+    r"none\s+(?:stated|specified|described|mentioned|given|noted|provided)|"
+    r"left empty|"
+    r"not\s+(?:further\s+)?(?:specified|described|mentioned|given|stated|noted|provided)|"
+    r"unmentioned|unspecified|unknown(?:\s+at\s+(?:the\s+)?time\s+of\s+death)?|"
     r"(?:the\s+)?(?:source|text|passage|story)\s+(?:is\s+)?silent|"
     r"at\s+(?:the\s+)?time\s+of\s+death|same as above|"
     r"as above|see above|ditto)\b"
-    r"|未详述|未描述|留空|不详|同上|如上"
+    r"|未描述(?:服装|衣着|着装)?|未指定(?:服装|衣着|着装)?|未提及(?:服装|衣着|着装)?|"
+    r"未给出(?:服装|衣着|着装)?|未说明(?:服装|衣着|着装)?|无明确(?:服装|衣着|着装)|"
+    r"没有(?:具体|明确|特定)(?:服装|衣着|着装)|无特定(?:服装|衣着|着装)|无服装描述|"
+    r"(?:服装|衣着|着装)(?:未描述|未指定|未提及|未详述|未详|不详)|"
+    r"未详述|留空|不详|同上|如上"
+)
+_PLACEHOLDER_SCOPE_QUALIFIER_RE = re.compile(
+    r"(?i)\b(?:"
+    r"for\s+(?:the\s+|this\s+|that\s+)?(?:[\w@'-]+\s+){0,4}"
+    r"(?:stage|scene|panel|chapter|age|moment|era|period|timeline|part|section|"
+    r"boy|girl|woman|man|child|teen|adult|elder)\b|"
+    r"for\s+age[- ]?\d+(?:\s+[\w'-]+)?\b|"
+    r"in\s+(?:the\s+|this\s+|that\s+)?(?:source|text|passage|story|chapter|"
+    r"scene|panel|novel|book)(?:\s+\d+)?\b|"
+    r"at\s+(?:the\s+|this\s+|that\s+)?(?:stage|age(?:\s+\d+)?|moment|time|point)\b|"
+    r"source|untouched|here|yet|either|further"
+    r")\b"
 )
 
 
@@ -1945,11 +2006,34 @@ def is_placeholder_visual_text(text: str | None) -> bool:
     folded = raw.casefold()
     if folded.startswith("untouched") or "no explicit source description" in folded:
         return True
+    if folded.startswith(("unknown —", "unknown –", "unknown -")) and (
+        "describes" in folded or "not the" in folded
+    ):
+        return True
+    had_meta = bool(_PLACEHOLDER_VISUAL_META_RE.search(raw))
     leftover = _PLACEHOLDER_VISUAL_META_RE.sub(" ", raw)
-    leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
-    leftover = re.sub(r"(?i)\buntouched\b", " ", leftover)
+    if had_meta:
+        leftover = _PLACEHOLDER_SCOPE_QUALIFIER_RE.sub(" ", leftover)
+    else:
+        leftover = re.sub(r"(?i)\b(?:in(?: the)? source|source)\b", " ", leftover)
+        leftover = re.sub(r"(?i)\buntouched\b", " ", leftover)
     leftover = re.sub(r"[\s\(\)\[\]（）:：,，.;；-]+", "", leftover)
     return not leftover
+
+
+def is_placeholder_outfit(value: str | None) -> bool:
+    """Canonical check: True when an outfit is empty, a meta-placeholder, or non-garment prose."""
+    text = (value or "").strip()
+    if not text:
+        return True
+    return is_placeholder_visual_text(text) or outfit_is_non_garment_text(text)
+
+
+def canonical_outfit(value: str | None) -> str:
+    """Normalize placeholder/unspecified/non-garment outfits to '' (unspecified)."""
+    if is_placeholder_outfit(value):
+        return ""
+    return (value or "").strip()
 
 
 _PLACEHOLDER_CHARACTER_NAMES = frozenset(
@@ -2526,6 +2610,36 @@ def outfit_is_hair_description(outfit: str) -> bool:
         r"|衣|裙|裤|衫|服|外套|西装",
         text,
     )
+
+
+_GARMENT_OR_FABRIC_RE = re.compile(
+    r"(?i)\b(?:shirt|blouse|jacket|coat|overcoat|cloak|cape|shawl|scarf|dress|skirt|"
+    r"frock|gown|smock|tunic|vest|waistcoat|cardigan|sweater|jumper|trousers|pants|"
+    r"breeches|suit|uniform|clothes|clothing|outfit|wardrobe|attire|garment|robe|"
+    r"apron|livery|collar|cuff|sleeve|tie|necktie|cravat|ribbon|hat|cap|bonnet|veil|"
+    r"hood|boots?|shoes?|slippers?|stockings?|gloves?|tweed|wool|linen|cotton|silk|"
+    r"velvet|lace|plaid|flannel|denim|leather|fur|corduroy|kerchief|kimono|hanfu|"
+    r"qipao|mourning)\b"
+    r"|衣|裙|裤|衫|服|袍|外套|西装|大衣|礼服|马甲|围巾|披肩|面纱|帽|鞋|靴|领|袖|补钉|校服|罩裙|丧服"
+)
+_NON_GARMENT_ACTION_OR_SCENE_RE = re.compile(
+    r"(?i)\b(?:stepping|walking|running|leaping|jumping|standing|sitting|leaning|"
+    r"looking|gazing|turning|opening|closing|entering|leaving|arriving|stopping|"
+    r"moving|rushing|dashing|driving|riding|motion|movement|moment|gesture|posture|"
+    r"expression|demeanor|temperament|aura|car|automobile|carriage|doorway|threshold|"
+    r"gate|curb|street|stairs|staircase|corridor|hallway|room|window|desk|table)\b"
+    r"|步出|迈出|走出|奔跑|动作|姿态|神情|瞬间|汽车|门口|街道"
+)
+
+
+def outfit_is_non_garment_text(outfit: str) -> bool:
+    """True when an outfit lock describes an action, motion, or scene with no garment."""
+    text = (outfit or "").strip()
+    if not text:
+        return False
+    if _GARMENT_OR_FABRIC_RE.search(text):
+        return False
+    return bool(_NON_GARMENT_ACTION_OR_SCENE_RE.search(text))
 
 
 def _outfit_is_held_prop(outfit: str) -> bool:

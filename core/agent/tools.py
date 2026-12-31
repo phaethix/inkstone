@@ -91,8 +91,20 @@ from core.agent.panel_review import (
     tween_stages_compatible,
     wide_public_shot,
 )
-from core.agent.panel_scene import _COLLECTIVE, camera_view, drawing_references
+from core.agent.panel_scene import _COLLECTIVE, _single_scene, camera_view, drawing_references
 from core.agent.panel_scene import INSET_LAYOUT as _INSET_LAYOUT_RE
+from core.agent.render_contract import (
+    WRITTEN_UNREADABLE_INK_RULE,
+    PanelContract,
+    build_panel_contract,
+    canonical_outfit,
+    depicted_cast_names,
+    is_placeholder_outfit,
+    is_reading_written_letter,
+    is_solo_corridor,
+    resolve_canonical_setting,
+    strip_blank_paper_boilerplate,
+)
 from core.agent.scene_evidence import (
     local_scene_look,
     look_statement,
@@ -1175,7 +1187,9 @@ _REAL_DEFECT_RE = re.compile(
 )
 _NON_DEFECT_RE = re.compile(
     r"(?i)\b(?:consistent|matches|match|correct|accurate|fine|acceptable|"
-    r"minor detail|not a defect|no issue|okay|good|as expected|faithful)\b"
+    r"minor detail|not a defect|no issue|okay|good|as expected|faithful|"
+    r"single continuous (?:scene|panel|image)(?:\s+with\s+no\s+split\s+panels?)?|"
+    r"no split panels?)\b"
     r"|一致|正确|匹配|没问题|细节"
 )
 _HIDE_HEAD_NOTE_RE = re.compile(
@@ -1538,7 +1552,7 @@ _NEGATIVE_SPEECH_BUBBLE_RE = re.compile(
 
 
 def _dedupe_doubled_words(text: str) -> str:
-    """Collapse consecutive duplicated articles/function words like `the the` -> `the`."""
+    """Collapse duplicated articles/function words like `the the` or `a the` -> `the`."""
     blob = text or ""
     if not blob:
         return blob
@@ -1546,6 +1560,7 @@ def _dedupe_doubled_words(text: str) -> str:
     while prev != blob:
         prev = blob
         blob = _DOUBLED_WORD_RE.sub(r"\1", blob)
+        blob = re.sub(r"(?i)\b(?:a|an)\s+(the)\b", r"\1", blob)
     return blob
 
 
@@ -2041,7 +2056,19 @@ def _keep_english_or_translate(text: str, fallback: str = "", *, setting: bool =
             return english_fallback
         return chosen
     if source_had_cjk:
-        if english_fallback:
+        grounded_english_setting = ""
+        if setting:
+            eng_parts = [
+                seg.strip(" ,;:.-")
+                for seg in re.split(r"[;；]", cleaned)
+                if seg.strip(" ,;:.-") and not _CJK_RUN.search(seg)
+            ]
+            candidate = "; ".join(eng_parts)
+            if candidate and _usable_setting_text(candidate):
+                grounded_english_setting = candidate
+        if grounded_english_setting:
+            chosen = grounded_english_setting
+        elif english_fallback:
             chosen = english_fallback
         else:
             translated = _translate_cjk_visual(cleaned or original, setting=setting)
@@ -2078,9 +2105,12 @@ def _drawable_scene_text(text: str, fallback: str = "", *, setting: bool = False
 def _paper_scene_text(spec: PagePanelSpec, note: str = "") -> str:
     """Planner English and the frozen shot both describe the paper prop."""
     shot = spec.shot_decision
-    parts = [spec.action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
+    inset = _is_inset_panel(spec)
+    spec_action = _scene_action(spec) if inset else spec.action
+    parts = [spec_action, spec.setting_ref, spec.source_beat, spec.lettering_notes, note]
     if shot and shot.grounded:
-        parts.extend((unquoted(shot.action), unquoted(shot.setting), shot.source_beat))
+        shot_action = _one_scene_action(unquoted(shot.action)) if inset else unquoted(shot.action)
+        parts.extend((shot_action, unquoted(shot.setting), shot.source_beat))
     blob = _strip_layout_page_refs(" ".join(part for part in parts if part))
     return re.sub(r"(?i)\b(?:the\s+)?letter[-\s]writer(?:['’]s)?\b", " ", blob)
 
@@ -2195,11 +2225,24 @@ _ECU_OBJECT_RULE = (
     "it touches; no face, no head, no torso, no shoulders, and no room wall or doorway in frame; "
     "do not pull back to a medium close-up"
 )
+_ECU_PROP_ONLY_RULE = (
+    "macro extreme close-up: the frame is filled ONLY with the specified object or detail; "
+    "no hands, no fingers, no face, no head, no torso, no person, and no room wall or doorway "
+    "in frame; do not pull back to a medium close-up"
+)
+_ECU_HAND_MENTION_RE = re.compile(
+    r"(?i)\b(?:hands?|fingers?|fingertips?|thumbs?|palms?|wrists?)\b|手|指"
+)
 _ECU_FACE_RULE = (
     "extreme tight crop: ONLY the face, eyes, and expression fill at least 75% of the frame, "
     "with the forehead and chin cropped at the frame edges; no shoulders, no chest, no torso, "
     "and no background doorway or room; do not pull back to a medium close-up or "
     "head-and-shoulders portrait"
+)
+_ECU_PEEPHOLE_EYE_RULE = (
+    "extreme close-up centered on the small circular brass peephole set into the wooden door, "
+    "with one eye pressed directly against the peephole opening; do not show a detached "
+    "full-face portrait standing away from the peephole"
 )
 _ECU_LOOSE_FRAMING = (
     "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view",
@@ -2207,7 +2250,7 @@ _ECU_LOOSE_FRAMING = (
 
 
 def _extreme_closeup_kind(spec: PagePanelSpec) -> str:
-    """'object' or 'face' for an extreme close-up, else ''."""
+    """'object', 'peephole', or 'face' for an extreme close-up, else ''."""
     shot = spec.shot_decision
     action = " ".join(filter(None, (spec.action, shot.action if shot else "")))
     planned = f"{spec.shot or ''} {action}"
@@ -2216,6 +2259,8 @@ def _extreme_closeup_kind(spec: PagePanelSpec) -> str:
         return ""
     if not action:
         return ""
+    if re.search(r"(?i)\bpeephole\b|窥视孔", action) and re.search(r"(?i)\beyes?\b|眼", action):
+        return "peephole"
     # The subject named right after the framing words decides the crop.
     head = re.split(r"[;.]", action, maxsplit=1)[0]
     obj = _ECU_OBJECT_FOCUS.search(head)
@@ -2242,13 +2287,25 @@ def _enforce_extreme_closeup_prompt(prompt: str, spec: PagePanelSpec) -> str:
         text = text.replace(loose, "")
     text = text.replace(_CLOSEUP_CROP_RULE, "")
     if kind == "object":
+        shot = spec.shot_decision
+        action_blob = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+        has_hand_or_cast = bool((shot and shot.people) or _ECU_HAND_MENTION_RE.search(action_blob))
+        obj_rule = _ECU_OBJECT_RULE if has_hand_or_cast else _ECU_PROP_ONLY_RULE
         text = text.replace(
             "tight close-up filling the frame with the specified eyes, face, "
             "or expression; keep the face in frame; no full-body person or portrait; "
             "do not pull back to a portrait crop",
-            _ECU_OBJECT_RULE,
+            obj_rule,
         )
-        rule = _ECU_OBJECT_RULE
+        rule = obj_rule
+    elif kind == "peephole":
+        text = text.replace(
+            "tight close-up filling the frame with the specified eyes, face, "
+            "or expression; keep the face in frame; no full-body person or portrait; "
+            "do not pull back to a portrait crop",
+            _ECU_PEEPHOLE_EYE_RULE,
+        )
+        rule = _ECU_PEEPHOLE_EYE_RULE
     else:
         rule = _ECU_FACE_RULE
     text = re.sub(r"(?:\.\s*){2,}", ". ", text)
@@ -2309,6 +2366,12 @@ def _prop_focus_extreme_close(spec: PagePanelSpec, shot: ShotDecision | None = N
 
 def _written_letter_shot(spec: PagePanelSpec, note: str = "") -> bool:
     """An opened written letter or inked manuscript page, not a blank envelope."""
+    shot = spec.shot_decision
+    clean_act = strip_blank_paper_boilerplate(
+        " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    )
+    if not (shot and shot.grounded and shot.blank_paper) and is_reading_written_letter(clean_act):
+        return True
     if _unlettered_paper_closeup(spec, note):
         return False
     if _explicit_blank_surface(spec, note):
@@ -2413,13 +2476,20 @@ def _blank_unlettered_paper_action(text: str) -> str:
     prefix = cleaned
     if _BLANK_CREAM_PAPER_CLOSEUP in prefix:
         prefix = prefix.replace(_BLANK_CREAM_PAPER_CLOSEUP, " ")
+    # Keep negated mentions ("no handwriting, no ink lines"): deleting only the
+    # noun left dangling "no , no ," fragments in the draw prompt.
     prefix = re.sub(
-        r"(?i)\b(?:handwritten|hand-written|handwriting|cursive|manuscript|scrawled|"
+        r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )"
+        r"\b(?:handwritten|hand-written|handwriting|cursive|manuscript|scrawled|"
         r"scribbled)\b",
         " ",
         prefix,
     )
-    prefix = re.sub(r"(?i)\b(?:ink lines?|script lines?)\b", " ", prefix)
+    prefix = re.sub(
+        r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:ink lines?|script lines?)\b",
+        " ",
+        prefix,
+    )
     prefix = re.sub(r"\s+", " ", prefix).strip(" ,;:.")
     cleaned = f"{prefix} {_BLANK_CREAM_PAPER_CLOSEUP}".strip()
     return _collapse_blank_paper_clauses(cleaned)
@@ -2428,7 +2498,13 @@ def _blank_unlettered_paper_action(text: str) -> str:
 def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     changed = False
-    if _written_letter_page_closeup(spec):
+    clean_action = strip_blank_paper_boilerplate(
+        " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    )
+    reading_written = not (
+        shot and shot.grounded and shot.blank_paper
+    ) and is_reading_written_letter(clean_action)
+    if _written_letter_page_closeup(spec) or reading_written:
         for owner in (spec, shot):
             if owner is None:
                 continue
@@ -2436,6 +2512,16 @@ def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
             cleaned = _BLANK_PAPER_CLAUSE_RE.sub(" ", current)
             cleaned = re.sub(r"(?i)\s*(?:plain\s+)?blank unruled cream paper[^.;]*", " ", cleaned)
             cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+            if cleaned != current:
+                owner.action = cleaned
+                changed = True
+        return changed
+    if _stale_blank_paper_clause(spec):
+        for owner in (spec, shot):
+            if owner is None:
+                continue
+            current = owner.action or ""
+            cleaned = _strip_stale_blank_paper(current)
             if cleaned != current:
                 owner.action = cleaned
                 changed = True
@@ -2523,7 +2609,13 @@ def _deathbed_visible_constraints(spec: PagePanelSpec, shot: ShotDecision) -> st
     if re.search(r"合上|闭着|eyes closed|closed eyes|眼睛", blob, re.I):
         bits.append("eyes closed")
     if re.search(r"白衬衫|white shirt", blob, re.I):
-        bits.append("white shirt")
+        action_blob = " ".join(filter(None, (spec.action, shot.action)))
+        has_mourning_caregiver = any(
+            re.search(r"(?i)\bmourning\b|丧服|黑衣", person.outfit or "")
+            for person in shot.people.values()
+        )
+        if re.search(r"白衬衫|white shirt", action_blob, re.I) or not has_mourning_caregiver:
+            bits.append("the child lying in the bed wears a white shirt")
     if re.search(r"四支蜡烛|床的四角|four candles|four lit candles", blob, re.I):
         bits.append("four lit candles, one at each corner")
     return "; ".join(bits)
@@ -2579,6 +2671,28 @@ _WRITTEN_PAGE_INK_RULE = (
     "dense dark handwritten ink lines and strokes run across the cream sheet, "
     "pure stylized cursive ink strokes, no readable text or glyphs, no readable words"
 )
+_SINGLE_LINE_LETTER_RE = re.compile(
+    r"(?i)\b(?:first|opening|top|single|address|salutation)\s+line\b"
+    r"[^.;]{0,60}\b(?:alone|only|fills?\s+the\s+frame|without\s+a\s+signature)\b"
+    r"|\b(?:address|salutation)\s+line\s+(?:alone|only)\b"
+    r"|\bonly\s+the\s+(?:first|opening|top|address|salutation)\s+line\b"
+)
+_SINGLE_LINE_LETTER_INK_RULE = (
+    "show ONLY a single slanted horizontal row of abstract, illegible dark ink squiggles "
+    "near the top of the cream sheet with wide blank cream paper below; zero readable letters, "
+    "zero English or Latin words, no multi-line paragraphs, no signature"
+)
+_LETTER_RESTS_APART_RE = re.compile(
+    r"(?i)\b(?:letter|envelope)\b[^.;]{0,40}\b(?:rests?|lies?|lying|set|laid|placed)\s+"
+    r"(?:apart|aside|separately|separate)\b"
+    r"|\b(?:apart|aside|separate)\s+from\s+(?:the\s+)?(?:mail|tray|envelopes?|stack|pile)\b"
+    r"|搁在一边的信|放在一旁的信"
+)
+_LETTER_RESTS_APART_RULE = (
+    "place the single thick cream envelope clearly separated on the bare tabletop with a "
+    "visible open gap away from the mail tray of stacked envelopes; do not stack it inside "
+    "or touching the tray"
+)
 
 
 _PLURAL_YOUNG_GROUP_RE = re.compile(
@@ -2619,6 +2733,14 @@ def _cast_filtered_supporting_figures(
                     has_young_male = True
                 elif "gender: female" in low:
                     has_young_female = True
+    cast_blob = ""
+    if shot is not None and shot.people:
+        cast_blob = " ".join(
+            part
+            for name, person in shot.people.items()
+            for part in (name, person.label, person.depicted_role)
+            if part
+        ).casefold()
     kept = []
     for item in (part.strip() for part in supporting.split(",")):
         if not item:
@@ -2626,6 +2748,25 @@ def _cast_filtered_supporting_figures(
         if item == "young man" and has_young_male:
             continue
         if item == "young woman" and has_young_female:
+            continue
+        low_item = item.casefold().strip()
+        if low_item.endswith(("ches", "shes", "sses", "xes", "zes")):
+            stem = low_item[:-2]
+        elif low_item.endswith("s"):
+            stem = low_item[:-1]
+        else:
+            stem = low_item
+        if (
+            stem
+            and len(stem) >= 4
+            and cast_blob
+            and re.search(rf"\b{re.escape(stem)}s?\b", cast_blob)
+            and not re.search(
+                rf"(?i)\b(?:several|many|other|more|group\s+of|crowd\s+of|"
+                rf"two|three|four|five)\s+{re.escape(item)}\b",
+                blob,
+            )
+        ):
             continue
         kept.append(item)
     return ", ".join(kept)
@@ -2712,6 +2853,18 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
     """Letter, manuscript, or page close-ups stay blank so unlettered art has no script."""
     if _written_letter_page_closeup(spec):
         return False
+    shot_obj = spec.shot_decision
+    if not (shot_obj and shot_obj.grounded and shot_obj.blank_paper) and is_reading_written_letter(
+        " ".join(filter(None, (spec.action, shot_obj.action if shot_obj else "")))
+    ):
+        return False
+    if _is_inset_panel(spec):
+        cleaned_inset = _scene_action(spec)
+        if not re.search(
+            r"(?i)\b(?:letters?|manuscripts?|pages?|papers?|envelopes?|stationery)\b|信|纸|手稿",
+            cleaned_inset,
+        ):
+            return False
     shot = spec.shot_decision
     if _deathbed_action_panel(spec, shot or ShotDecision()):
         action_blob = _strip_layout_page_refs(
@@ -2738,6 +2891,11 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
 def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     """One blank-paper decision for both the draw prompt and the review input."""
     if _written_letter_page_closeup(spec):
+        return False
+    shot_obj = spec.shot_decision
+    if not (shot_obj and shot_obj.grounded and shot_obj.blank_paper) and is_reading_written_letter(
+        " ".join(filter(None, (spec.action, shot_obj.action if shot_obj else "")))
+    ):
         return False
     if _unlettered_paper_closeup(spec, note):
         return True
@@ -2808,9 +2966,36 @@ def _opened_handwritten_letter_page(spec: PagePanelSpec) -> bool:
 
 
 def _ink_page_rule(spec: PagePanelSpec) -> str:
-    if _opened_handwritten_letter_page(spec):
-        return _ABSTRACT_INK_RULE
-    return _INK_SCRIPT_RULE
+    del spec
+    return WRITTEN_UNREADABLE_INK_RULE
+
+
+def _panel_contract(
+    state: AgentState | None,
+    spec: PagePanelSpec,
+    shot: ShotDecision | None = None,
+    *,
+    note: str = "",
+    rendered_setting: str = "",
+    rendered_action: str = "",
+) -> PanelContract:
+    """Single-source-of-truth PanelContract builder shared by draw and review."""
+    return build_panel_contract(
+        state,
+        spec,
+        shot,
+        note=note,
+        camera_tokens=_effective_camera_tokens(spec),
+        rendered_setting=rendered_setting,
+        rendered_action=rendered_action,
+        wide_or_establishing=_wide_or_establishing(spec),
+        blank_mode=_blank_paper_mode(spec, note),
+        written_page_closeup=_written_letter_page_closeup(spec),
+        unlettered_closeup=_unlettered_paper_closeup(spec, note),
+        written_letter_shot=_written_letter_shot(spec, note),
+        handwritten_ink_page=_handwritten_ink_page(spec, note),
+        newspaper_page=_newspaper_print_page(spec, note),
+    )
 
 
 def _blank_envelope_panel(spec: PagePanelSpec, note: str = "") -> bool:
@@ -2832,35 +3017,37 @@ def _blank_envelope_panel(spec: PagePanelSpec, note: str = "") -> bool:
     return bool(re.search(r"(?i)\benvelopes?\b|信封", text))
 
 
-def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") -> str:
+def _exclusive_paper_prompt(
+    prompt: str,
+    spec: PagePanelSpec,
+    note: str = "",
+    *,
+    contract: PanelContract | None = None,
+) -> str:
     """Blank-paper, cursive-ink, and newspaper clauses never share one prompt."""
     text = prompt or ""
-    ink = _handwritten_ink_page(spec, note)
-    blank = _blank_paper_mode(spec, note)
-    newspaper = _newspaper_print_page(spec, note)
-    if ink:
-        text = text.replace(_PRINT_RULE, "")
-        text = re.sub(
-            r"(?i)completely blank, unmarked paper[^.]*",
-            "",
-            text,
-        )
-        if _written_letter_page_closeup(spec):
-            text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
-            text = re.sub(
-                r"(?i)\bblank\b[^.]*?(?:zero handwriting|zero ink lines)[^.]*\.?", " ", text
-            )
-            text = re.sub(r"(?i)\bzero handwriting\b,?|\bzero ink lines\b,?", " ", text)
-            if _WRITTEN_PAGE_INK_RULE not in text:
-                text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
-    elif blank:
-        text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
-        text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
-        text = _collapse_blank_paper_clauses(text)
-    elif newspaper:
+    resolved = contract or _panel_contract(None, spec, spec.shot_decision, note=note)
+    if resolved.is_written_paper:
         text = text.replace(_PRINT_RULE, "")
         text = text.replace(_INK_SCRIPT_RULE, "")
         text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
+        text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
+        text = re.sub(r"(?i)\bblank\b[^.]*?(?:zero handwriting|zero ink lines)[^.]*\.?", " ", text)
+        text = re.sub(r"(?i)\bzero handwriting\b,?|\bzero ink lines\b,?", " ", text)
+        if resolved.paper_surface == "written_ink_page" and _WRITTEN_PAGE_INK_RULE not in text:
+            text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
+    elif resolved.is_blank_paper:
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
+        text = re.sub(r"(?i)\bcursive handwriting\b", "unmarked paper", text)
+        text = re.sub(r"(?i)visible dark ink[^.]*", "", text)
+        text = _collapse_blank_paper_clauses(text)
+    elif resolved.is_newspaper:
+        text = text.replace(_PRINT_RULE, "")
+        text = text.replace(_INK_SCRIPT_RULE, "")
+        text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
+        text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
         text = re.sub(r"(?i)completely blank, unmarked paper[^.]*", "", text)
         text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
         if _NEWSPAPER_RULE not in text:
@@ -2870,6 +3057,7 @@ def _exclusive_paper_prompt(prompt: str, spec: PagePanelSpec, note: str = "") ->
     else:
         text = text.replace(_INK_SCRIPT_RULE, "")
         text = text.replace(_ABSTRACT_INK_RULE, "")
+        text = text.replace(WRITTEN_UNREADABLE_INK_RULE, "")
         text = re.sub(r"(?i)\bcursive handwriting\b", "", text)
         if not _shot_has_paper_prop(spec, note) and "Correction:" not in text:
             text = text.replace(_PRINT_RULE, "")
@@ -2940,10 +3128,8 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
         return "no people in the image; scenery only"
     if shot.people:
         named = ", ".join(tags.values())
-        extras = action_background_extras(framed, action, shot.action, shot.setting)
-        supporting = _cast_filtered_supporting_figures(
-            shot, framed, action, shot.action, shot.setting
-        )
+        extras = action_background_extras(framed, action, shot.action)
+        supporting = _cast_filtered_supporting_figures(shot, framed, action, shot.action)
         if staged_figure_count(framed):
             if supporting:
                 return (
@@ -3291,6 +3477,41 @@ _STYLE_BOILERPLATE_RE = re.compile(
 def _is_placeholder_lock(value: str | None) -> bool:
     """An empty or placeholder stage value is not a real appearance lock."""
     return is_placeholder_visual_text(value)
+
+
+def _is_invalid_outfit_lock(value: str | None) -> bool:
+    """An empty, placeholder, or non-garment action/scene phrase is not an outfit lock."""
+    return is_placeholder_outfit(value)
+
+
+_YOUNG_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:daughter|son|child|children|boy|girl|teen|teenager|youth|kid|infant|baby|"
+    r"schoolgirl|schoolboy)\b|女儿|儿子|女孩|男孩|孩子|少女|少年"
+)
+_ELDER_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:older|elderly|elder|aged|old)\s+"
+    r"(?:servant|man|woman|butler|valet|maid|housekeeper|lady|gentleman|cook|porter|"
+    r"coachman|footman)\b"
+    r"|\b(?:elderly|aged)\b|老仆|老人|年迈|老管家"
+)
+_ADULT_ROLE_IDENTITY_RE = re.compile(
+    r"(?i)\b(?:servant|butler|valet|footman|maid|housekeeper|porter|coachman|mother|"
+    r"father|stepfather|widow|widower|wife|husband|doctor|"
+    r"professor|landlord|landlady|concierge)\b"
+    r"|仆人|男仆|女仆|管家|母亲|父亲|继父|寡妇|妻子|丈夫|医生|教授"
+)
+
+
+def _adult_or_elder_role_floor(name: str, role: str = "", label: str = "") -> str:
+    """Minimum life stage for an explicitly adult/elder occupational or parental role."""
+    blob = " ".join(part.strip() for part in (name, role, label) if part and part.strip())
+    if not blob or _YOUNG_ROLE_IDENTITY_RE.search(blob):
+        return ""
+    if _ELDER_ROLE_IDENTITY_RE.search(blob):
+        return "elder"
+    if _ADULT_ROLE_IDENTITY_RE.search(blob):
+        return "adult"
+    return ""
 
 
 def _stage_value(mapping: dict[str, str] | None, stage: str) -> str:
@@ -5097,7 +5318,18 @@ def _resolve_person(
             age = stated
             stage = grounding.stage_for_grounded_age(stated)
     function = _row_function(name, row, card)
-    if function == "child" and (stage or "") not in {"child", "teen"}:
+    role_floor = _adult_or_elder_role_floor(
+        name,
+        (row.role if row else "") or (card.role if card else ""),
+        label,
+    )
+    if role_floor == "adult" and _own_elder_identity(state, name):
+        role_floor = "elder"
+    if role_floor and (stage or "") in YOUNG and name != grounding._narrator_bible_name(state):
+        stage = role_floor
+        if age is not None and grounding.stage_for_grounded_age(age) in YOUNG:
+            age = None
+    if function == "child" and not role_floor and (stage or "") not in {"child", "teen"}:
         adult_age = age is not None and grounding.stage_for_grounded_age(age) in {
             "adult",
             "elder",
@@ -5232,7 +5464,7 @@ def _resolve_person(
     if person.hair and _hair_copied_from_other(state, name, person.hair):
         person.hair = ""
     person.face = look_statement("face", person.face, person.gender)
-    person.hair = look_statement("hair", person.hair, person.gender)
+    person.hair = _strip_invented_hair_hedge(look_statement("hair", person.hair, person.gender))
     person.outfit = look_statement("outfit", person.outfit, person.gender)
     return person
 
@@ -5391,7 +5623,10 @@ _HANDWRITING_CUE = re.compile(
     r"(?:lines|text|words|letters|notes|characters)\b"
     r"|\b(?:small|unsteady|uneven|shaky)\s+(?:handwritten\s+)?(?:characters|letters|lines|handwriting)\b"
     r"|\b(?:scrawled|handwritten)\s+(?:heading|title|line|text|lettering)\b"
-    r"|\b(?:visible|written)\s+(?:letter|text|words|writing|handwriting)\b"
+    # "visible letter" can demand readable mail text; "written letter" after a hyphen
+    # (stranger-written letter) is a physical mail prop, not a handwriting cue.
+    r"|\bvisible\s+(?:letter|text|words|writing|handwriting)\b"
+    r"|(?<![\w-])written\s+(?:text|words|writing|handwriting)\b"
     r"|手写|笔迹|字迹|标题|一行[^。；;]{0,12}(?:字|手写)"
 )
 _FEMININE_GARMENT = re.compile(
@@ -5527,7 +5762,7 @@ _BLANK_WRITING_EXPECTATION = re.compile(
     r"|\b(?:written|visible)\s+(?:across|on)\b"
     r"|\b(?:readable|visible)\s+(?:text|words|writing|handwriting|letter)\b"
     r"|\b(?:scrawled|handwritten|uneven)\s+(?:heading|title|handwriting|text|lettering)\b"
-    r"|\b(?:handwritten|hand-written|handwriting)\b"
+    r"|(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwritten|hand-written|handwriting)\b"
     r"|第一行|开篇|写着|标题|手写|笔迹|字迹"
 )
 _PAPER_SURFACE = re.compile(
@@ -5556,12 +5791,22 @@ _VISIBLE_WRITING_DEMAND = re.compile(
     r"|\b(?:visible|written|readable)\s+(?:letter|text|words|writing|handwriting)\b"
     r"|\b(?:opening|first|top|last)\s+(?:handwritten\s+)?line\b"
     r"|\bhandwritten\s+(?:lines?|letter|heading|text)\b"
-    r"|\b(?:handwrit(?:ing|ten)|hand-written|script|written|heading|marks?|text)\b"
+    r"|(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwrit(?:ing|ten)|hand-written)\b"
+    r"|\b(?:script|written|heading|marks?|text)\b"
     r"|标题|第一行|开篇|写着|手写的信|手写字|手写|笔迹"
 )
 
 
+_POSE_KEEP_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:leans?(?:\s+back)?|leaning|sits?|sitting|seated|stands?|standing|"
+    r"lies|lying|kneels?|kneeling|walks?|walking|waits?|waiting|holds?|holding|"
+    r"resting|reaches?|reaching)\b"
+    r"|往.{0,8}一靠|靠|坐|站|躺|跪|走|等|拿|握|伸"
+)
+
+
 def _blank_paper_wording(text: str) -> str:
+    """Strip handwriting demands without deleting a person-pose clause that names a letter prop."""
     kept = []
     cream = _BLANK_CREAM_PAPER_CLOSEUP
     for clause in re.split(r"(?<=[.!?。！？;；])\s*", text or ""):
@@ -5571,6 +5816,12 @@ def _blank_paper_wording(text: str) -> str:
             kept.append(clause.strip())
             continue
         if _HANDWRITING_CUE.search(clause):
+            if _POSE_KEEP_CLAUSE_RE.search(clause) or _FULL_BODY_POSE.search(clause):
+                cleaned_clause = _HANDWRITING_CUE.sub(" ", clause)
+                cleaned_clause = re.sub(r"\s+", " ", cleaned_clause).strip(" ,;.-")
+                if cleaned_clause:
+                    kept.append(cleaned_clause)
+                continue
             continue
         kept.append(clause.strip())
     cleaned = " ".join(kept)
@@ -5595,7 +5846,12 @@ _BLANK_DEMAND_PHRASES = (
         ),
         " ",
     ),
-    (re.compile(r"(?i)\b(?:handwrit(?:ing|ten)|hand-written)\b"), " "),
+    (
+        re.compile(
+            r"(?i)(?<!\bno )(?<!\bzero )(?<!\bwithout )\b(?:handwrit(?:ing|ten)|hand-written)\b"
+        ),
+        " ",
+    ),
     (re.compile(r"手写|笔迹|字迹|标题|第一行|开篇|写着"), " "),
 )
 
@@ -5660,20 +5916,22 @@ def _outfit_stage_fallback(
     outfits = mapping or {}
     stage = (person.stage or "").strip().lower()
     timed = _timed_lock(outfits, fallback, person, shared=person.stage not in YOUNG)
-    if timed and not _is_placeholder_lock(timed):
-        return timed
+    if timed and not _is_invalid_outfit_lock(timed):
+        if not (person.stage in {"adult", "elder"} and _young_stage_look(state, name, timed)):
+            return timed
     lock = (fallback or "").strip()
-    if lock and not _is_placeholder_lock(lock):
-        return lock
+    if lock and not _is_invalid_outfit_lock(lock):
+        if not (person.stage in {"adult", "elder"} and _young_stage_look(state, name, lock)):
+            return lock
     for key, value in outfits.items():
         key_stage, _, _timeline = (key or "").partition("@")
         text = (value or "").strip()
-        if key_stage.strip().lower() == stage and text and not _is_placeholder_lock(text):
+        if key_stage.strip().lower() == stage and text and not _is_invalid_outfit_lock(text):
             return text
     if stage not in YOUNG:
         for fallback_key in ("adult@present", "adult", "adult@past", "default@present", "default"):
             text = (outfits.get(fallback_key) or "").strip()
-            if text and not _is_placeholder_lock(text):
+            if text and not _is_invalid_outfit_lock(text):
                 return text
     row = bible_row(state, name)
     gender = person.gender if person.gender in {"male", "female"} else ""
@@ -5696,7 +5954,7 @@ def _outfit_stage_fallback(
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
     outfit = strip_transient_look("outfit", (person.outfit or "").strip())
-    if _is_placeholder_lock(outfit):
+    if _is_invalid_outfit_lock(outfit):
         outfit = ""
     gender = person.gender
     row = bible_row(state, name)
@@ -5720,8 +5978,9 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             or row.outfit_lock
         )
         own = strip_transient_look("outfit", own)
-        if _is_placeholder_lock(own):
-            own = ""
+        if _is_invalid_outfit_lock(own):
+            fallback_lock = strip_transient_look("outfit", (row.outfit_lock or "").strip())
+            own = "" if _is_invalid_outfit_lock(fallback_lock) else fallback_lock
     if outfit:
         outfit = _rewrite_period_sport_coat(outfit, state.era, state.style_guide)
     if outfit and re.search(
@@ -6289,7 +6548,7 @@ _LATIN_ACTOR = re.compile(
 )
 _ROLE_SYNONYMS = (
     ("novelist", "author", "writer"),
-    ("butler", "servant", "maid"),
+    ("butler", "servant", "valet", "footman", "maid"),
     ("widow", "寡妇"),
     ("protagonist",),
     ("narrator",),
@@ -6297,7 +6556,7 @@ _ROLE_SYNONYMS = (
 )
 _FUNCTION_ROLE_NOUNS = {
     "protagonist": ("novelist", "author", "writer", "protagonist"),
-    "servant": ("butler", "servant", "maid"),
+    "servant": ("butler", "servant", "valet", "footman", "maid"),
     "parent": ("mother", "father", "widow", "parent", "母亲", "父亲", "寡妇"),
 }
 
@@ -6484,6 +6743,8 @@ _ADULT_ROLE_EXTRAS = {
     "servant",
     "maid",
     "butler",
+    "footman",
+    "valet",
 }
 
 
@@ -6512,7 +6773,8 @@ _ABSENT_SUBJECT_SCENERY = re.compile(
 )
 _OFF_PANEL_CLAUSE = re.compile(
     r"(?i)(?:^|[;；]\s*|(?<=\.)\s+)"
-    r"[^;；.]*\b(?:off-panel|off-screen|offscreen)\b[^;；.]*"
+    r"[^;；.]*\b(?:off-panel|off-screen|offscreen|"
+    r"(?:barely\s+)?(?:suggested|implied|hinted)\s+off[- ]?frame)\b[^;；.]*"
     r"|(?:^|[;；]\s*|(?<=\.)\s+)[^;；.]*画外[^;；.]*"
 )
 _ABSENCE_MENTION = re.compile(
@@ -6880,6 +7142,26 @@ def _bind_action_extras(state: AgentState, spec: PagePanelSpec) -> bool:
             stage="adult",
         )
         added = True
+    if shot.people and all(_person_gender(state, spec, name) == "male" for name in shot.people):
+        female_pronoun_staged = bool(
+            re.search(
+                r"(?i)\bher\s+(?:eyes?|hands?|fingers?|face|head|gaze|arm|shoulder)\b"
+                r"|\bshe\s+(?:reaches?|watches?|looks?|hovers?|stands?|peeks?|freezes?)\b",
+                action,
+            )
+        )
+        girl_name = _unique_girl_bible_name(state) if female_pronoun_staged else ""
+        if girl_name and girl_name not in shot.people:
+            shot.people[girl_name] = _restored_person(state, spec, shot, girl_name)
+            if shot.binding is None:
+                shot.binding = ShotBinding(subjects=[ActionSubject(name=girl_name)])
+            elif all(subject.name != girl_name for subject in shot.binding.subjects):
+                shot.binding.subjects.append(ActionSubject(name=girl_name))
+            existing_bases = {(raw or "").split("@", 1)[0] for raw in spec.characters}
+            if girl_name not in existing_bases:
+                stage_tag = shot.people[girl_name].stage or "teen"
+                spec.characters.append(f"{girl_name}@{stage_tag}")
+            added = True
     if added:
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
@@ -6959,7 +7241,12 @@ def _unique_kinship_bible_name(state: AgentState, kind: str) -> str:
 
 _GIRL_IDENTITY_RE = re.compile(r"(?i)\bgirl\b|女孩|姑娘")
 _GIRL_ACTION_RE = re.compile(
-    r"(?i)\b(?:the|a)\s+(?:teenage\s+)?girl\b|\bteenage woman\b|女孩|姑娘|少女"
+    r"(?i)\b(?:the|a)\s+(?:(?:young|small|little|shy|tiny|thin|teenage|school|\d{1,2}-year-old)\s+)*"
+    r"girl(?:['’]s)?\b|\bteenage woman\b|女孩|姑娘|少女"
+)
+_ADULT_WOMAN_ACTION_RE = re.compile(
+    r"(?i)\b(?:the|a)\s+(?:(?:older|adult|grieving|weary|pale|mourning|unknown|strange)\s+)*"
+    r"(?:woman|mother|lady|widow|narrator)(?:['’]s)?\b|母亲|妈妈|女人|叙述者"
 )
 
 
@@ -6973,6 +7260,11 @@ def _unique_girl_bible_name(state: AgentState) -> str:
     unique = list(dict.fromkeys(name for name in names if name))
     if len(unique) == 1:
         return unique[0]
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and narrator in unique:
+        non_narrator = [name for name in unique if name != narrator]
+        if len(non_narrator) == 1:
+            return non_narrator[0]
     return ""
 
 
@@ -6998,6 +7290,21 @@ def _unique_role_depicted_in_action(state: AgentState, name: str, action: str) -
     if _unique_kinship_bible_name(state, "mother") == name and re.search(
         r"(?i)\bmother(?:['’]s)?\b|母亲|妈妈",
         blob,
+    ):
+        return True
+    servant = grounding._servant_bible_name(state)
+    if (
+        servant
+        and name == servant
+        and re.search(
+            r"(?i)(?:\b(?:older|old|elderly)\s+(?:figure|person|man|servant|butler)\b"
+            r"|\ban\s+older\b)"
+            r".{0,80}\b(?:dust\w*|cloth|books?)\b"
+            r"|\b(?:dust\w*|cloth)\b.{0,80}"
+            r"\b(?:older|old|elderly)\s+(?:figure|person|man|servant|butler)?\b"
+            r"|掸|灰尘",
+            blob,
+        )
     ):
         return True
     return False
@@ -7076,6 +7383,12 @@ _SEPARATE_NARRATOR_MOTHER = re.compile(r"我妈|我的母亲|我母亲|妈妈")
 _FIRST_PERSON_SEEN = re.compile(r"(?:^|[。！？；;，,\s\"“「])我")
 _ACTION_MOTHER_ROLE = re.compile(r"(?i)\b(?:the\s+)?(?:mother|widow)\b|母亲|妈妈")
 _ACTION_NARRATOR_ROLE = re.compile(r"(?i)\b(?:the\s+)?(?:girl|narrator|woman)\b|女孩|姑娘|叙述者")
+_ACTION_GIRL_ROLE = re.compile(
+    r"(?i)\b(?:(?:young|teen(?:age)?|little)\s+)?(?:girl|schoolgirl|daughter)\b|女孩|少女|女儿|小姑娘"
+)
+_GIRL_EVIDENCE_NAME = re.compile(
+    r"女孩|少女|女儿|\b(?:girl|teen(?:ager)?|schoolgirl|daughter)\b", re.I
+)
 _ACTION_CHILD_ROLE = re.compile(r"(?i)\b(?:boy|son|child)\b|儿子|男孩|孩子")
 _BEREAVED_PARENT_BEAT = re.compile(
     r"我的儿子|我死了的孩子|我那死了的孩子|儿子昨天死了|"
@@ -7211,6 +7524,8 @@ def _evidence_person_depicted(
         action or ""
     ):
         return True
+    if _GIRL_EVIDENCE_NAME.search(f"{name} {raw}") and _ACTION_GIRL_ROLE.search(action or ""):
+        return True
     return bool(mentions(action, name) or mentions(action, raw) or name in (action or ""))
 
 
@@ -7290,6 +7605,52 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
         ):
             _drop_shot_person(spec, raw)
             changed = True
+        row_for_name = bible_row(state, name)
+        is_grounded_female_youth = bool(
+            _GIRL_EVIDENCE_NAME.search(f"{name} {raw}")
+            or (
+                row_for_name is not None
+                and row_for_name.narrative_function == "child"
+                and (row_for_name.gender or "").strip() == "female"
+            )
+        )
+        if (
+            is_grounded_female_youth
+            and narrator
+            and name != narrator
+            and narrator in shot.people
+            and narrator not in (shot.person_evidence or {})
+            and not _ACTION_MOTHER_ROLE.search(action)
+            and not _source_depicts_separate_mother(source)
+            and not re.search(
+                r"(?i)\b(?:adult\s+woman|the\s+woman|both\s+women|mother\s+and\s+daughter)\b|成年女子|母女",
+                action,
+            )
+        ):
+            _drop_shot_person(spec, narrator)
+            if spec.characters:
+                person_obj = shot.people.get(name)
+                stage = (person_obj.stage if person_obj is not None else "") or ""
+                replacement = f"{name}@{stage}" if stage else name
+                rebuilt: list[str] = []
+                seen_bases: set[str] = set()
+                for token in spec.characters:
+                    base = (token or "").split("@", 1)[0].strip()
+                    if base == narrator:
+                        if name not in seen_bases:
+                            rebuilt.append(replacement)
+                            seen_bases.add(name)
+                        continue
+                    if base and base not in seen_bases:
+                        rebuilt.append(token)
+                        seen_bases.add(base)
+                if name not in seen_bases:
+                    rebuilt.append(replacement)
+                spec.characters = rebuilt
+            spec.resolved_cast = {
+                key: value.model_copy(deep=True) for key, value in shot.people.items()
+            }
+            changed = True
     extras = [
         extra
         for extra in list(shot.people)
@@ -7340,6 +7701,19 @@ def _promote_grounded_person_evidence(state: AgentState, spec: PagePanelSpec) ->
             and not (shot.person_evidence or {}).get(name)
             and name not in (shot.person_evidence or {})
         )
+        bound_names = {
+            subject.name
+            for subject in (shot.binding.subjects if shot.binding is not None else [])
+            if subject.name
+        }
+        visible_actor = bool(
+            re.search(
+                r"(?i)\b(?:man|valet|butler|servant|footman)\b|男人|仆人|男仆",
+                action,
+            )
+        )
+        if dialogue_only and name in bound_names and visible_actor:
+            continue
         planned_here = {
             (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
         }
@@ -7623,7 +7997,7 @@ def _sanitize_unrenderable_micro_details(spec: PagePanelSpec) -> bool:
         raw = text or ""
         cleaned = _BITTEN_NAIL_SPEC.sub(" ", raw)
         cleaned = _FIFTH_CANDLE_OPTICS.sub(" lit candles ", cleaned)
-        cleaned = _FIFTH_CANDLE_PROP.sub(" five candles ", cleaned)
+        cleaned = _FIFTH_CANDLE_PROP.sub(" candle ", cleaned)
         if cleaned == raw:
             return raw
         return re.sub(r"\s+", " ", cleaned).strip(" ,;.")
@@ -7640,6 +8014,21 @@ def _sanitize_unrenderable_micro_details(spec: PagePanelSpec) -> bool:
             cleaned = _clean(current)
             if cleaned != current:
                 setattr(shot, field, cleaned)
+                changed = True
+    source = f"{spec.source_beat or ''} {(shot.source_beat if shot is not None else '') or ''}"
+    if re.search(r"四支蜡烛|\bfour\s+(?:tall\s+)?candles\b", source, re.I):
+        extra = re.compile(
+            r"(?i)(?:[,;]?\s*)?(?:and\s+)?a woman's hand reaches in from the edge"
+            r" to set a (?:fifth |five )?candles? on the table beside the bed"
+        )
+        for owner, field in ((spec, "action"), (shot, "action")):
+            if owner is None:
+                continue
+            current = getattr(owner, field) or ""
+            cleaned = extra.sub("", current)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+            if cleaned != current:
+                setattr(owner, field, cleaned)
                 changed = True
     return changed
 
@@ -7863,39 +8252,83 @@ def _planned_parent_name(state: AgentState, spec: PagePanelSpec) -> str:
     return ""
 
 
+_GENERIC_FEMALE_PARENT_ROLES = frozenset({"mother", "widow", "母亲", "寡妇", "妈妈"})
+_GENERIC_MALE_PARENT_ROLES = frozenset(
+    {"father", "stepfather", "older man", "old man", "父亲", "爸爸"}
+)
+_SPECIFIC_MALE_PARENT_RE = re.compile(r"(?i)\bstepfather\b|继父|父亲")
+_SPECIFIC_FEMALE_PARENT_RE = re.compile(r"(?i)\bmother\b|母亲|继母")
+
+
 def _collapse_role_extras_onto_planned(state: AgentState, spec: PagePanelSpec) -> bool:
-    """Map a staged mother/widow extra onto the planned parent bible row."""
+    """Map staged generic parent role extras onto the planned parent character."""
     shot = spec.shot_decision
     if shot is None or not shot.people:
         return False
+    changed = False
     parent = _planned_parent_name(state, spec)
-    if not parent:
-        return False
     planned_names = {
         (raw or "").split("@", 1)[0].strip() for raw in spec.characters if (raw or "").strip()
     }
-    extras = [
-        name
-        for name in list(shot.people)
-        if name != parent
-        and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
-        and name not in planned_names
-    ]
-    if not extras:
-        return False
-    if parent not in shot.people:
-        shot.people[parent] = shot.people[extras[0]].model_copy(deep=True)
-        shot.people[parent].label = parent
-    for extra in extras:
-        shot.people.pop(extra, None)
-        if shot.binding is not None:
-            shot.binding.subjects = [
-                subject for subject in shot.binding.subjects if subject.name != extra
+    if parent:
+        extras = [
+            name
+            for name in list(shot.people)
+            if name != parent
+            and name.casefold() in {"mother", "widow", "母亲", "寡妇"}
+            and name not in planned_names
+        ]
+        if extras:
+            if parent not in shot.people:
+                shot.people[parent] = shot.people[extras[0]].model_copy(deep=True)
+                shot.people[parent].label = parent
+            for extra in extras:
+                shot.people.pop(extra, None)
+                if shot.binding is not None:
+                    shot.binding.subjects = [
+                        subject for subject in shot.binding.subjects if subject.name != extra
+                    ]
+                    if all(subject.name != parent for subject in shot.binding.subjects):
+                        shot.binding.subjects.append(ActionSubject(name=parent))
+            changed = True
+    # Also dedupe generic English/role parent duplicates when a specific parent
+    # of the same gender is already staged (e.g. 继父 + father, 母亲 + mother).
+    for specific_re, generic_set in (
+        (_SPECIFIC_MALE_PARENT_RE, _GENERIC_MALE_PARENT_ROLES),
+        (_SPECIFIC_FEMALE_PARENT_RE, _GENERIC_FEMALE_PARENT_ROLES),
+    ):
+        specific = next(
+            (
+                name
+                for name in shot.people
+                if specific_re.search(name) and name.casefold() not in {"father", "mother"}
+            ),
+            "",
+        )
+        if not specific:
+            continue
+        dups = [
+            name
+            for name in list(shot.people)
+            if name != specific and name.casefold() in generic_set
+        ]
+        if not dups:
+            continue
+        for dup in dups:
+            shot.people.pop(dup, None)
+            if shot.binding is not None:
+                shot.binding.subjects = [
+                    subject for subject in shot.binding.subjects if subject.name != dup
+                ]
+            spec.characters = [
+                raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() != dup
             ]
-            if all(subject.name != parent for subject in shot.binding.subjects):
-                shot.binding.subjects.append(ActionSubject(name=parent))
-    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
-    return True
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+    return changed
 
 
 _GENERIC_SERVANT_ROLES = frozenset(
@@ -8119,21 +8552,30 @@ def _is_co_cast_young_narrator_row(state: AgentState, name: str, narrator: str) 
     blob = f"{row.name} {row.role}"
     if re.search(r"(?i)\b(?:mother|widow|parent|son|boy)\b|母亲|寡妇|妈妈|儿子|男孩", blob):
         return False
+    if not _YOUNG_NARRATOR_ROLE_RE.search(blob):
+        return False
+    if re.search(
+        r"(?i)(?:\bnarrator\b|\bletter[- ]?writer\b|"
+        r"\b(?:version|self|form)\s+of\s+(?:the\s+)?"
+        r"(?:(?:letter[- ]?)?writer|woman|unknown\s+woman|protagonist)\b|"
+        r"叙述者|写信人)",
+        row.role or "",
+    ):
+        return True
+    # Catalogued thirteen-year-old / schoolgirl self of the letter writer, e.g.
+    # 「十三岁的小女孩」 whose role is "the girl when she first met the novelist".
     return bool(
         re.search(
-            r"(?i)(?:\bnarrator\b|\bletter[- ]?writer\b|"
-            r"\b(?:version|self|form)\s+of\s+(?:the\s+)?"
-            r"(?:(?:letter[- ]?)?writer|woman|unknown\s+woman|protagonist)\b|"
-            r"叙述者|写信人)",
-            row.role or "",
+            r"(?i)(?:十三岁|第一次|初遇|初见|first\s+met|when\s+she\s+(?:first\s+)?met|"
+            r"schoolgirl|at\s+the\s+entrance|门口)",
+            blob,
         )
-        and _YOUNG_NARRATOR_ROLE_RE.search(blob)
     )
 
 
 _GENERIC_YOUTH_NARRATOR_PLACEHOLDER_RE = re.compile(
     r"(?i)^(?:the\s+)?(?:young\s+|teen(?:age)?\s+|little\s+)?(?:girl|schoolgirl|daughter)$"
-    r"|^女孩$|^少女$|^小女孩$"
+    r"|^女孩$|^少女$|^小女孩$|^十三岁的小女孩$|^13[- ]?year[- ]?old\s+girl$"
 )
 
 
@@ -8758,6 +9200,67 @@ def _restore_planned_letter_action(spec: PagePanelSpec) -> bool:
     return False
 
 
+_TRUNCATED_SUBJECT_POSE_RE = re.compile(
+    r"(?i)\b(?:girl|boy|woman|man|mother|father|servant|novelist|writer|daughter|son|"
+    r"she|he|person\s+[A-Z]|crouch(?:es|ing)?|kneels?|kneeling|stands?|standing|"
+    r"sits?|sitting|opens?|opening|blocks?|blocking|watches?|watching|peers?|peering|"
+    r"holds?|holding|walks?|walking|looks?|looking|leans?|leaning)\b"
+    r"|女孩|少女|女人|男人|母亲|仆人|蹲|站|坐|推开|看着|窥视|握着|拿着"
+)
+
+
+def _restore_truncated_subject_clause(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Restore a grounded leading subject clause when shot.action kept only a trailing clause."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    planned = (spec.action or "").strip()
+    current = (shot.action or "").strip()
+    if not planned or not current or planned.casefold() == current.casefold():
+        return False
+    if re.match(r"^\s*['’]s\b", current):
+        if re.search(r"""["“「'].+["”」']|\b\d{2,}\b""", planned) and not re.search(
+            r"""["“「'].+["”」']|\b\d{2,}\b""", current
+        ):
+            return False
+        if _TRUNCATED_SUBJECT_POSE_RE.search(planned):
+            shot.action = planned
+            return True
+    if ";" not in planned:
+        return False
+    parts = [part.strip() for part in planned.split(";") if part.strip()]
+    if len(parts) < 2:
+        return False
+    norm_cur = current.rstrip(" .").casefold()
+    norm_tail = parts[-1].rstrip(" .").casefold()
+    if norm_cur != norm_tail:
+        return False
+    if re.search(r"""["“「'].+["”」']|\b\d{2,}\b""", planned) and not re.search(
+        r"""["“「'].+["”」']|\b\d{2,}\b""", current
+    ):
+        return False
+    sole = next(iter(shot.people)) if len(shot.people) == 1 else ""
+    kept_leading = []
+    for clause in parts[:-1]:
+        if _OFF_PANEL_CLAUSE.search(clause) or _ABSENCE_MENTION.search(clause):
+            continue
+        if sole and _clause_names_uncast_person(state, spec, sole, clause):
+            continue
+        kept_leading.append(clause)
+    if not kept_leading:
+        return False
+    leading_blob = "; ".join(kept_leading)
+    if not _TRUNCATED_SUBJECT_POSE_RE.search(leading_blob):
+        return False
+    needs_restore = not _TRUNCATED_SUBJECT_POSE_RE.search(current) or bool(
+        sole and _ORPHAN_SOLO_COLLISION_RE.search(current)
+    )
+    if not needs_restore:
+        return False
+    shot.action = f"{leading_blob}; {current}"
+    return True
+
+
 def _restore_displaced_planned_action(spec: PagePanelSpec) -> bool:
     """Keep the planned visible beat when grounding substituted another sentence."""
     shot = spec.shot_decision
@@ -8849,7 +9352,7 @@ def _clause_names_uncast_person(
         canonical = grounding._canonical_name(name, index) or name
         if canonical == sole_canonical or name == sole:
             continue
-        if mentions(blob, name) or name.casefold() in blob.casefold():
+        if mentions(blob, name) or _name_in_text(name, blob):
             return True
         role_text = (role or "").strip()
         if len(role_text) >= 4 and role_text.casefold() in blob.casefold():
@@ -8876,7 +9379,52 @@ def _clause_names_uncast_person(
                 return True
             if "novelist" in token or "小说家" in token:
                 return True
+    shot = spec.shot_decision
+    sole_person = shot.people.get(sole) if shot is not None else None
+    sole_gender = (sole_person.gender or "").strip().casefold() if sole_person is not None else ""
+    sole_label = " ".join(
+        part for part in (sole, sole_person.label if sole_person is not None else "") if part
+    )
+    if re.search(r"(?i)女人|女孩|少女|母亲|女性|\b(?:woman|girl|mother|female)\b", sole_label):
+        sole_gender = "female"
+    elif re.search(r"(?i)男人|男孩|少年|父亲|男性|\b(?:man|boy|father|male)\b", sole_label):
+        sole_gender = "male"
+    if sole_gender in {"male", "female"}:
+        if sole_gender == "female" and _BED_CHILD_ACTION.search(blob):
+            return False
+        opp_re = _FEMALE_PERSON_REF if sole_gender == "male" else _MALE_PERSON_REF
+        for match in opp_re.finditer(blob):
+            before = blob[max(0, match.start() - 24) : match.start()]
+            if _NEGATED_PERSON_BEFORE.search(before):
+                continue
+            token = match.group(0)
+            if token.endswith(("'s", "’s")):
+                after = blob[match.end() :]
+                if (
+                    not _PERSON_BODY_POSSESSIVE.search(after)
+                    and grounding._mention_kind(blob, match.start(), match.end()) != "subject"
+                ):
+                    continue
+            return True
     return False
+
+
+_FEMALE_PERSON_REF = re.compile(
+    r"(?i)\b(?:the|a|an|her|sleeping|young|little|teenage|small)\s+"
+    r"(?:(?:young|little|sleeping|teenage|small)\s+)*"
+    r"(?:girl|woman|lady|mother|daughter)(?:['’]s)?\b|女孩|少女|女人|母亲"
+)
+_MALE_PERSON_REF = re.compile(
+    r"(?i)\b(?:the|a|an|his|sleeping|young|little|old|elderly)\s+"
+    r"(?:(?:young|little|sleeping|old|elderly)\s+)*"
+    r"(?:boy|man|gentleman|writer|novelist|father|son)(?:['’]s)?\b|男孩|少年|男人|作家|小说家|父亲"
+)
+_PERSON_BODY_POSSESSIVE = re.compile(
+    r"(?i)^\s*(?:(?:sleeping|small|thin|slight|pale|young|fragile|dim|dark|shadowy|ghostly)\s+)*"
+    r"(?:form|silhouette|figure|body|face|eyes?|hands?|head|profile|shoulders?|arms?|legs?|back|"
+    r"shadow|posture|frame)\b"
+)
+_NEGATED_PERSON_BEFORE = re.compile(r"(?i)\b(?:no|without|not|neither)\s+(?:other\s+)?$")
 
 
 _CAMERA_ONLY_ACTION = re.compile(
@@ -9159,19 +9707,70 @@ def _off_cast_search_labels(state: AgentState, spec: PagePanelSpec) -> list[str]
     return labels
 
 
+_META_SETTING_DIRECTIVE = re.compile(
+    r"(?i)\b(?:dream[- ]vision\s+panel|struck\s+through|crossed\s+out|"
+    r"split[- ](?:screen|frame|panel)|multi[- ]panel|inset\s+(?:panel|frame|vignette))\b"
+)
+_OFF_CAST_DREAM_DEPICTION = re.compile(
+    r"(?i)\b(?:dream(?:s|ed|t|ing|like|-vision)?|imagin(?:ed|ing)|wearing|beard|glasses|"
+    r"struck\s+through|crossed\s+out)\b|梦见|戴眼镜|白胡子|模样|出现"
+)
+
+
+def _uncast_figure_is_off_cast(state: AgentState, spec: PagePanelSpec, blob: str) -> bool:
+    match = _UNCAST_FIGURE.search(blob)
+    if not match:
+        return False
+    token = match.group(0).casefold()
+    shot = spec.shot_decision
+    kept = (shot.people if shot is not None else spec.resolved_cast) or {}
+    kept_blobs = []
+    for name, person in kept.items():
+        row = bible_row(state, name)
+        kept_blobs.append(
+            " ".join(
+                part
+                for part in (
+                    name,
+                    person.label,
+                    person.stage,
+                    row.role if row is not None else "",
+                    row.identity_line if row is not None else "",
+                )
+                if part
+            ).casefold()
+        )
+    if "elderly" in token or "old man" in token or "older man" in token or "老年人" in token:
+        return not any(
+            "elder" in b or "old man" in b or "older man" in b or "老" in b for b in kept_blobs
+        )
+    if "novelist" in token or "小说家" in token:
+        return not any(
+            "novelist" in b or "writer" in b or "小说家" in b or "作家" in b for b in kept_blobs
+        )
+    return True
+
+
 def _clause_describes_off_cast_person(state: AgentState, spec: PagePanelSpec, clause: str) -> bool:
     """True when a setting clause stages an off-cast person's face, gaze, or action."""
     blob = clause or ""
     if not blob:
         return False
+    if _META_SETTING_DIRECTIVE.search(blob):
+        return True
     folded = blob.casefold()
     named = any(
         mentions(blob, label) or label.casefold() in folded
         for label in _off_cast_search_labels(state, spec)
     )
-    if not named and not _UNCAST_FIGURE.search(blob):
+    uncast_fig = _uncast_figure_is_off_cast(state, spec, blob)
+    if not named and not uncast_fig:
         return False
-    return bool(_OFF_CAST_DEPICTION.search(blob) or _VISIBLE_PERSON_ACTING.search(blob))
+    return bool(
+        _OFF_CAST_DEPICTION.search(blob)
+        or _VISIBLE_PERSON_ACTING.search(blob)
+        or (uncast_fig and _OFF_CAST_DREAM_DEPICTION.search(blob))
+    )
 
 
 def _strip_off_cast_scene_text(state: AgentState, spec: PagePanelSpec, text: str) -> str:
@@ -9529,10 +10128,13 @@ _ORPHAN_SOLO_OTS_RE = re.compile(
 _ORPHAN_SOLO_COLLISION_RE = re.compile(
     r"(?i)(?:[,;]\s*)?\b(?:"
     r"their\s+(?:torsos?|bodies|shoulders?|chests?|faces?)\s+"
+    r"(?:(?:nearly|almost)\s+)?(?:touch(?:ing)?|brush(?:ing)?|bump(?:ing)?)"
+    r"(?:\s+and\s+|\s*[,;]\s*)?"
+    r"|(?:their\s+(?:torsos?|bodies|shoulders?|chests?|faces?)\s+"
     r"(?:near-?colliding|colliding|almost\s+colliding|inches\s+apart|pressing)"
     r"|near-?colliding"
     r"|(?:the\s+)+forward\s+stride\s+is\s+broken"
-    r")\b[^,;.]*[,;]?"
+    r")\b[^,;.]*[,;]?)"
 )
 
 
@@ -9751,13 +10353,16 @@ def _person_visually_staged(state: AgentState, spec: PagePanelSpec, name: str, a
         return True
     if _girl_noun_stages_person(state, name, blob):
         return True
+    if _unique_role_depicted_in_action(state, name, blob):
+        return True
     narrator = grounding._narrator_bible_name(state)
     if name == narrator and (
         mentions(blob, narrator)
         or grounding._FIRST_PERSON.search(blob)
         or re.search(
-            r"(?i)\b(?:the|a)\s+(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old\s+|"
-            r"teenage\s+)?(?:girl|woman|narrator)\b"
+            r"(?i)\b(?:the|a)\s+(?:(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old|"
+            r"teen(?:age)?|young|adolescent|little|thin|pale|unnamed|unknown)\s+){0,2}"
+            r"(?:girl|woman|narrator)\b"
             r"|女孩|姑娘|少女",
             blob,
         )
@@ -9772,11 +10377,23 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
     if shot is None or not shot.people:
         return False
     action = f"{spec.action or ''} {shot.action or ''}"
+    bed_blob = " ".join(
+        part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
+    )
+    bed_child_scene = bool(_BED_CHILD_ACTION.search(bed_blob) or _BED_CHILD_ACTION.search(action))
+    # English "child's bed" / "child's small clenched hand" stages a child who is
+    # already planned in this shot, but never invents one (a background child's
+    # bed alone is not a depicted child).
+    planned_bed_child_scene = bed_child_scene or bool(_EN_CHILD_POSSESSIVE_STAGE.search(bed_blob))
     dropped: list[str] = []
     staged = [
         name
         for name in shot.people
-        if not _background_cast_label(name) and _person_visually_staged(state, spec, name, action)
+        if not _background_cast_label(name)
+        and (
+            _person_visually_staged(state, spec, name, action)
+            or (planned_bed_child_scene and bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)))
+        )
     ]
     bed_child_bible = _bed_child_bible_name(state)
     for name in list(shot.people):
@@ -9788,9 +10405,8 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             or grounding.depicted_role(name, action, grounding._name_index(state)) == "offscreen"
         )
         unmentioned = bool(staged) and name not in staged
-        bed_child = bool(_BED_CHILD_ACTION.search(action)) and (
-            name == _bed_child_bible_name(state)
-            or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
+        bed_child = planned_bed_child_scene and (
+            name == bed_child_bible or bool(re.search(r"儿子|男孩|child|boy|son", name, re.I))
         )
         if bed_child:
             continue
@@ -9801,9 +10417,17 @@ def _drop_absent_possessive_unmentioned_cast(state: AgentState, spec: PagePanelS
             and name in planned_names
             and bed_child_bible
             and bed_child_bible in shot.people
-            and bool(_BED_CHILD_ACTION.search(action))
+            and bed_child_scene
         ):
             # The planned bereaved mother stays beside her dead child in bed.
+            continue
+        if (
+            name == narrator
+            and name in planned_names
+            and bed_child_scene
+            and any(re.search(r"儿子|男孩|child|boy|son", other, re.I) for other in shot.people)
+        ):
+            # Synthetic bed child ("boy") co-cast with the planned bereaved mother.
             continue
         if absent or unmentioned:
             dropped.append(name)
@@ -9872,9 +10496,37 @@ def _name_shown_in_action(state: AgentState, spec: PagePanelSpec, name: str, act
     if _function_role_in_action(state, name, action):
         return True
     role = _character_role(state, name)
+    _role_stopwords = {
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "her",
+        "his",
+        "who",
+        "that",
+        "this",
+        "not",
+        "but",
+        "are",
+        "was",
+        "has",
+        "have",
+        "into",
+        "onto",
+        "over",
+        "under",
+        "narrator",
+        "protagonist",
+        "character",
+        "unknown",
+        "unnamed",
+    }
     if role and any(
         _label_in_action(token, action)
-        for token in re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{1,}", role)
+        for token in re.findall(r"[A-Za-z]{3,}|[\u3400-\u9fff]{2,}", role)
+        if token.casefold() not in _role_stopwords
     ):
         return True
     shot = spec.shot_decision
@@ -9957,13 +10609,27 @@ def _narrator_depicted_in_action(state: AgentState, spec: PagePanelSpec, action:
     narrator = grounding._narrator_bible_name(state)
     if not narrator or grounding.classmate_actor(action):
         return False
+    shot = spec.shot_decision
+    girl = _unique_girl_bible_name(state)
+    has_distinct_young_female = bool(
+        shot is not None
+        and any(
+            other != narrator
+            and _person_gender(state, spec, other) == "female"
+            and ((person.stage or "") in {"child", "teen"} or other == girl)
+            for other, person in shot.people.items()
+        )
+    )
+    if has_distinct_young_female or (
+        girl and girl != narrator and _GIRL_ACTION_RE.search(action or "")
+    ):
+        if mentions(action, narrator):
+            return True
+        return bool(_ADULT_WOMAN_ACTION_RE.search(action or ""))
     if mentions(action, narrator) or _name_shown_in_action(state, spec, narrator, action):
         return True
     if grounding._FIRST_PERSON.search(action or ""):
         return True
-    girl = _unique_girl_bible_name(state)
-    if girl and girl != narrator and _GIRL_ACTION_RE.search(action or ""):
-        return bool(re.search(r"(?i)\b(?:the|a)\s+(?:woman|narrator)\b|叙述者", action or ""))
     return bool(
         re.search(
             r"(?i)\b(?:the|a)\s+(?:teenage\s+)?(?:girl|woman|narrator)\b|女孩|姑娘|少女",
@@ -10037,16 +10703,33 @@ def _prune_context_cast_pollution(state: AgentState, spec: PagePanelSpec) -> boo
     staged_fit = _action_role_slots(slot_action) >= len(shot.people) > 0 or (
         grounding._joint_presence(slot_action) and len(shot.people) >= 2
     )
-    dropped = []
-    for name, person in list(shot.people.items()):
+    solo_alone = bool(
+        re.search(r"(?i)\balone\b|\bby\s+(?:her|him)self\b|独自|一个人|孤零零", slot_action)
+    )
+    source_blob = f"{spec.source_beat or ''} {shot.source_beat or ''}"
+    parent_absent_in_source = bool(
+        re.search(
+            r"(?i)(?:我妈|母亲|妈妈)(?:不在家|外出|刚躺下睡着|睡着了|已经睡着)"
+            r"|\bmother\s+(?:is|was)\s+(?:not\s+home|away|out|asleep)\b",
+            source_blob,
+        )
+    )
+    visibility = {}
+    for name in shot.people:
         canonical = grounding._canonical_name(name, index) or name
-        visible = (
+        visibility[name] = (
             _name_shown_in_action(state, spec, canonical, action)
             or mentions(action, canonical)
             or mentions(action, name)
             or _function_role_in_action(state, canonical, action)
             or any(_label_in_action(label, action) for label in _planned_labels(state, canonical))
+            or (canonical == narrator and _narrator_depicted_in_action(state, spec, action))
         )
+    any_visible = any(visibility.values())
+    dropped = []
+    for name, person in list(shot.people.items()):
+        canonical = grounding._canonical_name(name, index) or name
+        visible = visibility[name]
         in_plan = name in planned or canonical in planned
         joint_member = joint and (
             canonical == narrator
@@ -10075,16 +10758,38 @@ def _prune_context_cast_pollution(state: AgentState, spec: PagePanelSpec) -> boo
             or bool(re.search(r"儿子|男孩|child|boy|son", f"{name} {canonical}", re.I))
         ):
             continue
+        if (
+            len(shot.people) >= 2
+            and any_visible
+            and not visible
+            and not joint_member
+            and (
+                solo_alone
+                or (_parent_role_name(state, canonical) and parent_absent_in_source)
+                or (_parent_role_name(state, canonical) and not _BED_CHILD_ACTION.search(bed_blob))
+            )
+        ):
+            dropped.append(name)
+            continue
         if planned and not in_plan and not visible and not joint_member and not staged_fit:
             dropped.append(name)
-    if not dropped:
+    if not dropped or len(dropped) >= len(shot.people):
         return False
+    dropped_set = set(dropped)
+    dropped_canon = {grounding._canonical_name(n, index) or n for n in dropped}
     for name in dropped:
         shot.people.pop(name, None)
         if shot.binding is not None:
             shot.binding.subjects = [
                 subject for subject in shot.binding.subjects if subject.name != name
             ]
+    spec.characters = [
+        raw
+        for raw in spec.characters
+        if (raw or "").split("@", 1)[0].strip() not in dropped_set
+        and (grounding._canonical_name((raw or "").split("@", 1)[0].strip(), index) or "")
+        not in dropped_canon
+    ]
     spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
     return True
 
@@ -10175,8 +10880,33 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
                 )
             )
         )
-        planned_narrator = name == grounding._narrator_bible_name(state) and name in planned
+        narrator_name = grounding._narrator_bible_name(state)
+        is_narrator = bool(narrator_name and name == narrator_name)
+        person_obj = shot.people.get(name)
+        has_distinct_young_female = bool(
+            is_narrator
+            and (person_obj is None or (person_obj.stage or "") not in {"child", "teen"})
+            and any(
+                other != name
+                and _person_gender(state, spec, other) == "female"
+                and (
+                    (other_person.stage or "") in {"child", "teen"}
+                    or other == _unique_girl_bible_name(state)
+                )
+                for other, other_person in shot.people.items()
+            )
+        )
+        if has_distinct_young_female and not _narrator_depicted_in_action(state, spec, action):
+            dropped.append(name)
+            continue
+        planned_narrator = is_narrator and name in planned
         if planned_narrator and _narrator_depicted_in_action(state, spec, action):
+            continue
+        if (
+            name in planned
+            and _deathbed_action_panel(spec, shot)
+            and (is_narrator or narrator_variant_name(name) or _mother_clone_name(state, name))
+        ):
             continue
         if _grounded_evidence_keeps(state, spec, name):
             continue
@@ -10186,12 +10916,23 @@ def _prune_unseen_panel_people(state: AgentState, spec: PagePanelSpec) -> bool:
         if visible:
             continue
     if dropped:
+        dropped_set = set(dropped)
+        index = grounding._name_index(state)
         for name in dropped:
             shot.people.pop(name, None)
             if shot.binding is not None:
                 shot.binding.subjects = [
                     subject for subject in shot.binding.subjects if subject.name != name
                 ]
+        spec.characters = [
+            raw
+            for raw in spec.characters
+            if (
+                (raw or "").split("@", 1)[0].strip() not in dropped_set
+                and (grounding._canonical_name((raw or "").split("@", 1)[0].strip(), index) or "")
+                not in dropped_set
+            )
+        ]
         spec.resolved_cast = {
             key: value.model_copy(deep=True) for key, value in shot.people.items()
         }
@@ -10608,7 +11349,7 @@ _EXPLICIT_TEEN_ACTION = re.compile(
     r"|少女|女学生"
 )
 _EXPLICIT_CHILD_ACTION = re.compile(
-    r"(?i)\b(?:young\s+child|little\s+girl|small\s+child|schoolchild)\b|小女孩|小孩"
+    r"(?i)\b(?:young\s+child|little\s+girl|small\s+child|schoolchild)\b(?!['’]s)|小女孩|小孩"
 )
 _EXPLICIT_ADULT_FOR_SUBJECT = re.compile(
     r"(?i)\b(?:adult\s+woman|grown\s+woman|middle[- ]aged\s+woman|adult\s+man)\b"
@@ -10872,6 +11613,296 @@ def _drop_unstaged_classmate(state: AgentState, spec: PagePanelSpec) -> bool:
     return dropped
 
 
+_POSSESSIVE_PROP_NOUNS = (
+    r"(?:closed|open|locked|dark|bare|yellow|brown|old|front|wooden|heavy|thick|"
+    r"empty|quiet|dim|apartment|building|corridor|hallway)?\s*"
+    r"(?:door|doorway|threshold|room|apartment|flat|house|bag|travel\s+bag|"
+    r"suitcase|luggage|letter|envelope|desk|window|bell|doorbell|corridor|hallway|books?)"
+)
+
+
+def _drop_possessive_only_people(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop a staged character who appears in the action only as a possessive prop owner."""
+    shot = spec.shot_decision
+    if shot is None or len(shot.people) < 2:
+        return False
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if not action.strip():
+        return False
+    dropped = False
+    for name in list(shot.people):
+        if len(shot.people) < 2:
+            break
+        row = bible_row(state, name)
+        labels = [name]
+        if row is not None:
+            for alias in row.aliases or []:
+                if alias and alias not in labels:
+                    labels.append(alias)
+        labels = sorted(
+            {lbl.strip() for lbl in labels if lbl and lbl.strip()}, key=len, reverse=True
+        )
+        matched_possessive = False
+        remainder = action
+        for lbl in labels:
+            pat = re.compile(
+                rf"(?i)(?<![A-Za-z0-9_]){re.escape(lbl)}(?:'s|’s)\s+{_POSSESSIVE_PROP_NOUNS}\b"
+            )
+            if pat.search(remainder):
+                matched_possessive = True
+                remainder = pat.sub(" ", remainder)
+        if not matched_possessive:
+            continue
+        still_named = False
+        for lbl in labels:
+            pat = re.compile(rf"(?i)(?<![A-Za-z0-9_]){re.escape(lbl)}(?![A-Za-z0-9_])")
+            if pat.search(remainder):
+                still_named = True
+                break
+        if still_named:
+            continue
+        gender = (shot.people[name].gender or (row.gender if row else "") or "").strip().casefold()
+        other_same_gender = any(
+            other != name and ((shot.people[other].gender or "").strip().casefold() == gender)
+            for other in shot.people
+        )
+        if gender == "male" and not other_same_gender:
+            if re.search(r"(?i)\b(?:he|him|his|himself)\b", remainder):
+                continue
+        elif gender == "female" and not other_same_gender:
+            if re.search(r"(?i)\b(?:she|her|hers|herself)\b", remainder):
+                continue
+        _drop_shot_person(spec, name)
+        dropped = True
+    if dropped:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        spec.characters = [
+            raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() in shot.people
+        ]
+    return dropped
+
+
+def _panel_people_are_servants_only(state: AgentState, spec: PagePanelSpec) -> bool:
+    """True when every staged person is the named/generic servant role."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    servant = grounding._servant_bible_name(state)
+    for name in shot.people:
+        folded = (name or "").strip().casefold()
+        if folded in _GENERIC_SERVANT_ROLES:
+            continue
+        if servant and name == servant:
+            continue
+        row = bible_row(state, name)
+        function = (row.narrative_function if row is not None else "") or infer_narrative_function(
+            name=name,
+            role=(row.role if row is not None else _character_role(state, name)),
+        )
+        if function == "servant":
+            continue
+        if row is not None and re.search(r"(?i)\bservant\b|仆人|男仆|管家", row.role or ""):
+            continue
+        return False
+    return True
+
+
+def _action_depicts_entering_recipient(action: str) -> bool:
+    """Establishing beats where the letter recipient enters with a newspaper."""
+    blob = action or ""
+    enters = bool(
+        re.search(
+            r"(?i)\b(?:enters?|entering|returns?|returning|comes? home|"
+            r"steps? into)\b|走进|回到|进入",
+            blob,
+        )
+    )
+    figure = bool(
+        re.search(
+            r"(?i)\b(?:lean,? elegant man|elegant man|young(?:er)? man|sports? jacket|"
+            r"outing jacket|newspaper|date line)\b|报纸|日期",
+            blob,
+        )
+    )
+    return enters and figure
+
+
+def _ensure_protagonist_when_servant_only(state: AgentState, spec: PagePanelSpec) -> bool:
+    """When the action stages the recipient entering but cast is only a servant, add him."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    novelist = _male_novelist_bible_name(state)
+    if not novelist or novelist in shot.people:
+        return False
+    if not _panel_people_are_servants_only(state, spec):
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    if not _action_depicts_entering_recipient(action):
+        return False
+    shot.people[novelist] = _restored_person(state, spec, shot, novelist)
+    person = shot.people[novelist]
+    if person.stage not in {"adult", "elder"}:
+        person.stage = "adult"
+    if (person.gender or "") != "male":
+        person.gender = "male"
+    _bind_shot_subject(shot, novelist)
+    if not any((raw or "").split("@", 1)[0].strip() == novelist for raw in spec.characters):
+        spec.characters = [f"{novelist}@adult", *spec.characters]
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    return True
+
+
+def _male_novelist_bible_name(state: AgentState) -> str:
+    found = [name for name in state.bible if _adult_male_novelist(state, name)]
+    return found[0] if len(found) == 1 else ""
+
+
+def _strip_undrawn_presence_clauses(action: str) -> str:
+    """Remove unseen/not-drawn presence asides so they do not count as on-screen women."""
+    text = action or ""
+    if not text:
+        return text
+    kept: list[str] = []
+    for clause in re.split(r"(?<=[.;；。])\s*", text):
+        piece = clause.strip()
+        if not piece:
+            continue
+        if re.search(r"(?i)\bunseen presence\b", piece):
+            continue
+        if re.search(
+            r"(?i)\bwithout being drawn\b|\bnot drawn as(?:\s+a)?\s+second\s+body\b"
+            r"|\bher grief presses into the scene\b",
+            piece,
+        ):
+            continue
+        kept.append(piece)
+    return " ".join(kept).strip()
+
+
+def _rebind_male_reader_action(state: AgentState, spec: PagePanelSpec) -> bool:
+    """A male-only action must not stay bound to the female letter writer."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people:
+        return False
+    novelist = _male_novelist_bible_name(state)
+    narrator = grounding._narrator_bible_name(state)
+    if not novelist or novelist == narrator:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    visible_action = _strip_undrawn_presence_clauses(action)
+    male = bool(
+        re.search(
+            r"(?i)\b(?:the man|a man|man's|he|his\s+(?:hand|hands|eyes?|thumb|lap|jaw))\b",
+            visible_action,
+        )
+    )
+    if re.search(
+        r"(?i)\b(?:not visible|off-panel|offscreen|off-screen|out of frame)\b", visible_action
+    ):
+        return False
+    if re.search(r"(?i)\bnarrator\b", visible_action):
+        return False
+    female = bool(
+        re.search(
+            r"(?i)\b(?:woman|girl|she|her|hers|herself)\b|女人|女孩|她",
+            visible_action,
+        )
+    )
+    if not male or female:
+        return False
+    if re.search(r"(?i)\b(?:boy|child|son|children)\b|男孩|儿子|孩子", action):
+        return False
+    changed = False
+    if narrator and narrator in shot.people and novelist not in shot.people:
+        _rename_shot_person(spec, narrator, novelist)
+        changed = True
+    person = shot.people.get(novelist)
+    if person is not None:
+        if person.stage != "adult":
+            person.stage = "adult"
+            changed = True
+        if person.age is not None and grounding.stage_for_grounded_age(person.age) in {
+            "child",
+            "teen",
+        }:
+            person.age = None
+            changed = True
+        if (person.gender or "") != "male":
+            person.gender = "male"
+            changed = True
+    servant = grounding._servant_bible_name(state)
+    if (
+        servant
+        and servant not in shot.people
+        and re.search(r"(?i)\b(?:valet|butler|servant)\b|仆人|男仆", action)
+    ):
+        shot.people[servant] = _restored_person(state, spec, shot, servant)
+        _bind_shot_subject(shot, servant)
+        changed = True
+    if changed:
+        spec.resolved_cast = {
+            key: value.model_copy(deep=True) for key, value in shot.people.items()
+        }
+        spec.characters = [
+            f"{name}@{person.stage}" if person.stage else name
+            for name, person in shot.people.items()
+        ]
+    return changed
+
+
+def _drop_undepicted_male_novelist(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Drop the male novelist when the action does not show him in the frame."""
+    shot = spec.shot_decision
+    novelist = _male_novelist_bible_name(state)
+    if shot is None or not novelist or novelist not in shot.people:
+        return False
+    if len(shot.people) < 2:
+        return False
+    action = f"{spec.action or ''} {shot.action or ''}"
+    visible = bool(
+        re.search(
+            r"(?i)\b(?:young man|arriving young man|the man|a man|writer|novelist)\b(?!'s\s+door)"
+            r"|\bperson B leaps\b",
+            action,
+        )
+        or re.search(
+            r"(?i)\bhis (?:warm )?gaze\b|\bmeets his\b|\bhis smile\b|\b(?:he|him)\b"
+            r"|\bhis\s+(?:face|eyes|head|hand|hands|arm|arms|cap|hat|coat|suit|jacket|youth|step|steps|stride|figure|manner)\b",
+            action,
+        )
+        or (
+            not _person_labels_absent(state, novelist, action, spec=spec)
+            and not grounding._explicitly_absent(novelist, action)
+            and (
+                _action_references_bible_name(state, novelist, action) or mentions(action, novelist)
+            )
+        )
+    )
+    if re.search(r"(?i)\bimplied\b", action):
+        visible = False
+    if visible:
+        return False
+    if not re.search(r"(?i)\b(?:narrator|girl|classmate)\b|她", action):
+        return False
+    _drop_shot_person(spec, novelist)
+    classmate = next((name for name in state.bible if grounding.classmate_name(name)), "")
+    if (
+        classmate
+        and classmate not in shot.people
+        and re.search(r"(?i)\bclassmate\b|女同学", action)
+    ):
+        shot.people[classmate] = _restored_person(state, spec, shot, classmate)
+        _bind_shot_subject(shot, classmate)
+    spec.resolved_cast = {key: value.model_copy(deep=True) for key, value in shot.people.items()}
+    spec.characters = [
+        f"{name}@{person.stage}" if person.stage else name for name, person in shot.people.items()
+    ]
+    return True
+
+
 def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
     """The one decision for this panel. Later steps read it and do not decide again.
 
@@ -10890,6 +11921,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if grounding.dedupe_panel_identities(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_panel_letter_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _normalize_period_moving_vehicle_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_planned_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -10913,6 +11946,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _prefer_full_planned_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _restore_truncated_subject_clause(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _strip_uncast_sole_cast_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _rebind_letter_narrator(state, spec):
@@ -10932,6 +11967,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _collapse_singular_present_mother(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _sanitize_panel_letter_action(spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _normalize_period_moving_vehicle_action(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_named_props(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
@@ -11040,6 +12077,15 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_displaced_planned_action(spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if spec.action:
+            repaired = _repair_truncated_older_cloth(spec.action)
+            if repaired != spec.action:
+                spec.action = repaired
+        if spec.shot_decision is not None and spec.shot_decision.action:
+            repaired = _repair_truncated_older_cloth(spec.shot_decision.action)
+            if repaired != spec.shot_decision.action:
+                spec.shot_decision.action = repaired
+                spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _include_action_bible_cast(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _reconcile_action_depicted_cast(state, spec):
@@ -11090,6 +12136,8 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _drop_unstaged_classmate(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_possessive_only_people(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _restore_over_shoulder_foreground(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _drop_off_frame_smiler(state, spec):
@@ -11107,6 +12155,12 @@ def ensure_shot(state: AgentState, spec: PagePanelSpec) -> ShotDecision:
         if _restore_adult_novelist_stage(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         if _replace_furniture_outfits(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _ensure_protagonist_when_servant_only(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _rebind_male_reader_action(state, spec):
+            spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
+        if _drop_undepicted_male_novelist(state, spec):
             spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
         _sync_bible_hair_locks(state)
         _install_shot(spec, spec.shot_decision)
@@ -11228,6 +12282,16 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             and name != narrator
         ):
             intended = person.stage
+        row_for_floor = bible_row(state, name)
+        card_for_floor = next((item for item in state.characters if item.name == name), None)
+        role_floor = _adult_or_elder_role_floor(
+            name,
+            (row_for_floor.role if row_for_floor else "")
+            or (card_for_floor.role if card_for_floor else ""),
+            person.label or "",
+        )
+        if role_floor == "adult" and _own_elder_identity(state, name):
+            role_floor = "elder"
         if (
             name.casefold() in _ADULT_ROLE_EXTRAS
             or (person.label or "").casefold() in _ADULT_ROLE_EXTRAS
@@ -11236,9 +12300,17 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
         if (
             planned in {"child", "teen"}
             and not adult_override
+            and not (role_floor and name != narrator)
             and (timeline == "past" or grounding._young_stage_holds(state, name, planned))
         ):
             intended = planned
+        if role_floor and name != narrator and (intended in YOUNG or person.stage in YOUNG):
+            intended = person.stage if person.stage in {"adult", "elder"} else role_floor
+            if person.face and re.search(
+                r"(?i)child facial proportions|round cheeks, no age lines", person.face
+            ):
+                person.face = ""
+                changed = True
         young_hold = (
             intended in {"child", "teen"}
             and not adult_override
@@ -11338,6 +12410,15 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             if person.depicted_role != "hands_only":
                 person.depicted_role = "hands_only"
                 changed = True
+        if role_floor and name != narrator and person.stage in YOUNG:
+            person.stage = role_floor
+            if person.age is not None and grounding.stage_for_grounded_age(person.age) in YOUNG:
+                person.age = None
+            if person.face and re.search(
+                r"(?i)child facial proportions|round cheeks, no age lines", person.face
+            ):
+                person.face = ""
+            changed = True
         if _align_stage_outfit(state, name, person):
             changed = True
         outfit = person.outfit or ""
@@ -11532,6 +12613,24 @@ def _rewrite_mistranslated_long_hair(hair: str) -> str:
     return repair_look_prose(cleaned)
 
 
+_SOURCE_LIGHT_HAIR_CUE_RE = re.compile(
+    r"(?i)银|白|灰|花白|金|浅|淡|红|棕|silver|white|gr[ae]y|blond|blonde|light|fair|pale|auburn"
+)
+_UNGROUNDED_LIGHT_HAIR_RE = re.compile(
+    r"(?i)\b(?:(?:light|pale)\s+)?(?:silver|white|gr[ae]y)"
+    r"(?:\s*[/,-]\s*(?:light|pale|silver|white|gr[ae]y))*(?:\s+hair)?\b"
+)
+
+
+def _strip_ungrounded_light_hair(text: str) -> str:
+    cleaned = _UNGROUNDED_LIGHT_HAIR_RE.sub("", text or "")
+    cleaned = re.sub(r"(?i)\bwith\s*(?=[,.;]|$)", "", cleaned)
+    cleaned = re.sub(r"(?i)\band\s*,", ",", cleaned)
+    cleaned = re.sub(r"\s*[,;/]\s*(?=[,.;/]|$)", "", cleaned)
+    cleaned = re.sub(r"^[\s,;/]+", "", cleaned)
+    return repair_look_prose(cleaned)
+
+
 def _row_hair_evidence(row: BibleCharacter) -> str:
     quotes = (row.stage_evidence or {}).get("hair") or {}
     if isinstance(quotes, dict):
@@ -11540,6 +12639,39 @@ def _row_hair_evidence(row: BibleCharacter) -> str:
 
 
 def _sync_row_hair_locks(row: BibleCharacter, source: str) -> None:
+    is_elder_row = bool(
+        re.search(r"(?i)\belder(?:ly)?\b|老|年迈", f"{row.role or ''} {row.identity_line or ''}")
+    )
+    hair_evidence_map = (
+        (row.stage_evidence or {}).get("hair")
+        if isinstance((row.stage_evidence or {}).get("hair"), dict)
+        else {}
+    )
+    if not is_elder_row:
+        stripped_any = False
+        cleaned_stage_hair: dict[str, str] = {}
+        for key, value in (row.stage_hair or {}).items():
+            if not value:
+                continue
+            stage_is_elder = "elder" in str(key).casefold()
+            quote = str(hair_evidence_map.get(key) or _row_hair_evidence(row) or "").strip()
+            if (
+                not stage_is_elder
+                and quote
+                and not _SOURCE_LIGHT_HAIR_CUE_RE.search(quote)
+                and _UNGROUNDED_LIGHT_HAIR_RE.search(value)
+            ):
+                new_val = _strip_ungrounded_light_hair(value)
+                cleaned_stage_hair[key] = new_val
+                stripped_any = True
+            else:
+                cleaned_stage_hair[key] = value
+        row.stage_hair = {k: v for k, v in cleaned_stage_hair.items() if v}
+        if stripped_any:
+            if row.hair_lock and _UNGROUNDED_LIGHT_HAIR_RE.search(row.hair_lock):
+                row.hair_lock = _strip_ungrounded_light_hair(row.hair_lock)
+            if row.face_lock and _UNGROUNDED_LIGHT_HAIR_RE.search(row.face_lock):
+                row.face_lock = _strip_ungrounded_light_hair(row.face_lock)
     male = (row.gender or "") == "male"
     evidence = _row_hair_evidence(row)
     grew_not_long = _source_grew_hair_not_long(evidence) or (
@@ -11799,10 +12931,11 @@ def _person_staged_for_cast_drop(
     ):
         return True
     role = _character_role(state, name)
-    stop = {"the", "old", "and", "with", "from", "letter", "reader", "famous"}
+    role_scan = re.sub(r"(?i)\b(?:letter_writer|letter_reader)\b", " ", role or "")
+    stop = {"the", "old", "and", "with", "from", "letter", "reader", "famous", "voice"}
     if any(
         token.casefold() not in stop and _label_in_action(token, action)
-        for token in re.findall(r"[A-Za-z]{4,}|[\u3400-\u9fff]{2,}", role or "")
+        for token in re.findall(r"[A-Za-z]{4,}|[\u3400-\u9fff]{2,}", role_scan)
     ):
         return True
     shot = spec.shot_decision
@@ -11882,11 +13015,43 @@ def _drop_ungrounded_undepicted_cast(state: AgentState, spec: PagePanelSpec) -> 
         and re.search(
             r"(?i)\b(?:boy|son|child)\b[^.;]{0,40}\b(?:lies|lying|lay)\b"
             r"|\b(?:lies|lying|lay)\b[^.;]{0,40}\b(?:boy|son|child)\b"
-            r"|\bwith the (?:boy|son|child)\b",
+            r"|\bwith the (?:boy|son|child)\b"
+            r"|\bchild'?s\s+bed\b[^.;]{0,40}\b(?:small\s+body|little\s+body|body|form|figure)\b"
+            r"|\b(?:small|little|tiny|still)\s+body\b[^.;]{0,40}\b(?:beneath|under|on|in)\b[^.;]{0,30}\b(?:linen|sheets?|blanket|bed|cover|shroud)\b",
             action,
         )
     ):
         kept.add(bed_child)
+    if _deathbed_action_panel(spec, shot) and bed_child and bed_child in kept:
+        planned = {(raw or "").split("@", 1)[0].strip() for raw in spec.characters if raw}
+        narrator = grounding._narrator_bible_name(state)
+        for name in shot.people:
+            if name in planned and (
+                name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
+            ):
+                kept.add(name)
+    # A planned child already in this shot stays when the English action or
+    # setting stages the child by possessive ("child's bed", "child's small
+    # clenched hand"). Only an existing planned child is kept; none is invented.
+    en_blob = " ".join(
+        part for part in (spec.action, shot.action, spec.setting_ref, shot.setting) if part
+    )
+    if _EN_CHILD_POSSESSIVE_STAGE.search(en_blob):
+        planned_tags = {
+            (raw or "").split("@", 1)[0].strip(): (raw or "").partition("@")[2].strip().lower()
+            for raw in spec.characters
+            if raw
+        }
+        for name, person in shot.people.items():
+            if name in kept or name not in planned_tags:
+                continue
+            child_named = bool(re.search(r"儿子|男孩|child|boy|son", name, re.I)) or (
+                bed_child and name == bed_child
+            )
+            if child_named and (
+                planned_tags[name] in {"child", "teen"} or (person.stage or "") == "child"
+            ):
+                kept.add(name)
     if not kept:
         return False
     dropped = [name for name in list(shot.people) if name not in kept]
@@ -12073,8 +13238,10 @@ def _unprofiled_identity_cues(name: str, person: PanelPerson) -> PanelPerson:
 _YOUNG_LOOK = re.compile(
     r"(?i)\b(?:youthful|youth|no age lines|early teens|small (?:girl|boy)|"
     r"child(?:'s|ren's)?|schoolgirl|schoolboy|teen(?:age|ager)?|girl|"
-    r"teen facial proportions|child facial proportions)\b"
-    r"|稚气|幼小|无皱纹|少女|女孩"
+    r"teen facial proportions|child facial proportions|"
+    r"(?:boy|girl|child|children)(?:'s)?\s+(?:clothes|clothing|outfit|garments?|attire)|"
+    r"boyish\s+(?:clothes|clothing|outfit))\b"
+    r"|稚气|幼小|无皱纹|少女|女孩|童装|男童装|女童装"
 )
 _ADULT_FACE_CUES = "adult facial proportions, mature adult face"
 
@@ -12141,6 +13308,39 @@ def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> P
     return filled
 
 
+_MATURE_FEMALE_PARENT_RE = re.compile(
+    r"(?i)\b(?:mother|stepmother|widow|mom|mama)\b|母亲|妈妈|继母|寡妇"
+)
+_MATURE_MALE_PARENT_RE = re.compile(r"(?i)\b(?:father|stepfather|dad|papa)\b|父亲|爸爸|继父")
+_MATURE_MOTHER_CUE = (
+    "mature middle-aged woman around 38-45 years old, visibly older adult facial "
+    "structure with mature features, distinctly older than a teenager"
+)
+_MATURE_MOTHER_HAIR_CUE = (
+    "mature adult hair styled in a neat pinned bun or chignon, distinctly different "
+    "from any teen's hairstyle"
+)
+_MATURE_FATHER_CUE = (
+    "mature middle-aged man around 40-50 years old, visibly older adult facial "
+    "structure with mature features, distinctly older than a teenager"
+)
+
+
+def _mature_parent_gender(person: PanelPerson, *, name: str = "", role: str = "") -> str:
+    """Identify an adult parent who needs an explicit mature-age cue to avoid teen cloning."""
+    if (person.stage or "") != "adult":
+        return ""
+    if person.age is not None and person.age < 30:
+        return ""
+    # Check primary identity labels; avoid matching a narrator whose role merely mentions family.
+    blob = " ".join(part for part in (name, person.label, person.depicted_role, role) if part)
+    if _MATURE_FEMALE_PARENT_RE.search(blob) and person.gender != "male":
+        return "female"
+    if _MATURE_MALE_PARENT_RE.search(blob) and person.gender != "female":
+        return "male"
+    return ""
+
+
 def _appearance(
     person: PanelPerson,
     *,
@@ -12163,12 +13363,28 @@ def _appearance(
         if not (young_stage and adult_age):
             grounding.enforce_age_stage(person)
     elderly = _elderly_subject(person, name=name, role=role)
+    mature_parent = (
+        ""
+        if reviewing or distant or elderly
+        else _mature_parent_gender(person, name=name, role=role)
+    )
     if person.stage:
         parts.append(f"stage: {person.stage}")
     if (person.stage or "") == "teen" and not distant:
         parts.append(_TEEN_STAGE_CUE)
+    elif mature_parent == "female":
+        parts.append(_MATURE_MOTHER_CUE)
+        if not (person.hair or "").strip():
+            parts.append(_MATURE_MOTHER_HAIR_CUE)
+    elif mature_parent == "male":
+        parts.append(_MATURE_FATHER_CUE)
     if distant:
-        parts.append("distant figure, era-appropriate silhouette")
+        if elderly:
+            parts.append(
+                "elderly figure in their 60s-70s, distinctly older posture and weathered features"
+            )
+        else:
+            parts.append("distant figure, era-appropriate silhouette")
     elif person.age is not None and 0 < person.age < 120:
         time = "present-day" if person.timeline == "present" else person.timeline
         parts.append(
@@ -12186,7 +13402,11 @@ def _appearance(
         if field == "outfit" and raw_val:
             raw_val = strip_transient_look("outfit", raw_val)
         value = _english_identity_look(raw_val)
-        if value and _is_placeholder_lock(value):
+        if field == "hair" and value:
+            value = _strip_invented_hair_hedge(value)
+        if value and (
+            _is_invalid_outfit_lock(value) if field == "outfit" else _is_placeholder_lock(value)
+        ):
             value = ""
         if value:
             parts.append(f"{field}: {value}")
@@ -12437,6 +13657,12 @@ def _scene_action(spec: PagePanelSpec) -> str:
     # "Outside the inset, in the margin:" must become "in the margin:", not
     # "Outside the , in the margin:".
     text = re.sub(
+        r"(?is)(?:[;,]\s*)?\bthe\s+main\s+(?:panel|frame|image|scene)\s+"
+        r"(?:keeps?|shows?|holds?|retains?|remains?)[^.;]*",
+        "",
+        text,
+    )
+    text = re.sub(
         r"(?is)\b(?:inside|outside|within|in|on|at)\s+(?:of\s+)?the\s+"
         r"(?:(?:small(?:er)?|framed|drawn|boxed)\s+)?inset\b\s*[,;:]?\s*",
         "",
@@ -12567,8 +13793,9 @@ def _action_extra_people(
     words that have no matching cast row. The caller must not then claim the
     listed names are the only people.
     """
-    text = action or ""
-    scene_text = f"{setting} {action}".strip()
+    text = _single_scene(action or "", set())
+    setting_clean = _single_scene(setting or "", set())
+    scene_text = f"{setting_clean} {text}".strip()
     lowered = text.casefold()
     if not lowered.strip() and not (setting or "").strip():
         return [], []
@@ -12604,7 +13831,9 @@ def _action_extra_people(
             continue
         if young_role(token) or token in extra_tokens:
             continue
-        # The token may describe the listed character herself (mother, widow).
+        # The token may describe a listed character directly (e.g. 继父 -> father, 母亲 -> mother).
+        if any(_family(listed_name, token) for listed_name in listed_keys):
+            continue
         if any(_family(role, token) for name, role in people if name.casefold() in listed_keys):
             continue
         if len(listed) == 1 and token in {"mother", "father", "widow"}:
@@ -13122,6 +14351,36 @@ def _period_underlayer_matches(stated: str, observed: str) -> bool:
     )
 
 
+_UNSTATED_UNDERLAYER_OBS_RE = re.compile(
+    r"(?i)\b(?:not\s+(?:wearing\s+)?(?:a\s+)?|missing\s+(?:a\s+|the\s+)?|without\s+(?:a\s+)?|"
+    r"no\s+)(?:white\s+)?(?:collared\s+shirt|dress\s+shirt|white\s+shirt|shirt|"
+    r"(?:dark\s+|black\s+)?(?:neck)?tie|bow[- ]tie|cravat|vest|waistcoat)\b"
+    r"[^.;]{0,60}\b(?:observations?|observed|described)\b"
+)
+
+
+def _unstated_underlayer_observation_noise(text: str, camera: ShotDecision | None) -> bool:
+    """Drop observation-vs-underlayer quibbles not required by the grounded outfit."""
+    blob = text or ""
+    if not _UNSTATED_UNDERLAYER_OBS_RE.search(blob):
+        return False
+    if camera is None or not camera.people:
+        return False
+    matched_people = [
+        person
+        for name, person in camera.people.items()
+        if name and re.search(rf"(?i)\b{re.escape(name)}\b", blob)
+    ]
+    targets = matched_people or list(camera.people.values())
+    for person in targets:
+        outfit = person.outfit or ""
+        if not outfit:
+            continue
+        if _COLLARED_SHIRT_RE.search(blob) and _COLLARED_SHIRT_RE.search(outfit):
+            return False
+    return any(_PERIOD_JACKET_RE.search(person.outfit or "") for person in targets)
+
+
 def _period_underlayer_complaint(text: str, stated: str = "") -> bool:
     blob = text or ""
     if not _UNDERLAYER_COMPLAINT_RE.search(blob) and not (
@@ -13231,6 +14490,7 @@ def _prompt_requests_decorative_cursive(spec: PagePanelSpec, prompt: str = "") -
         _handwritten_ink_page(spec)
         or _letter_page_closeup(spec)
         or _INK_SCRIPT_RULE in (prompt or "")
+        or WRITTEN_UNREADABLE_INK_RULE in (prompt or "")
         or _SCRIPT_RULE in (prompt or "")
         or "faint unreadable texture" in blob.casefold()
         or re.search(
@@ -13587,6 +14847,36 @@ _SPLIT_PREFIX_RE = re.compile(r"(?i)^\s*split\s*:\s*")
 def _one_scene_action(text: str) -> str:
     """Keep one continuous scene; drop a split-panel layout wrapper."""
     cleaned = _SPLIT_PREFIX_RE.sub("", text or "")
+    cleaned = re.sub(
+        r"(?:画面)?(?:[上下左右]+角|[上下左右]方)?插入(?:一帧|一小帧|一个小)?"
+        r"(?:记忆|回忆|画面|插图|小图)?[：:，,]?\s*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(r"画中画[：:，,]?\s*", "", cleaned)
+    cleaned = re.sub(
+        r"(?i)(?:^|[;.]\s*)(?:a\s+|the\s+)?(?:small\s+|smaller\s+)?"
+        r"(?:memory|flashback|inset)\s+(?:frame|vignette|panel)\s+"
+        r"(?:inserts?|appears?|shows?|sits?)\s+(?:at|in)\s+(?:the\s+)?"
+        r"(?:upper|lower|top|bottom)[- ]?(?:left|right)(?:\s+corner)?[:;,\s]*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?is)(?:[;,]\s*)?\bthe\s+main\s+(?:panel|frame|image|scene)\s+"
+        r"(?:keeps?|shows?|holds?|retains?|remains?)[^.;]*",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?is)^\s*(?:an?\s+|the\s+)?(?:(?:small(?:er)?|large(?:r)?|wide|narrow)\s+)?"
+        r"(?:(?:framed|drawn|boxed|rectangular|circular)\s+)?inset\b"
+        r"(?:\s+(?:inside|on|at|in|within)\s+(?:the\s+)?"
+        r"(?:letter\s+page|page|right\s+edge|left\s+edge|upper[- ]right|"
+        r"upper[- ]left|lower[- ]right|lower[- ]left|center))?\s*(?:shows?|depicts?|frames?)?\s*",
+        "",
+        cleaned,
+    )
     cleaned = _SUBPANEL_WRAPPER_RE.sub("", cleaned)
     cleaned = _SPLIT_ACTION_RE.sub("single scene", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" ,;")
@@ -13689,13 +14979,18 @@ def _sanitize_plan_settings(state: AgentState, pages: ComicPagePlanSet) -> None:
             chosen = _drawable_scene_text(spec.setting_ref, fallback, setting=True) or fallback
             spec.setting_ref = chosen
             if spec.shot_decision is not None:
-                spec.shot_decision.setting = (
+                spec.shot_decision.setting = _strip_figurative_atmosphere(
                     _drawable_scene_text(
                         spec.shot_decision.setting, chosen or fallback, setting=True
                     )
                     or chosen
                     or fallback
                 )
+            spec.setting_ref = _strip_figurative_atmosphere(spec.setting_ref)
+            if spec.action:
+                spec.action = _repair_truncated_older_cloth(spec.action)
+            if spec.shot_decision is not None and spec.shot_decision.action:
+                spec.shot_decision.action = _repair_truncated_older_cloth(spec.shot_decision.action)
 
 
 def _stamp_plan_stages(state: AgentState, pages: ComicPagePlanSet) -> None:
@@ -14151,15 +15446,24 @@ _SINGULAR_MOTHER_ACTION = re.compile(
     r"|母亲"
 )
 _BED_CHILD_ACTION = re.compile(
-    r"(?i)\b(?:dead\s+)?(?:boy|son)\b.{0,80}\b(?:lies?|lying|still|bed|white shirt|eyes closed)\b"
+    r"(?i)\b(?:dead\s+)?(?:boy|son)\b.{0,80}"
+    r"\b(?:lies?|lying|still|bed|white shirt|eyes closed|closed eyes)\b"
     r"|\b(?:boy|son)\s+lies\b"
     r"|\bchild'?s small cold hand\b"
     r"|\b(?:boy|child|son).{0,40}\bwhite shirt\b"
+    r"|\bchild'?s\s+(?:closed\s+)?eyes\b"
     r"|\bchild lies still\b"
     r"|\bnarrow bed\b"
-    r"|\beyes closed\b.{0,40}\bwhite shirt\b"
-    r"|\bwhite shirt\b.{0,40}\b(?:candles?|eyes closed)\b"
+    r"|\b(?:eyes closed|closed eyes)\b.{0,60}\bwhite shirt\b"
+    r"|\bwhite shirt\b.{0,60}"
+    r"\b(?:candles?|candlelight|eyes closed|closed eyes)\b"
     r"|男孩|儿子|儿童床|白衬衫"
+)
+# English possessive staging of the child (translation of 儿童床 / 孩子的手).
+_EN_CHILD_POSSESSIVE_STAGE = re.compile(
+    r"(?i)\bchild(?:'|’)s\s+(?:small\s+|little\s+|narrow\s+)?(?:bed|cot)\b"
+    r"|\b(?:small\s+|little\s+|narrow\s+)?child(?:'|’)s\s+(?:bed|cot)\b"
+    r"|\bchild(?:'|’)s\s+(?:small\s+|little\s+)?(?:clenched\s+|cold\s+)?hands?\b"
 )
 _GRIEVING_MOTHER_SCENE = re.compile(
     r"(?i)\b(?:child lies still|narrow bed|four candles|woman'?s hand|deathbed|"
@@ -14312,6 +15616,19 @@ def _person_subject_in_action(spec: PagePanelSpec) -> bool:
     return any(_name_in_text(name, action) for name in _planned_and_shot_names(spec))
 
 
+_WIDE_ROOM_FURNITURE_RE = re.compile(
+    r"(?i)(?:emptied|sparse|bare)\s+(?:apartment|room)"
+    r"|\btwo\s+(?:thin\s+)?(?:camp\s+)?beds\b"
+    r"|\bpacked\s+(?:moving\s+)?boxes\b.*\bbeds?\b"
+    r"|\bbeds?\b.*\bpacked\s+(?:moving\s+)?boxes\b"
+)
+
+
+def _wide_room_furniture_action(spec: PagePanelSpec) -> bool:
+    """True when room-scale multi-furniture inventory conflicts with a tight close-up."""
+    return bool(_WIDE_ROOM_FURNITURE_RE.search(_framing_text(spec)))
+
+
 def _full_posture_action(spec: PagePanelSpec) -> bool:
     """A seated, standing or multi-step body action cannot be a headless crop."""
     if not _FULL_BODY_POSE.search(_framing_text(spec)):
@@ -14335,8 +15652,61 @@ def _explicit_extreme_close_action(spec: PagePanelSpec) -> bool:
     return bool(_EXPLICIT_EXTREME_CLOSE.search(_framing_text(spec)))
 
 
+_CORNER_CANDLES_RE = re.compile(
+    r"(?i)(?:\bfour\s+(?:lit\s+)?candles?\b.{0,80}\bcorners?\b"
+    r"|\bcorners?\b.{0,80}\bfour\s+(?:lit\s+)?candles?\b"
+    r"|\b4\s+(?:lit\s+)?candles?\b.{0,80}\bcorners?\b"
+    r"|床的四角.{0,30}四支蜡烛|四支蜡烛.{0,30}床的四角)"
+)
+_AJAR_DOOR_ROOM_RE = re.compile(
+    r"(?i)(?:\b(?:slightly\s+|partly\s+|half[- ]?)?ajar\b|\bcracked\s+open\b|\bpartly\s+open\b)"
+    r".{0,80}\b(?:show(?:s|ing)?|reveal(?:s|ing)?|into|glimpse|view(?:ing)?)\b"
+    r".{0,80}\b(?:room|interior|bedroom|study|parlor|parlour|chamber|apartment|flat)\b"
+    r"|(?:微开|半开|虚掩).{0,40}(?:露出|可见|看到|显现).{0,40}(?:房间|屋里|室内|卧室)"
+)
+
+
+def _four_corner_candles_scene(spec: PagePanelSpec) -> bool:
+    """True when the panel requires four candles at all four corners of a bed/furniture."""
+    shot = spec.shot_decision
+    blob = " ".join(
+        part
+        for part in (
+            spec.action,
+            shot.action if shot else "",
+            spec.setting_ref,
+            shot.setting if shot else "",
+        )
+        if part
+    )
+    return bool(_CORNER_CANDLES_RE.search(blob))
+
+
+def _has_cross_generation_same_gender(people: dict[str, PanelPerson]) -> bool:
+    """True when a panel pairs a child/teen and an adult/elderly character of the same gender."""
+    for gender in ("female", "male"):
+        stages = {
+            (person.stage or "").strip().casefold()
+            for person in people.values()
+            if person.gender == gender
+        }
+        has_young = bool(stages & {"child", "teen"})
+        has_older = bool(stages & {"adult", "elderly"})
+        if has_young and has_older:
+            return True
+    return False
+
+
 def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     tokens = _camera_tokens(spec.shot)
+    # Four corner candles need a room-scale frame; even an explicit extreme close
+    # on the face cannot show candles at all four bed corners.
+    if _four_corner_candles_scene(spec):
+        angle = [token for token in tokens if token in _CAMERA_ANGLES]
+        extras = [
+            token for token in tokens if token not in _FRAMING_SIZES and token not in _CAMERA_ANGLES
+        ]
+        return ["wide", *angle, *extras]
     if _explicit_extreme_close_action(spec):
         angle = [token for token in tokens if token in _CAMERA_ANGLES]
         extras = [
@@ -14348,7 +15718,20 @@ def _effective_camera_tokens(spec: PagePanelSpec) -> list[str]:
     ):
         replacement = _promoted_shot_token(spec)
         return [replacement if token == "extreme_close" else token for token in tokens]
+    if "close" in tokens and _full_posture_action(spec) and _wide_room_furniture_action(spec):
+        return ["medium" if token == "close" else token for token in tokens]
     return tokens
+
+
+_SPEAKING_OR_POSTURE_RE = re.compile(
+    r"(?i)\b(?:speaks?|speaking|talks?|talking|whispers?|whispering|replies?|replying|"
+    r"murmurs?|murmuring|posture|shoulders?|leaning|two[- ]?shot|conversation)\b"
+    r"|说话|开口|低声|姿态|交谈"
+)
+_EXPLICIT_HANDS_ONLY_RE = re.compile(
+    r"(?i)\b(?:inset|hands[- ]?only|only\s+(?:the\s+)?hands?|no\s+face|faceless|"
+    r"crop(?:ped)?\s+to\s+(?:the\s+)?hands?)\b|只有手|不见脸|不露面"
+)
 
 
 def _inset_hand_only(text: str) -> bool:
@@ -14356,7 +15739,12 @@ def _inset_hand_only(text: str) -> bool:
     blob = text or ""
     if not blob or not _INSET_HAND_SHOT.search(blob):
         return False
-    return not bool(_FACE_FOCUS_WORDS.search(_NEGATED_FACE.sub(" ", blob)))
+    cleaned = _NEGATED_FACE.sub(" ", blob)
+    if _FACE_FOCUS_WORDS.search(cleaned):
+        return False
+    if _SPEAKING_OR_POSTURE_RE.search(cleaned) and not _EXPLICIT_HANDS_ONLY_RE.search(cleaned):
+        return False
+    return True
 
 
 def _cast_wants_face_focus(shot: ShotDecision | None, action: str = "") -> bool:
@@ -14879,9 +16267,22 @@ _PAPER_SHEET_RULE = (
     "with a narrow margin of the desk, table or background visible around the sheet; "
     "never a flat uniform colour field filling the whole frame"
 )
+# Blank paper must stay a clean empty surface: asking for grain, creases or
+# shadows made the generator draw faint lines that review rejects as marks.
+_BLANK_PAPER_SHEET_RULE = (
+    "draw the paper as a physical sheet: show the sheet's edges or corners, "
+    "with a narrow margin of the desk, table or background visible around the sheet; "
+    "the sheet surface stays plain, smooth and empty, with no grain lines, no creases, "
+    "no hatching and no shadow lines drawn across the paper; "
+    "never a flat uniform colour field filling the whole frame"
+)
 _EMPTY_BED_RULE = (
     "no second person lying on the bed or anywhere else in the frame; "
     "the bed is empty or out of view"
+)
+_VISIBLE_EMPTY_BED_RULE = (
+    "no second person lying on the bed or anywhere else in the frame; "
+    "the bed stays empty and visible as part of the room"
 )
 _BAREFOOT_RULE = "barefoot, no shoes or socks"
 _SOLO_CORRIDOR_RULE = (
@@ -15177,6 +16578,17 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
 def _parent_role_name(state: AgentState, name: str) -> bool:
     """A parent, mother, or widow is an adult, never a child."""
     row = bible_row(state, name)
+    if row is not None:
+        fn = (row.narrative_function or "").strip().casefold()
+        if fn == "parent":
+            return True
+        if fn in {"letter_writer", "narrator"}:
+            return False
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and name == narrator:
+        return False
+    if grounding.bible_stages(state, name) & YOUNG:
+        return False
     blob = " ".join(
         part
         for part in (
@@ -15261,7 +16673,7 @@ def _override_explicit_teen_age_stage(state: AgentState, spec: PagePanelSpec) ->
     for name in targets:
         if child and name == child:
             continue
-        if _adult_male_novelist(state, name):
+        if _adult_male_novelist(state, name) or _parent_role_name(state, name):
             continue
         person = shot.people.get(name)
         if person is None or _own_elder_identity(state, name):
@@ -15307,6 +16719,11 @@ def _adult_male_novelist(state: AgentState, name: str) -> bool:
         return False
     blob = f"{name} {row.role or ''} {' '.join(row.aliases or [])}"
     if re.search(r"(?i)\b(?:boy|son|child)\b|儿子|男孩|孩子", blob):
+        return False
+    if (row.narrative_function or "").strip().casefold() == "servant" or re.search(
+        r"(?i)\b(?:butler|servant|valet|footman)\b|仆人|管家",
+        blob,
+    ):
         return False
     return _letter_recipient_identity(row.role or "", row.narrative_function or "") or bool(
         re.search(r"(?i)novelist|writer|作家|小说家", blob)
@@ -15368,6 +16785,9 @@ def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
     # A candlelit child's-bed vigil is the deathbed even when the boy is not named.
     if not bed and _CANDLE_CHILD_BED_VIGIL.search(blob):
         bed = True
+    # English translation of 儿童床 / 孩子的手 beside the planned adult narrator.
+    if not bed and _EN_CHILD_POSSESSIVE_STAGE.search(blob):
+        bed = True
     child = _bed_child_bible_name(state)
     narrator = grounding._narrator_bible_name(state)
     changed = False
@@ -15378,6 +16798,22 @@ def _restore_parent_adult_stage(state: AgentState, spec: PagePanelSpec) -> bool:
         bereaved = bed and (
             name == narrator or narrator_variant_name(name) or _mother_clone_name(state, name)
         )
+        if (
+            bereaved
+            and not parent
+            and not _BED_CHILD_ACTION.search(blob)
+            and not _CANDLE_CHILD_BED_VIGIL.search(blob)
+        ):
+            # The English possessive cue alone only protects a narrator the plan
+            # itself staged as adult; a planned @child/@teen flashback stays young.
+            planned_stage = grounding._planned_stages(spec, grounding._name_index(state)).get(name)
+            planned_adult = planned_stage == "adult" or any(
+                (raw or "").split("@", 1)[0].strip() == name
+                and (raw or "").partition("@")[2].strip().lower() == "adult"
+                for raw in spec.characters
+            )
+            if not planned_adult:
+                bereaved = False
         if not parent and not bereaved:
             continue
         if (person.stage or "") in {"child", "teen", ""}:
@@ -15449,12 +16885,26 @@ _MODEST_FLOOR_RULE = (
 )
 _LYING_FLOOR_CLOSEUP_RE = re.compile(
     r"(?i)\b(?:floor[- ]level|lying\s+(?:down|flat|prone|on\s+the\s+floor)|"
-    r"lies?\s+(?:down|flat|prone|on\s+the\s+floor)|prone\s+on\s+the\s+floor)\b|躺在地板|趴在地板"
+    r"lies?\s+(?:down|flat|prone|on\s+the\s+floor)|prone\s+on\s+the\s+floor|"
+    r"cold\s+(?:hard\s+)?floor|no blanket|arms curled in)\b|躺在地板|趴在地板|冷冰冰的地板"
 )
 _LYING_FLOOR_CLOSEUP_RULE = (
     "floor-level horizontal close-up: camera resting low on the floorboards; "
     "the subject lies flat on the wooden floor with head and shoulders low near the floor, "
     "NOT standing or sitting upright"
+)
+_COLLAPSE_MID_MOTION_RE = re.compile(
+    r"(?i)\b(?:throws?\s+(?:her|his|their)\s+head\s+back|arms?\s+out|"
+    r"collaps\w*|falls?\s+(?:to|onto|toward)\s+the\s+floor|"
+    r"body goes limp|like a lead weight)\b|往后一仰|摊开|瘫倒|铅块"
+)
+_COLLAPSE_MID_MOTION_RULE = (
+    "catch the mid-collapse: head thrown backward, arms flung outward, "
+    "body falling toward the floor — not a static seated slump or upright pose"
+)
+_LYING_FLOOR_POSE_RULE = (
+    "the subject lies flat on the cold hard floor with arms curled in "
+    "(not standing upright, not in front of a closed door); eyes open in the dark"
 )
 _FLOOR_POSE_RE = re.compile(
     r"(?i)\b(?:lies|lying|lay|prone|floor|kneel\w*|crouch\w*|huddled|curled|"
@@ -15464,18 +16914,7 @@ _FLOOR_POSE_RE = re.compile(
 
 def _solo_corridor_shot(spec: PagePanelSpec, shot: ShotDecision) -> bool:
     """One staged person alone in a corridor or hallway, with nobody else described."""
-    if len(shot.people) != 1:
-        return False
-    place = f"{spec.setting_ref or ''} {shot.setting or ''} {spec.action or ''} {shot.action or ''}"
-    if not re.search(r"(?i)\b(?:corridor|hallway|hall|landing|stairwell)\b|走廊|门道|楼道", place):
-        return False
-    action = f"{spec.action or ''} {shot.action or ''}"
-    if action_supporting_figures(action):
-        return False
-    return not re.search(
-        r"(?i)\b(?:figures?|silhouettes?|passers?|someone|somebody|people|crowd)\b|人影|身影",
-        action,
-    )
+    return is_solo_corridor(spec, shot)
 
 
 def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecision) -> bool:
@@ -15499,9 +16938,82 @@ def _modest_floor_pose(state: AgentState, spec: PagePanelSpec, shot: ShotDecisio
 
 
 _SETTING_ACTION_DRIFT_RE = re.compile(
-    r"(?i)\b(?:cigars?|cigarettes?|smok\w*|lights?|lit|picks? up|retriev\w*|"
-    r"reaches for|then)\b|雪茄|香烟|点上|拿过来"
+    r"(?i)\b(?:cigars?|cigarettes?|smok\w*|picks? up|retriev\w*|reaches for|then)\b"
+    r"|\blights?(?:\s+(?:a\s+|the\s+)?(?:cigar|cigarette|pipe|candle|lamp|match))\b"
+    r"|(?<![\w-])lit\s+(?:cigar|cigarette|pipe|candle|lamp|match)\b"
+    r"|雪茄|香烟|点上|拿过来"
 )
+
+
+_FIGURATIVE_ATMOSPHERE_RE = re.compile(
+    r"(?i)(?:^|[.;；。]\s*)(?:[^.。;；]{0,40})?"
+    r"(?:(?:faint\s+)?(?:glowing\s+)?(?:halo|aureole|aura)"
+    r"|mysterious\s+atmosphere|rich,\s*exotic,\s*and\s*mysterious"
+    r"|光圈|神秘的氛围|富有、奇特、神秘)"
+    r"[^.。;；]*[.。;；]?"
+)
+_TRUNCATED_OLDER_CLOTH_RE = re.compile(
+    r"(?i)\bdusted\s+by\s+an\s+older\s+the\s+cloth\b"
+    r"|\ban\s+older\s+the\s+cloth\b"
+    r"|\ban\s+older\s+holding\s+a\s+cloth\b"
+)
+_DUSTING_CROUCH_RE = re.compile(
+    r"(?i)(?:\b(?:older|old|elderly)\s+(?:figure|person|man|servant)\b|\ban\s+older\b)"
+    r".{0,100}\b(?:dust\w*|cloth)\b"
+    r"|\b(?:dust\w*|cloth)\b.{0,100}\b(?:book|pile|floor|hallway)\b"
+    r"|\bcrouch\w*.{0,40}\b(?:dust|book|cloth|floor)\b"
+    r"|掸.{0,20}(?:书|灰)|用掸子"
+)
+_DUSTING_CROUCH_RULE = (
+    "the older figure crouches or kneels low on the hallway floor while dusting "
+    "the pile of books with a cloth — not standing upright; no glowing halo or aureole"
+)
+_INVENTED_HAIR_HEDGE_RE = re.compile(r"(?i)\s*\(\s*typical\s+for\s+(?:a\s+)?[^)]+\)\s*")
+_STEREOTYPE_SCHOOLGIRL_HAIR_RE = re.compile(
+    r"(?i)^\s*short\s+dark\s+hair(?:\s*\([^)]*\))?\s*$"
+    r"|^\s*short\s+dark\s+hair,\s*typical\s+1900s\s+schoolgirl\s*$"
+)
+
+
+def _strip_figurative_atmosphere(text: str) -> str:
+    """Drop literary halo/aura metaphors that must not become literal light FX."""
+    blob = text or ""
+    if not blob:
+        return blob
+    cleaned = _FIGURATIVE_ATMOSPHERE_RE.sub(" ", blob)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*([.;；。])\s*", r"\1 ", cleaned)
+    return cleaned.strip(" ,;:.-。；")
+
+
+def _repair_truncated_older_cloth(action: str) -> str:
+    """Repair 'dusted by an older the cloth' into a drawable older-figure clause."""
+    blob = action or ""
+    if not blob:
+        return blob
+    repaired = re.sub(
+        r"(?i)dusted\s+by\s+an\s+older\s+the\s+cloth\b",
+        "dusted by an older figure holding a cloth",
+        blob,
+    )
+    repaired = re.sub(
+        r"(?i)\ban\s+older\s+the\s+cloth\b",
+        "an older figure holding a cloth",
+        repaired,
+    )
+    return repaired
+
+
+def _strip_invented_hair_hedge(hair: str) -> str:
+    """Drop unevidenced '(typical for a 1900s schoolgirl)' hair inventions only."""
+    blob = (hair or "").strip()
+    if not blob:
+        return ""
+    if _INVENTED_HAIR_HEDGE_RE.search(blob):
+        return ""
+    if "typical" in blob.casefold() and "schoolgirl" in blob.casefold():
+        return ""
+    return blob
 
 
 def _strip_setting_action_drift(setting: str, action: str) -> str:
@@ -15520,7 +17032,8 @@ def _strip_setting_action_drift(setting: str, action: str) -> str:
                 kept.append(place)
             continue
         kept.append(piece)
-    return " ".join(kept)
+    cleaned = " ".join(kept)
+    return _strip_figurative_atmosphere(cleaned)
 
 
 _STYLE_CANDLE_CLAUSE_RE = re.compile(r"(?i)\b(?:candlelight|candlelit|candles?|candle)\b|烛光|蜡烛")
@@ -15529,7 +17042,18 @@ _NO_ADDED_CANDLE_RULE = (
     "no candles, candlesticks, or candle flames anywhere in the frame; "
     "light the scene with ordinary daylight or room light only"
 )
-_CIGAR_CLAUSE_RE = re.compile(r"(?i)\b(?:cigars?|cigarettes?|smoking|smokes)\b|雪茄|香烟")
+_CIGAR_CLAUSE_RE = re.compile(
+    r"(?i)\b(?:cigars?|cigarettes?|smoking|smokes)\b"
+    r"|\b(?:holding|holds?|puffing|lighting|lit)\s+(?:a\s+)?smoke\b"
+    r"|雪茄|香烟|卷烟|纸烟|烟卷|抽烟|吸烟"
+    r"|(?:夹着|叼着|点着|点燃|抽着|吸着)(?:一根|一支|半支)?烟"
+    r"|(?:一根|一支|半支)烟"
+)
+_OPEN_ENVELOPE_OR_LETTER_RE = re.compile(
+    r"(?i)\b(?:open(?:ed|ing|s)?|unfold(?:ed|ing)?|spread(?:\s+open)?|torn\s+open|"
+    r"reading|stops?\s+reading|letter\s+pages?|pages?|sheets?)\b"
+    r"|摊开|打开|拆开|展开|翻开|信纸|阅读"
+)
 
 
 def _scene_mentions_candle(spec: PagePanelSpec) -> bool:
@@ -15587,13 +17111,38 @@ _CIGAR_FACE_RE = re.compile(
     r"(?i)\s*;?\s*(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?\s+in\s+(?:one|his|her)\s+hand"
 )
 _PERIOD_MOVERS_RULE = (
-    "the moving vehicle outside is a period horse-drawn furniture wagon or an early-1900s "
-    "delivery cart, not a modern van or truck; the movers are ordinary working men in plain "
-    "work clothes, not a second copy of the elderly gray-haired servant; each named person "
-    "appears exactly once"
+    "the moving vehicle outside is a plain wooden period horse-drawn furniture wagon or an "
+    "early-1900s delivery cart (not an ornate upholstered passenger carriage, and not a modern "
+    "van or truck); the movers are ordinary working men in plain work clothes, not a second "
+    "copy of the elderly gray-haired servant; each named person appears exactly once"
 )
+
+
+def _rewrite_period_moving_vehicle(text: str, era: str, style_guide: str = "") -> str:
+    """Rewrite modern moving van/truck phrasing to period furniture wagon under pre-1935 eras."""
+    blob = text or ""
+    if not blob or not _pre_1935_era(era, style_guide):
+        return blob
+    return re.sub(r"(?i)\bmoving\s+(?:van|truck)s?\b", "period furniture wagon", blob)
+
+
+def _normalize_period_moving_vehicle_action(state: AgentState, spec: PagePanelSpec) -> bool:
+    """Normalize modern moving truck/van phrasing on spec & shot actions under pre-1935 eras."""
+    if not _pre_1935_era(state.era, state.style_guide):
+        return False
+    changed = False
+    for owner in (spec, spec.shot_decision):
+        if owner is None or not owner.action:
+            continue
+        rewritten = _rewrite_period_moving_vehicle(owner.action, state.era, state.style_guide)
+        if rewritten != owner.action:
+            owner.action = rewritten
+            changed = True
+    return changed
+
+
 _DARK_HAIR_RULE = (
-    "his hair is dark brown, glossy and youthful; not blond, not golden, not white or gray"
+    "his hair is dark brown, glossy and neatly groomed; not blond, not golden, not white or gray"
 )
 _CLOSED_BOOK_SPINES_RULE = (
     "the books are closed and stacked, only their spines visible; no open book, no pages "
@@ -15640,6 +17189,11 @@ _TEEN_EXTERIOR_YOUTH_RULE = (
     "the girl is a young adolescent of about 13: slight youthful teenage proportions, a "
     "childlike adolescent face, and her two dark braids; she must not look like a young woman "
     "of about 20"
+)
+_TEEN_EXTERIOR_YOUTH_GROUP_RULE = (
+    "the teen girls are young adolescents of about 13 with slight youthful teenage proportions "
+    "and distinct hair and outfits as stated for each person; they must not look like identical "
+    "twins or young women of about 20"
 )
 
 
@@ -15795,6 +17349,8 @@ def _round78_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
 
 def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
     text = prompt or ""
+    shot = spec.shot_decision
+    action_blob = " ".join(filter(None, (spec.action, shot.action if shot else "")))
     if _written_letter_page_closeup(spec):
         text = text.replace(_UNREADABLE_PAPER_CLOSEUP, "")
         text = re.sub(
@@ -15805,23 +17361,105 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         )
         text = re.sub(r"(?i)\bplain unmarked white envelope[^.]*\.?", " ", text)
         text = _BLANK_PAPER_CLAUSE_RE.sub(" ", text)
-        if _WRITTEN_PAGE_INK_RULE not in text:
-            text = f"{text}. {_WRITTEN_PAGE_INK_RULE}"
+        ink_rule = (
+            _SINGLE_LINE_LETTER_INK_RULE
+            if _SINGLE_LINE_LETTER_RE.search(action_blob)
+            else _WRITTEN_PAGE_INK_RULE
+        )
+        if ink_rule not in text:
+            text = f"{text}. {ink_rule}"
+    if _LETTER_RESTS_APART_RE.search(action_blob) and _LETTER_RESTS_APART_RULE not in text:
+        text = f"{text}. {_LETTER_RESTS_APART_RULE}"
     if _girl_hands_paper_closeup(spec) and _GIRL_PAPER_SLEEVE_RULE not in text:
         text = f"{text}. {_GIRL_PAPER_SLEEVE_RULE}"
     if _period_exterior_street(spec, state):
         text = re.sub(r"(?i)\bmotorcycles?\b|\bmotorbikes?\b", "period carriage", text)
-        if _PERIOD_STREET_VEHICLE_RULE not in text:
+        _action_has_vehicle_or_street = bool(
+            re.search(
+                r"(?i)\b(?:street|curb|road|car|automobile|motorcar|carriage|wagon|cart|"
+                r"truck|van|motorcycle|motorbike|vehicle)\b|街|马车|汽车|轿车|车",
+                action_blob,
+            )
+        )
+        if (
+            not _tight_close_shot(spec) or _action_has_vehicle_or_street
+        ) and _PERIOD_STREET_VEHICLE_RULE not in text:
             text = f"{text}. {_PERIOD_STREET_VEHICLE_RULE}"
     if _teen_girl_exterior(spec, state):
-        text = text.replace(
-            "distant figure, era-appropriate silhouette",
-            "young adolescent girl of about 13, youthful proportions",
+        text = re.sub(
+            r"(identity:[^.]*?\bgender:\s*female\b[^.]*?\bstage:\s*teen\b[^.]*?)"
+            r"distant figure, era-appropriate silhouette",
+            r"\1young adolescent girl of about 13, youthful proportions",
+            text,
         )
-        if _TEEN_EXTERIOR_YOUTH_RULE not in text:
-            text = f"{text}. {_TEEN_EXTERIOR_YOUTH_RULE}"
+        teen_girls = [
+            person
+            for person in ((shot.people if shot else {}) or {}).values()
+            if (person.gender or "") == "female" and (person.stage or "") == "teen"
+        ]
+        youth_rule = (
+            _TEEN_EXTERIOR_YOUTH_GROUP_RULE if len(teen_girls) > 1 else _TEEN_EXTERIOR_YOUTH_RULE
+        )
+        if youth_rule not in text:
+            text = f"{text}. {youth_rule}"
     text = re.sub(r"\.\s*\.", ".", text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+_UNSTAGED_WATCHER_RE = re.compile(
+    r"(?i)\b(?:a|an|the)\s+"
+    r"(?:(?:thin|small|young|slender|little|thirteen-year-old|\d+-year-old)\s+){0,3}"
+    r"(girl|boy|child)\b"
+    r"[^,.;]{0,90}?"
+    r"\b(?:stands?|standing|waits?|waiting|lingers?|lingering)\b"
+    r"[^,.;]{0,80}?"
+    r",\s*(?:watching|looking at|observing)\s+"
+)
+
+
+def _staged_includes_watcher(shot: ShotDecision, noun: str) -> bool:
+    """True when a staged person could be the girl/boy/child named as the watcher."""
+    for person in (shot.people or {}).values():
+        gender = (person.gender or "").strip().casefold()
+        stage = (person.stage or "").strip().casefold()
+        if noun == "girl" and gender == "female":
+            return True
+        if noun == "boy" and gender == "male" and stage in {"child", "teen", ""}:
+            return True
+        if noun == "child" and stage in {"child", "teen"}:
+            return True
+    return False
+
+
+def _strip_unstaged_watcher(prompt: str, spec: PagePanelSpec) -> str:
+    """Drop an unstaged watcher clause so a solo staged person is not joined by them."""
+    shot = spec.shot_decision
+    if shot is None or not shot.people or not prompt:
+        return prompt
+    action = " ".join(part for part in (spec.action, shot.action) if part)
+    if action_supporting_figures(action):
+        return prompt
+
+    def repl(match: re.Match[str]) -> str:
+        if _staged_includes_watcher(shot, match.group(1).casefold()):
+            return match.group(0)
+        return ""
+
+    cleaned = _UNSTAGED_WATCHER_RE.sub(repl, prompt)
+    if cleaned == prompt:
+        return prompt
+    males = [
+        person
+        for person in shot.people.values()
+        if (person.gender or "").strip().casefold() == "male"
+    ]
+    if (
+        len(shot.people) == 1
+        and males
+        and re.search(r"(?i)\bgirl\b[^.;]{0,48}\bplain dress\b", action)
+    ):
+        cleaned = re.sub(r"(?i)outfit:\s*a plain dress\b", "outfit: not stated", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -> str:
@@ -15838,17 +17476,61 @@ def _round76_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
         text = text.replace("no cigar, cigarette, or smoking in the frame", "")
     if re.search(
         r"(?i)\bmovers?\b|\bmoving\s+(?:van|truck|wagon|cart|furniture|day|men|workers?|company)\b"
-        r"|\bfurniture\s+van\b|\bmoving\s+house\b|搬运|搬家",
+        r"|\bfurniture\s+(?:van|wagon)\b|\bmoving\s+house\b|搬运|搬家",
         planned,
     ):
-        text = re.sub(r"(?i)\bmoving van\b", "period furniture wagon", text)
+        text = _rewrite_period_moving_vehicle(text, state.era, state.style_guide)
         if _PERIOD_MOVERS_RULE not in text:
             text = f"{text}. {_PERIOD_MOVERS_RULE}"
+
+    def _novelist_stage_hair(name: str, person: PanelPerson) -> str:
+        row = bible_row(state, name)
+        if row is None or not row.stage_hair:
+            return ""
+        parts: list[str] = []
+        if person.stage and person.timeline:
+            val = row.stage_hair.get(f"{person.stage}@{person.timeline}")
+            if val:
+                parts.append(val)
+        if person.stage:
+            val = row.stage_hair.get(person.stage)
+            if val and val not in parts:
+                parts.append(val)
+        return " ".join(parts)
+
+    novelist_hair_blob = " ".join(
+        " ".join(
+            part
+            for part in (
+                person.hair,
+                (bible_row(state, name).hair_lock if bible_row(state, name) else ""),
+                _novelist_stage_hair(name, person),
+            )
+            if part
+        )
+        for name, person in (shot.people.items() if shot is not None else ())
+        if _adult_male_novelist(state, name)
+    )
+    if shot is not None and len(shot.people) == 1:
+        prompt_hair = " ".join(re.findall(r"(?i)\bhair:\s*([^.;]+)", text))
+        if prompt_hair:
+            novelist_hair_blob = f"{novelist_hair_blob} {prompt_hair}".strip()
+    non_dark_novelist_hair = bool(
+        re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)\b",
+            novelist_hair_blob,
+        )
+        or re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)"
+            r"(?:-haired|\s+hair)\b",
+            planned,
+        )
+    )
     if (
         shot is not None
         and any(_adult_male_novelist(state, name) for name in shot.people)
         and re.search(r"(?i)\b(?:hair|young hair)\b", planned + " " + text)
-        and not re.search(r"(?i)\bblond|blonde|golden hair\b", planned)
+        and not non_dark_novelist_hair
         and _DARK_HAIR_RULE not in text
     ):
         text = f"{text}. {_DARK_HAIR_RULE}"
@@ -15873,7 +17555,11 @@ def _round75_prompt_fixes(prompt: str, spec: PagePanelSpec) -> str:
             text = f"{text}. no cigar, cigarette, or smoking in the frame"
     if not _scene_mentions_candle(spec) and _NO_ADDED_CANDLE_RULE not in text:
         text = f"{text}. {_NO_ADDED_CANDLE_RULE}"
-    if re.search(r"(?i)\bthick\s+envelope\b", planned) and _THICK_ENVELOPE_RULE not in text:
+    if (
+        re.search(r"(?i)\bthick\s+envelope\b", planned)
+        and not _OPEN_ENVELOPE_OR_LETTER_RE.search(planned)
+        and _THICK_ENVELOPE_RULE not in text
+    ):
         text = f"{text}. {_THICK_ENVELOPE_RULE}"
     if (
         re.search(r"(?i)\b(?:lies|lying)\b[^.;]{0,40}\b(?:floor|ground)\b", planned)
@@ -15913,6 +17599,29 @@ def _strip_unplanned_cigar(text: str, planned: str) -> str:
         return text
     cleaned = text
     cleaned = re.sub(
+        r"(?i),?\s*(?:and|while|as)\s+(?:his|her|their)\s+(?:left|right|other)\s+hand\s+"
+        r"(?:reaches?|reaching)\s+(?:for|toward|towards)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:his|her|their)\s+(?:left|right|other)\s+hand\s+"
+        r"(?:reaches?|reaching)\s+(?:for|toward|towards)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and|then|while|as)?\s*(?:reaches?|reaching)\s+(?:for|toward|towards)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i)\s+(?:beside|next\s+to)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
         r"(?i),?\s*(?:and|then)\s+(?:lifts?|holds?|raises?)\s+(?:a\s+|the\s+)?(?:lit\s+)?cigar(?:ette)?"
         r"(?:\s+to\s+(?:his|her)\s+lips)?(?:\s+with\s+the\s+other(?:\s+hand)?)?",
         "",
@@ -15924,6 +17633,36 @@ def _strip_unplanned_cigar(text: str, planned: str) -> str:
         " ",
         cleaned,
     )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and\s+|while\s+)?(?:the\s+other|his\s+other|her\s+other)(?:\s+hand)?\s+"
+        r"(?:is\s+)?(?:holding|holds?|raising|raises?|lifting|lifts?|with)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?(?:cigar(?:ette)?|smoke)\b"
+        r"(?:\s+between\s+(?:two|his|her)\s+fingers)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"(?i),?\s*(?:and\s+|while\s+)?(?:one|his|her)\s+hand\s+"
+        r"(?:is\s+)?(?:holding|holds?|raising|raises?|lifting|lifts?)\s+"
+        r"(?:a\s+|the\s+)?(?:lit\s+)?(?:cigar(?:ette)?|smoke)\b"
+        r"(?:\s+between\s+(?:two|his|her)\s+fingers)?",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"[，,]?\s*(?:而|并|且)?(?:另一只手|另一手|左手|右手|一只手|手中|手里|手上|嘴里|口中)?"
+        r"(?:夹着|叼着|拿着|举着|握着|点着|点燃|抽着|吸着)(?:一根|一支|半支)?(?:雪茄|香烟|卷烟|纸烟|烟卷|烟)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(
+        r"[，,]?\s*(?:而|并|且)?(?:正在)?(?:抽烟|吸烟)",
+        "",
+        cleaned,
+    )
+    cleaned = re.sub(r"[，,]\s*([；;。\.])", r"\1", cleaned)
+    cleaned = re.sub(r"([；;])\s*[，,]+", r"\1 ", cleaned)
+    cleaned = re.sub(r"\s+([,.;:])", r"\1", cleaned)
     kept = []
     for clause in re.split(r"(?<=[.;；。])\s*", cleaned):
         piece = clause.strip()
@@ -15941,6 +17680,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         raise ValueError(f"{spec.panel_id}: no confirmed source moment; replan the panel")
     _sync_shot_framing(state, spec)
     shot = camera_view(spec.shot_decision or shot)
+    depicted = set(depicted_cast_names(spec, shot, state=state))
+    if depicted != set(shot.people):
+        shot = shot.model_copy(
+            update={"people": {k: v for k, v in shot.people.items() if k in depicted}}
+        )
     tags, neutral = drawing_references(state, shot)
     planned_action = _strip_speech_bubble_clauses(neutral(spec.action) or spec.action)
     visible_action = _strip_speech_bubble_clauses(
@@ -16053,9 +17797,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             identities.append(identity)
             parts.append(f"identity: {identity}")
     # Older checkpoints may still contain literal lettering in either field.
-    drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
-    ink_page = _handwritten_ink_page(spec)
-    newspaper = _newspaper_print_page(spec)
+    contract = _panel_contract(state, spec, shot)
+    drawn_action, drawn_setting, _ = _drawn_surface(spec, shot)
+    blank = contract.is_blank_paper
+    ink_page = contract.is_written_paper
+    newspaper = contract.is_newspaper
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
@@ -16081,10 +17827,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     drawn_setting = _strip_setting_action_drift(
         drawn_setting, f"{spec.action or ''} {shot.action or ''}"
     )
-    drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
+    drawn_setting = _strip_figurative_atmosphere(drawn_setting)
+    canonical_setting = contract.canonical_setting or spec.setting_ref
+    drawn_setting = _drawable_scene_text(drawn_setting, canonical_setting, setting=True)
+    drawn_setting = _strip_figurative_atmosphere(drawn_setting)
+    drawn_action = _repair_truncated_older_cloth(drawn_action)
     if _tight_close_shot(spec):
         drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
-        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
+        if _paper_closeup_shot(spec) and contract.is_blank_paper:
             drawn_action = _neutralize_paper_closeup_text(drawn_action) or drawn_action
             drawn_setting = _neutralize_paper_closeup_text(drawn_setting) or drawn_setting
     if _paper_date_reading(spec, drawn_action):
@@ -16107,15 +17857,18 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         )
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
-    setting = _drawable_scene_text(visual_text(neutral(setting)), spec.setting_ref, setting=True)
+    setting = _strip_figurative_atmosphere(setting)
+    setting = _drawable_scene_text(visual_text(neutral(setting)), canonical_setting, setting=True)
+    setting = _strip_figurative_atmosphere(setting)
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), planned_action
     )
+    action = _repair_truncated_older_cloth(action)
     action = _one_scene_action(action)
     action = _preserve_action_clause(action, _one_scene_action(planned_action) or action)
     if _tight_close_shot(spec):
         setting = _strip_closeup_inventory(setting, action) or setting
-        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
+        if _paper_closeup_shot(spec) and contract.is_blank_paper:
             action = _neutralize_paper_closeup_text(action) or action
             setting = _neutralize_paper_closeup_text(setting) or setting
         elif shot.people:
@@ -16155,6 +17908,8 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     person_pose = bool(
         re.search(
             r"(?i)\b(?:sits?|sitting|sleeps?|stands?|standing|lies|lying|"
+            r"crouch(?:es|ing)?|kneels?|kneeling|watches?|watching|opens?|opening|"
+            r"blocks?|blocking|looks?|looking|walks?|walking|leans?|leaning|"
             r"closes|closing|peers?|peering|holds?|holding|presses|pressing)\b",
             f"{drawn_action} {action}",
         )
@@ -16181,17 +17936,38 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(era_line)
     if not object_crop and any(person.hair for person in shot.people.values()):
         parts.append("keep each stated hair color exactly as written; do not drift hair color")
-    scene = f"{setting} {action} {spec.setting_ref}"
+    scene = f"{setting} {action} {canonical_setting}"
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
-    candle_count = _STATED_CANDLE_COUNT.search(
-        " ".join(part for part in (spec.action, shot.action, action) if part)
+    if not object_crop and _has_cross_generation_same_gender(shot.people):
+        parts.append(
+            "clearly distinguish the adult and the younger character in apparent age, "
+            "facial structure, hairstyle, and clothing so they never look like twins or duplicates"
+        )
+    candle_scene = " ".join(
+        part for part in (spec.action, shot.action, action, setting, shot.setting) if part
     )
+    candle_count = _STATED_CANDLE_COUNT.search(candle_scene)
     if candle_count:
         parts.append(
             f"draw exactly {candle_count.group(1)} lit candles, all visible in the frame; "
             "do not omit candles and do not draw a different number"
+        )
+    if _CORNER_CANDLES_RE.search(candle_scene):
+        parts.append(
+            "frame the entire bed with all four corners (head-left, head-right, foot-left, "
+            "foot-right) completely visible and uncropped inside the frame from a pulled-back "
+            "three-quarter elevated view; place one tall lit candle clearly visible at each of "
+            "the four corners, and position any kneeling or standing figure beside the bed "
+            "without blocking any of the four corner candles"
+        )
+    if _AJAR_DOOR_ROOM_RE.search(f"{setting} {shot.setting or ''} {action} {spec.action or ''}"):
+        parts.append(
+            "open the ajar door wide enough to clearly reveal the dimly lit room interior "
+            "beyond, showing recognizable interior details (interior wall, floor, and a glimpse "
+            "of modest room furniture in soft dim ambient light) rather than a narrow black slit "
+            "or dark void"
         )
     correction = _strip_speech_bubble_clauses(
         _redraw_correction(
@@ -16213,7 +17989,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         missing_bits = []
         for sentence in re.split(r"(?<=[.!?])\s+", grounded_action):
             piece = sentence.strip()
-            if len(piece) < 24:
+            if len(piece) < 24 or _collapsed_action_prose(piece):
                 continue
             if re.search(r"(?i)handwrit|手写|ink lines", piece):
                 continue
@@ -16294,8 +18070,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         (_blank_paper_mode(spec) or _written_letter_page_closeup(spec))
         and _paper_closeup_shot(spec)
         and _PAPER_SHEET_RULE not in parts
+        and _BLANK_PAPER_SHEET_RULE not in parts
     ):
-        parts.append(_PAPER_SHEET_RULE)
+        if _blank_paper_mode(spec) and not _written_letter_page_closeup(spec):
+            parts.append(_BLANK_PAPER_SHEET_RULE)
+        else:
+            parts.append(_PAPER_SHEET_RULE)
     written_letter = _written_letter_shot(spec)
     if _unlettered_paper_closeup(spec):
         joined = " ".join(parts)
@@ -16316,8 +18096,25 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and ("close" in close_tokens or "extreme_close" in close_tokens)
         and "head-and-shoulders" not in " ".join(parts)
     ):
-        if _LYING_FLOOR_CLOSEUP_RE.search(f"{spec.action or ''} {shot.action or ''}"):
+        _closeup_blob = f"{spec.action or ''} {shot.action or ''}"
+        _tabletop_hands_prop = bool(
+            re.search(
+                r"(?i)\b(?:hand|hands|holds?|holding|grips?|gripping|places?|placing|"
+                r"sets?|setting|writes?|writing)\b|手|握|拿|放",
+                _closeup_blob,
+            )
+            and re.search(
+                r"(?i)\b(?:table|desk|candle|pen|quill|paper|letter|envelope|book|tray|"
+                r"cup|brush)\b|桌|蜡烛|笔|纸|信|书|托盘",
+                _closeup_blob,
+            )
+        )
+        if _LYING_FLOOR_CLOSEUP_RE.search(_closeup_blob):
             parts.append(_LYING_FLOOR_CLOSEUP_RULE)
+        elif _COLLAPSE_MID_MOTION_RE.search(_closeup_blob):
+            parts.append(_COLLAPSE_MID_MOTION_RULE)
+        elif _tabletop_hands_prop:
+            parts.append(_CLOSEUP_CROP_RULE)
         else:
             parts.append(
                 "tight head-and-shoulders / face framing; crop at the shoulders; no full-body view"
@@ -16331,6 +18128,17 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         and not _wide_or_establishing(spec)
     ):
         parts.append(_CLOSEUP_CROP_RULE)
+    _pose_blob = f"{spec.action or ''} {shot.action or ''}"
+    if _COLLAPSE_MID_MOTION_RE.search(_pose_blob) and _COLLAPSE_MID_MOTION_RULE not in parts:
+        parts.append(_COLLAPSE_MID_MOTION_RULE)
+    if (
+        _LYING_FLOOR_CLOSEUP_RE.search(_pose_blob)
+        and _LYING_FLOOR_POSE_RULE not in parts
+        and _LYING_FLOOR_CLOSEUP_RULE not in parts
+    ):
+        parts.append(_LYING_FLOOR_POSE_RULE)
+    if _DUSTING_CROUCH_RE.search(_pose_blob) and _DUSTING_CROUCH_RULE not in parts:
+        parts.append(_DUSTING_CROUCH_RULE)
     if (
         _paper_closeup_shot(spec)
         and not written_letter
@@ -16345,6 +18153,11 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     if _stale_blank_paper_clause(spec):
         parts = [_strip_stale_blank_paper(part) for part in parts]
         parts = [part for part in parts if part]
+        for _owner in (spec, shot):
+            if _owner is not None and _owner.action:
+                _cleaned_action = _strip_stale_blank_paper(_owner.action)
+                if _cleaned_action != _owner.action:
+                    _owner.action = _cleaned_action
     if _written_letter_page_closeup(spec):
         parts = [
             _strip_blank_paper_clauses_for_written_page(
@@ -16360,40 +18173,12 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts = [part for part in parts if part]
         if _WRITTEN_PAGE_INK_RULE not in parts:
             parts.append(_WRITTEN_PAGE_INK_RULE)
-    prompt_blob = " ".join(parts)
-    bed_blob = (
-        f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
-        f"{shot.setting or ''} {prompt_blob}"
+    final_contract = _panel_contract(
+        state, spec, shot, rendered_setting=setting, rendered_action=action
     )
-    bed_occupant = bool(
-        re.search(
-            r"(?i)\b(?:lies|lying|lay)\b.{0,48}\b(?:bed|deathbed)\b|"
-            r"\b(?:bed|deathbed)\b.{0,48}\b(?:lies|lying)\b|"
-            r"\beyes closed\b.{0,48}\bwhite shirt\b|"
-            r"\bwhite shirt\b.{0,48}\b(?:candles?|eyes closed)\b"
-            r"|躺在.{0,16}床|儿童床",
-            bed_blob,
-        )
-        and (
-            any(
-                (person.stage or "") == "child"
-                or bool(re.search(r"儿子|男孩|boy|child|son", name, re.I))
-                for name, person in shot.people.items()
-            )
-            or bool(_BED_CHILD_ACTION.search(bed_blob))
-        )
-    )
-    scene_blob = (
-        f"{spec.action or ''} {shot.action or ''} {spec.setting_ref or ''} "
-        f"{shot.setting or ''} {setting} {action}"
-    )
-    if (
-        len(shot.people) == 1
-        and _BED_SCENE.search(scene_blob)
-        and _EMPTY_BED_RULE not in parts
-        and not bed_occupant
-        and not re.search(r"(?i)\bcamp beds?\b|行军床", f"{spec.action or ''} {shot.action or ''}")
-    ):
+    if final_contract.bed_state == "empty_visible" and _VISIBLE_EMPTY_BED_RULE not in parts:
+        parts.append(_VISIBLE_EMPTY_BED_RULE)
+    elif final_contract.bed_state == "empty_or_out_of_view" and _EMPTY_BED_RULE not in parts:
         parts.append(_EMPTY_BED_RULE)
     if _barefoot_action(f"{spec.action or ''} {shot.action or ''} {action}") and (
         _BAREFOOT_RULE not in parts
@@ -16401,11 +18186,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(_BAREFOOT_RULE)
     if _modest_floor_pose(state, spec, shot):
         parts.append(_MODEST_FLOOR_RULE)
-    if _solo_corridor_shot(spec, shot) and _SOLO_CORRIDOR_RULE not in parts:
+    if final_contract.solo_corridor and _SOLO_CORRIDOR_RULE not in parts:
         parts.append(_SOLO_CORRIDOR_RULE)
     parts.append("single continuous comic scene, no speech balloons, no captions, no readable text")
     final = _finalize_t2i_prompt(
-        _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec))
+        _collapse_blank_paper_clauses(
+            _exclusive_paper_prompt(". ".join(parts), spec, contract=final_contract)
+        )
     )
     if _stale_blank_paper_clause(spec):
         final = _strip_stale_blank_paper(final)
@@ -16421,10 +18208,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             final = f"{final} {_WRITTEN_PAGE_INK_RULE}"
         if "wordless" not in final.casefold():
             final = f"{final}. {_WORDLESS_RULE}"
-    return _round78_prompt_fixes(
-        _round77_prompt_fixes(
-            _round76_prompt_fixes(
-                _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec),
+    prompt = _strip_unstaged_watcher(
+        _round78_prompt_fixes(
+            _round77_prompt_fixes(
+                _round76_prompt_fixes(
+                    _round75_prompt_fixes(_enforce_extreme_closeup_prompt(final, spec), spec),
+                    spec,
+                    state,
+                ),
                 spec,
                 state,
             ),
@@ -16432,8 +18223,113 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
             state,
         ),
         spec,
-        state,
     )
+    if _wide_or_establishing(spec) and not _paper_closeup_shot(spec):
+        prompt = re.sub(
+            r"(?i)\s*plain blank unruled cream paper with an empty clean surface,?"
+            r"\s*zero handwriting, zero ink lines, zero printed letters\.?",
+            " ",
+            prompt,
+        )
+        prompt = re.sub(r"\s+", " ", prompt).strip()
+    shot = spec.shot_decision
+    hair_blob = " ".join(
+        (person.hair or "") + " " + (person.face or "")
+        for person in ((shot.people if shot else {}) or {}).values()
+    )
+    grey_identity = hair_blob + " " + prompt
+    if (
+        re.search(r"(?i)\b(?:grey|gray)\s+at\s+(?:the\s+)?temples\b", grey_identity)
+        or re.search(
+            r"(?i)\b(?:silver|white|gr[ae]y|light|blond|blonde|golden|red|auburn)\b",
+            hair_blob,
+        )
+    ) and _DARK_HAIR_RULE in prompt:
+        prompt = prompt.replace(_DARK_HAIR_RULE, "").replace("..", ".")
+        prompt = re.sub(r"\s+", " ", prompt).strip(" .")
+    prompt = _round89_edge_sliver_prompt(prompt, spec)
+    return prompt
+
+
+_EDGE_SLIVER_EYE_RE = re.compile(
+    r"(?i)\bsliver\s+of\s+(?:the\s+)?(?P<who>person\s+[A-Z](?:'s|’s)|"
+    r"(?:young\s+|little\s+|teen(?:age)?\s+)?(?:girl|woman|boy|child|narrator)(?:'s|’s))"
+    r"\s+(?:eye|eyes|face)\b"
+)
+_FRAME_EDGE_RE = re.compile(r"(?i)\b(?:frame|panel)\s+edge\b|\bedge\s+of\s+the\s+(?:frame|panel)\b")
+_EDGE_SLIVER_RULE = (
+    "edge-sliver framing: {who} is almost entirely outside the frame; only a narrow "
+    "sliver of {who_poss} eye and a thin edge of {who_poss} face are cut off by the extreme "
+    "foreground frame edge; do not show {who_poss} full face, head, shoulders, torso, dress, "
+    "or body, and do not place {who} as a broad foreground figure"
+)
+_EDGE_SLIVER_OUTFIT = "not visible; only a narrow sliver of one eye at the frame edge"
+
+
+def _edge_sliver_person(spec: PagePanelSpec, prompt: str) -> str:
+    """Prompt label ('person B') of a person staged only as an eye sliver at the frame edge."""
+    shot = spec.shot_decision
+    planned = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    if not _FRAME_EDGE_RE.search(planned):
+        return ""
+    match = _EDGE_SLIVER_EYE_RE.search(planned) or _EDGE_SLIVER_EYE_RE.search(prompt or "")
+    if not match:
+        return ""
+    who = re.sub(r"(?:'s|’s)$", "", match.group("who").strip())
+    if re.fullmatch(r"(?i)person\s+[A-Z]", who):
+        return who.lower().replace("person", "person").strip()
+    prompt_match = _EDGE_SLIVER_EYE_RE.search(prompt or "")
+    if prompt_match:
+        label = re.sub(r"(?:'s|’s)$", "", prompt_match.group("who").strip())
+        if re.fullmatch(r"(?i)person\s+[A-Z]", label):
+            return label
+    if shot is None:
+        return ""
+    names = list(shot.people)
+    girl_like = re.search(r"(?i)girl|woman|narrator", who)
+    for index, name in enumerate(names):
+        person = shot.people[name]
+        if girl_like and (person.gender or "").strip().casefold() == "female":
+            return f"person {chr(ord('A') + index)}"
+        if name and name in who:
+            return f"person {chr(ord('A') + index)}"
+    return ""
+
+
+def _round89_edge_sliver_prompt(prompt: str, spec: PagePanelSpec) -> str:
+    """Keep a foreground observer staged as an eye sliver from becoming a full figure."""
+    text = prompt or ""
+    who = _edge_sliver_person(spec, text)
+    if not who:
+        return text
+    who = "person " + who.strip()[-1].upper()
+    poss = f"{who}'s"
+    rule = _EDGE_SLIVER_RULE.format(who=who, who_poss=poss)
+    clause = re.search(
+        rf"(?i)identity:\s*{re.escape(who)}\s*;.*?(?=\sidentity:\s*person\s+[A-Z]\s*;|"
+        r"\s*the only people|$)",
+        text,
+    )
+    if clause:
+        body = clause.group(0)
+        fixed = re.sub(
+            r"(?i)outfit:\s*[^.;]+(?:\.[^.;]+)?(?=\.|;|$)",
+            f"outfit: {_EDGE_SLIVER_OUTFIT}",
+            body,
+            count=1,
+        )
+        if "outfit:" not in body.casefold():
+            fixed = body.rstrip() + f" outfit: {_EDGE_SLIVER_OUTFIT}."
+        text = text[: clause.start()] + fixed + text[clause.end() :]
+    if rule not in text:
+        text = f"{text.rstrip(' .')}. {rule}"
+    # A full-figure youth description would pull the sliver back into a visible body.
+    text = re.sub(
+        r"(?i)\s*the girl is a young adolescent of about \d+:[^.;]*(?:;[^.]*)?\.",
+        " ",
+        text,
+    )
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
@@ -16535,9 +18431,10 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     action = _strip_outfit_phrases(action, forbidden_outfits)
     clean_note = _strip_outfit_phrases(clean_note, forbidden_outfits)
     writing = _depicts_writing(spec)
-    blank_paper = _blank_paper_mode(spec, note)
-    ink_page = _handwritten_ink_page(spec, note)
-    newspaper = _newspaper_print_page(spec, note)
+    contract = _panel_contract(state, spec, spec.shot_decision, note=note)
+    blank_paper = contract.is_blank_paper
+    ink_page = contract.is_written_paper
+    newspaper = contract.is_newspaper
     # A prop the panel says is blank is not a place for decorative marks.
     # The no-readable-text rule covers captions; it does not license marks.
     if blank_paper:
@@ -16605,7 +18502,9 @@ def panel_prompt(state: AgentState, spec: PagePanelSpec, note: str = "") -> str:
     parts.append(suffix)
     return _enforce_extreme_closeup_prompt(
         _finalize_t2i_prompt(
-            _collapse_blank_paper_clauses(_exclusive_paper_prompt(". ".join(parts), spec, note))
+            _collapse_blank_paper_clauses(
+                _exclusive_paper_prompt(". ".join(parts), spec, note, contract=contract)
+            )
         ),
         spec,
     )
@@ -16714,6 +18613,37 @@ def _extreme_wide_outfit_blatant(stated: str, observed: str) -> bool:
     return False
 
 
+_PERIOD_SPORT_WORDING_RE = re.compile(
+    r"(?i)\b(?:sportswear|sports?\s+jackets?|sporting\s+(?:jackets?|suits?)|sports?\s+suits?)\b"
+)
+_PERIOD_SPORT_GARMENT_RE = re.compile(
+    r"(?i)\b(?:jackets?|coats?|shirts?|trousers|waistcoats?|vests?|suits?|ties?)\b"
+)
+_MODERN_SPORT_MARKER_RE = re.compile(
+    r"(?i)\b(?:modern|hoodies?|sneakers?|tracksuits?|jeans|denim|sweatpants|t-?shirts?|"
+    r"tees?|athleisure|trainers|leggings|joggers)\b|卫衣|运动鞋|运动裤|牛仔"
+)
+
+
+def _period_sport_tailoring_observation(observed: str, planned: str) -> bool:
+    """A period sport jacket described as 'sportswear' or 'sport jacket' is not athleisure.
+
+    Only applies when the shot itself stages period sportswear, the observation
+    names tailored garments (jacket, shirt, trousers...), and no genuinely
+    modern marker (hoodie, sneakers, tracksuit, jeans, 'modern') appears.
+    """
+    seen = observed or ""
+    if not _SPORTSWEAR_ACTION_RE.search(planned or "") and not re.search(
+        r"(?i)\bperiod\s+sportswear\b|\bsporting\s+jacket\b", planned or ""
+    ):
+        return False
+    if not _PERIOD_SPORT_WORDING_RE.search(seen):
+        return False
+    if _MODERN_SPORT_MARKER_RE.search(seen):
+        return False
+    return bool(_PERIOD_SPORT_GARMENT_RE.search(seen))
+
+
 def _look_lock_issues(
     state: AgentState,
     shot: ShotDecision,
@@ -16756,35 +18686,46 @@ def _look_lock_issues(
         observed_garments = " ".join(
             part for part in (observed_outfit, observation.action, observation.face) if part
         )
+        stated_sport_outfit = person.outfit or ""
         forbidden_seen = any(
             item and item.casefold() in observed_garments.casefold()
             for item in (state.era_forbidden_wardrobe or [])
         )
+        sport_planned = " ".join(
+            part
+            for part in (
+                shot.action,
+                spec.action if spec is not None else "",
+                person.outfit,
+                stated_sport_outfit,
+            )
+            if part
+        )
+        period_sport_seen = _period_sport_tailoring_observation(observed_garments, sport_planned)
         if historical and (
             outfit_has_modern_tokens(observed_garments)
             or _BLATANT_MODERN_OUTFIT.search(observed_garments)
             or forbidden_seen
         ):
-            issues.append(f"{name}: visible outfit contradicts the era wardrobe")
+            if not (period_sport_seen and not forbidden_seen):
+                issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         elif historical and re.search(r"(?i)\bmodern\b", observed_garments):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
         if european and _WRONG_CULTURE_GARMENT.search(observed_garments):
             issues.append(f"{name}: visible outfit contradicts the era wardrobe")
-        raw_outfit = person.outfit or ""
+        raw_outfit = canonical_outfit(person.outfit)
         bible_outfit = ""
         if row:
-            bible_outfit = next(
-                (
-                    value
-                    for value in (row.stage_outfits or {}).values()
-                    if value and not _is_placeholder_lock(value)
-                ),
-                "",
-            ) or (row.outfit_lock or "")
-        placeholder_stated = (
-            _is_placeholder_lock(raw_outfit)
-            or (not raw_outfit.strip() and _is_placeholder_lock(bible_outfit))
-            or (not raw_outfit.strip() and not (bible_outfit or "").strip())
+            bible_outfit = _timed_lock(
+                row.stage_outfits,
+                row.outfit_lock,
+                person,
+                shared=person.stage not in YOUNG,
+            )
+            if not bible_outfit and not (row.stage_outfits or {}):
+                bible_outfit = row.outfit_lock or ""
+        placeholder_stated = is_placeholder_outfit(raw_outfit) and is_placeholder_outfit(
+            bible_outfit
         )
         anchored = _with_bible_anchors(
             state,
@@ -16794,11 +18735,11 @@ def _look_lock_issues(
             sole=len(shot.people) == 1,
         )
         stated_outfit = anchored.outfit or person.outfit or ""
-        if _is_placeholder_lock(stated_outfit):
+        if _is_invalid_outfit_lock(stated_outfit):
             stated_outfit = ""
         if not stated_outfit and row and not (row.stage_outfits or {}):
             stated_outfit = row.outfit_lock
-        if _is_placeholder_lock(stated_outfit):
+        if _is_invalid_outfit_lock(stated_outfit):
             stated_outfit = ""
         if stated_outfit:
             stated_outfit = repair_outfit_lock(
@@ -17159,7 +19100,7 @@ def _enforce_locked_verdicts(
             continue
         peers = [other for other_name, other in cast.items() if other_name != name]
         conflict = appearance_conflict(
-            cast[name], visible, faceless=faceless_detail(drawn), peers=peers
+            cast[name], visible, faceless=faceless_detail(drawn), peers=peers, action=drawn
         )
         if conflict:
             forced.append(f"{name}: visible {conflict} contradicts the resolved {conflict}")
@@ -17453,6 +19394,8 @@ async def _review_image(
     cast = shot.people if shot else {}
     if shot and shot.grounded:
         drawn_action, drawn_setting, blank = _drawn_surface(spec, shot)
+        if spec is not None and not _cigar_belongs(spec):
+            drawn_action = _strip_unplanned_cigar(drawn_action, "")
         if blank:
             drawn_action = _blank_paper_review_text(drawn_action)
             drawn_setting = _blank_paper_review_text(drawn_setting)
@@ -17603,6 +19546,10 @@ def _sync_shot_framing(state: AgentState, spec: PagePanelSpec, note: str = "") -
         spec.shot = _promoted_shot_token(spec)
         tokens = _camera_tokens(spec.shot)
         changed = True
+    elif "close" in tokens and full and _wide_room_furniture_action(spec):
+        spec.shot = ",".join("medium" if token == "close" else token for token in tokens)
+        tokens = _camera_tokens(spec.shot)
+        changed = True
     if full and spec.role == "detail":
         spec.role = "action"
         changed = True
@@ -17636,6 +19583,17 @@ def _usable_english_action_text(text: str) -> bool:
     return _usable_english_scene_text(text) and not _collapsed_action_prose(text)
 
 
+def _lossy_cjk_visual(text: str) -> bool:
+    """True when local CJK phrase replacement still leaves untranslated CJK."""
+    blob = _strip_stage_tags(text or "")
+    if not blob or not _CJK_RUN.search(blob):
+        return False
+    translated = blob
+    for source, english in _CJK_VISUAL_PHRASES:
+        translated = translated.replace(source, f" {english} ")
+    return bool(_CJK_RUN.search(translated))
+
+
 async def _translate_cjk_for_prompt(
     chat, spec: PagePanelSpec, state: AgentState | None = None
 ) -> PagePanelSpec:
@@ -17658,25 +19616,51 @@ async def _translate_cjk_for_prompt(
             planned_action = neutral(planned_action)
     action = _strip_speech_bubble_clauses(action) or action
     planned_action = _strip_speech_bubble_clauses(planned_action) or planned_action
+    if _CJK_RUN.search(action):
+        action = _one_scene_action(action)
+    if _CJK_RUN.search(planned_action):
+        planned_action = _one_scene_action(planned_action)
+    input_person_tags = list(dict.fromkeys(re.findall(r"\bperson [A-Z]\b", action)))
     local_action = _drawable_scene_text(action, planned_action)
-    if local_action and _collapsed_action_prose(local_action) and planned_action:
-        if not _collapsed_action_prose(planned_action):
+    if local_action and planned_action:
+        if (
+            (_collapsed_action_prose(local_action) and not _collapsed_action_prose(planned_action))
+            or _fragment_of_planned_action(local_action, planned_action)
+            or grounding.keep_planned_visible_action(planned_action, local_action)
+        ):
             local_action = planned_action
-    local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
+    canonical_setting = resolve_canonical_setting(spec, shot)
+    local_setting = _drawable_scene_text(
+        setting, canonical_setting or spec.setting_ref, setting=True
+    )
+    planned_clean_english = bool(
+        planned_action
+        and not _CJK_RUN.search(planned_action)
+        and _usable_english_action_text(planned_action)
+    )
+    setting_fallback = canonical_setting or spec.setting_ref
+    setting_ref_clean_english = bool(
+        setting_fallback
+        and not _CJK_RUN.search(setting_fallback)
+        and _usable_english_scene_text(setting_fallback)
+    )
     action_ready = (not action) or (
         _usable_english_action_text(local_action)
         and not (_CJK_RUN.search(action) and not local_action)
+        and not (_lossy_cjk_visual(action) and not planned_clean_english)
     )
     setting_ready = (not setting) or (
         _usable_english_scene_text(local_setting)
         and not (_CJK_RUN.search(setting) and not local_setting)
+        and not (_lossy_cjk_visual(setting) and not setting_ref_clean_english)
     )
     needs_model = not (action_ready and setting_ready)
     drawn = spec.model_copy(deep=True)
     if local_action:
-        if drawn.shot_decision is not None:
+        if drawn.shot_decision is not None and _CJK_RUN.search(drawn.shot_decision.action or ""):
             drawn.shot_decision.action = local_action
-        drawn.action = local_action
+        if _CJK_RUN.search(drawn.action or ""):
+            drawn.action = local_action
     if local_setting:
         if drawn.shot_decision is not None:
             drawn.shot_decision.setting = local_setting
@@ -17697,7 +19681,7 @@ async def _translate_cjk_for_prompt(
                             "action": action,
                             "setting": setting,
                             "english_action": planned_action,
-                            "english_setting": spec.setting_ref,
+                            "english_setting": setting_fallback,
                         },
                         ensure_ascii=False,
                     ),
@@ -17737,6 +19721,16 @@ async def _translate_cjk_for_prompt(
                 english_setting = retry_setting
         except Exception:  # noqa: BLE001 — keep the first rewrite or local fallback
             pass
+    english_action = _one_scene_action(english_action)
+    if input_person_tags and english_action:
+        out_tags = list(dict.fromkeys(re.findall(r"\bperson [A-Z]\b", english_action)))
+        if out_tags and len(out_tags) == len(input_person_tags) and out_tags != input_person_tags:
+            remap = dict(zip(out_tags, input_person_tags, strict=True))
+            english_action = re.sub(
+                r"\b(?:" + "|".join(re.escape(k) for k in remap) + r")\b",
+                lambda m: remap[m.group(0)],
+                english_action,
+            )
     drawn = spec.model_copy(deep=True)
     if _usable_english_action_text(english_action):
         if drawn.shot_decision is not None:
@@ -17776,6 +19770,51 @@ async def _draw(
     if chat is not None and (remaining is None or remaining > 0):
         prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and spec.shot_decision.people
+        and set(prompt_spec.shot_decision.people) > set(spec.shot_decision.people)
+    ):
+        allowed = set(spec.shot_decision.people)
+        prompt_spec.shot_decision.people = {
+            k: v.model_copy(deep=True)
+            for k, v in prompt_spec.shot_decision.people.items()
+            if k in allowed
+        }
+        prompt_spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        prompt_spec.characters = [
+            raw for raw in prompt_spec.characters if (raw or "").split("@", 1)[0].strip() in allowed
+        ]
+        prompt_spec.shot_decision.inputs = grounding.fingerprint(
+            state, prompt_spec, prompt_spec.shot_decision
+        )
+        prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and prompt_spec.shot_decision.people
+        and set(prompt_spec.shot_decision.people) < set(spec.shot_decision.people)
+    ):
+        kept = set(prompt_spec.shot_decision.people)
+        spec.shot_decision.people = {
+            k: v.model_copy(deep=True) for k, v in spec.shot_decision.people.items() if k in kept
+        }
+        spec.characters = [
+            raw for raw in spec.characters if (raw or "").split("@", 1)[0].strip() in kept
+        ]
+        spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in spec.shot_decision.people.items()
+        }
+        if spec.shot_decision.binding is not None:
+            spec.shot_decision.binding.subjects = [
+                subj for subj in spec.shot_decision.binding.subjects if subj.name in kept
+            ]
+        spec.shot_decision.inputs = grounding.fingerprint(state, spec, spec.shot_decision)
     if (
         prompt_spec is not spec
         and prompt_spec.shot_decision is not None
@@ -20707,8 +22746,13 @@ def _inventory_confirms_stages(
             if not expected or expected == person.stage
             else person.model_copy(update={"stage": expected})
         )
+        shot_action = shot.action or (spec.action if spec is not None else "")
         if appearance_conflict(
-            judged, observation, faceless=faceless_detail(shot.action or ""), peers=peers
+            judged,
+            observation,
+            faceless=faceless_detail(shot.action or ""),
+            peers=peers,
+            action=shot_action,
         ):
             return False
         if _planned_stage_conflict(expected, observation):
@@ -20723,9 +22767,32 @@ def _inventory_confirms_stages(
                 _age_range(str(observation.apparent_age)),
             ):
                 continue
-            if not tween_stages_compatible(judged, stage, peers):
+            if not tween_stages_compatible(judged, stage, peers, action=shot_action):
                 return False
     return True
+
+
+def _synthesize_visible_action(visible_people) -> str:
+    """Build a fallback visible_action from per-person observations when top-level is blank."""
+    has_action = any(
+        (getattr(person, "action", "") or "").strip()
+        for person in visible_people
+        if not is_reflection(person)
+    )
+    if not has_action:
+        return ""
+    parts: list[str] = []
+    for person in visible_people:
+        if is_reflection(person):
+            continue
+        name = (getattr(person, "name", "") or "").strip()
+        act = (getattr(person, "action", "") or "").strip()
+        face = (getattr(person, "face", "") or "").strip()
+        detail = act or face
+        if not detail:
+            continue
+        parts.append(f"{name}: {detail}" if name else detail)
+    return "; ".join(parts)
 
 
 async def _compare_art(
@@ -20736,26 +22803,41 @@ async def _compare_art(
     _sync_shot_framing(state, spec)
     shot = spec.shot_decision or shot
     report = await _review_image(chat, state, art, image=image, reserve=reserve)
+    if (
+        report.action_consistent is True
+        and not (report.visible_action or "").strip()
+        and report.visible_people
+    ):
+        synthesized = _synthesize_visible_action(report.visible_people)
+        if synthesized:
+            report.visible_action = synthesized
     inventory = report.model_dump(include={"visible_people", "visible_action"})
     camera = camera_view(shot)
-    drawn_action, drawn_setting, blank = _drawn_surface(spec, camera)
+    contract = _panel_contract(state, spec, camera)
+    drawn_action, drawn_setting, _ = _drawn_surface(spec, camera)
+    blank = contract.is_blank_paper
+    if not _cigar_belongs(spec):
+        drawn_action = _strip_unplanned_cigar(drawn_action, "")
     if blank:
         drawn_action = _blank_paper_review_text(drawn_action)
         drawn_setting = _blank_paper_review_text(drawn_setting)
     camera.action = drawn_action
     camera.setting = drawn_setting
     camera.action = _camera_action(spec, camera)
-    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
-        blank = False
     camera.blank_paper = blank
     _sync_sportswear_outfit(spec, camera)
     inspect_camera = _resolve_shot_appearance(state, camera, spec) or camera
     _sync_sportswear_outfit(spec, inspect_camera)
+    if _omit_extreme_close_outfit(spec):
+        for person in inspect_camera.people.values():
+            person.outfit = ""
+        for person in camera.people.values():
+            person.outfit = ""
     inspect_camera.blank_paper = blank
     inspection = await inspect_panel(
         chat, image, inspect_camera, inventory, state=state, reserve=reserve
     )
-    if _written_letter_shot(spec) or _handwritten_ink_page(spec):
+    if contract.is_written_paper:
         inspection.defects = [
             defect
             for defect in inspection.defects
@@ -20836,15 +22918,34 @@ async def _compare_art(
                 if "readable text not required" not in issue.casefold()
                 and "latin cursive handwriting" not in issue.casefold()
             ]
+    all_stated_outfits = " ; ".join(
+        person.outfit for person in camera.people.values() if person.outfit
+    )
+    pre_underlayer_defects = list(inspection.defects)
     inspection.defects = [
         defect
         for defect in inspection.defects
-        if not _period_underlayer_complaint(defect, stated_outfit)
+        if not _period_underlayer_complaint(defect, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(defect, camera)
     ]
+    if pre_underlayer_defects and not inspection.defects:
+        inspection.observations_match = True
+        if (
+            inspection.cast_supported
+            and report.extra_person is not True
+            and report.missing_named is not True
+        ):
+            inspection.people_match = True
     report.issues = [
-        issue for issue in report.issues if not _period_underlayer_complaint(issue, stated_outfit)
+        issue
+        for issue in report.issues
+        if not _period_underlayer_complaint(issue, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(issue, camera)
     ]
-    if report.note and _period_underlayer_complaint(report.note, stated_outfit):
+    if report.note and (
+        _period_underlayer_complaint(report.note, all_stated_outfits)
+        or _unstated_underlayer_observation_noise(report.note, camera)
+    ):
         report.note = ""
     public_wide = wide_public_shot(camera, camera.action, camera.setting)
     extras = [
@@ -21001,7 +23102,8 @@ async def _compare_art(
         and not (hands_crop and _hands_only_review_noise(defect))
         and not (stationery and _stationery_script_complaint(defect))
         and not micro_detail_review_noise(defect)
-        and not _period_underlayer_complaint(defect, stated_outfit)
+        and not _period_underlayer_complaint(defect, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(defect, camera)
         and not (
             "visible outfit contradicts" in (defect or "").casefold()
             and _outfit_semantically_matches(
@@ -21043,6 +23145,18 @@ async def _compare_art(
         if all(_omitted_source_prop(defect, camera) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
+        elif all(
+            _unstated_underlayer_observation_noise(defect, camera)
+            or _period_underlayer_complaint(defect, all_stated_outfits)
+            for defect in raw_defects
+        ):
+            inspection.observations_match = True
+            if (
+                inspection.cast_supported
+                and report.extra_person is not True
+                and report.missing_named is not True
+            ):
+                inspection.people_match = True
         if printed_prop and all(_legible_text_demand(defect) for defect in raw_defects):
             inspection.action_matches = True
             inspection.observations_match = True
@@ -21359,6 +23473,7 @@ async def _compare_art(
                 visible,
                 faceless=faceless_detail(camera.action or ""),
                 peers=peers,
+                action=camera.action or spec.action,
             )
             if not conflict and _planned_stage_conflict(expected, visible):
                 conflict = "stage"
@@ -21393,7 +23508,10 @@ async def _compare_art(
     if hands_crop:
         issues[:] = [issue for issue in issues if not _hands_only_review_noise(issue)]
     issues[:] = [
-        issue for issue in issues if not _period_underlayer_complaint(issue, stated_outfit)
+        issue
+        for issue in issues
+        if not _period_underlayer_complaint(issue, all_stated_outfits)
+        and not _unstated_underlayer_observation_noise(issue, camera)
     ]
     stated_seen = next((person.outfit for person in camera.people.values() if person.outfit), "")
     observed_seen = next(

@@ -81,7 +81,8 @@ _POSE_OR_ACTION = re.compile(
     r"吃|喝|摸|拆|翻|递"
 )
 _JOINT_PRESENCE = re.compile(
-    r"(?i)\b(?:we|us|together|alongside|across from|facing each other)\b"
+    r"(?i)\b(?:we(?!\s+(?:see|look|watch|view|glimpse|follow|observe|behold|find|spot|catch)\b)"
+    r"|us|together|alongside|across from|facing each other)\b"
     r"|\b(?:two|both)\s+(?:\d{1,2}-year-old\s+)?(?:school)?girls\b"
     r"|我们|咱们|我们俩|我跟一个|一起|一同|共同|对坐|相对而坐|两人|二人|两位|彼此"
 )
@@ -1113,9 +1114,43 @@ def _name_index(state: AgentState) -> dict[str, str]:
             key = normalize_name(alias)
             if key in owned and not narrator_variant_name(alias):
                 continue
+            owner = next(
+                (
+                    row
+                    for row in state.bible.values()
+                    if row.name and normalize_name(row.name) == key
+                ),
+                None,
+            )
+            narrator_row = state.bible.get(narrator)
+            if (
+                owner is not None
+                and normalize_name(owner.name) != normalize_name(narrator)
+                and (owner.gender or "").strip().casefold() == "male"
+                and narrator_row is not None
+                and (narrator_row.gender or "").strip().casefold() == "female"
+            ):
+                continue
             index[key] = narrator
+        narrator_gender = (
+            ((state.bible.get(narrator).gender if state.bible.get(narrator) else "") or "")
+            .strip()
+            .casefold()
+        )
+
+        def _distinct_male_row(name: str, gender: str) -> bool:
+            if normalize_name(name) == normalize_name(narrator):
+                return False
+            if (gender or "").strip().casefold() != "male":
+                return False
+            return narrator_gender == "female"
+
         for row in state.bible.values():
             if classmate_name(row.name):
+                continue
+            if _distinct_male_row(row.name, row.gender):
+                continue
+            if re.search(r"的(?:儿子|孩子|男孩|亡儿)$", (row.name or "").strip()):
                 continue
             function = (row.narrative_function or "").strip()
             if (
@@ -1134,6 +1169,12 @@ def _name_index(state: AgentState) -> dict[str, str]:
                 index[normalize_name(row.name)] = narrator
         for card in state.characters:
             if classmate_name(card.name):
+                continue
+            row = state.bible.get(card.name)
+            gender = (row.gender if row is not None else "") or ""
+            if _distinct_male_row(card.name, gender):
+                continue
+            if re.search(r"的(?:儿子|孩子|男孩|亡儿)$", (card.name or "").strip()):
                 continue
             if card.name == narrator or narrator_variant_name(card.name):
                 index[normalize_name(card.name)] = narrator
@@ -1693,7 +1734,10 @@ def _adult_narrator_identity(state: AgentState, name: str) -> bool:
     row = bible_row(state, name)
     function = (row.narrative_function if row is not None else "") or ""
     folded = (name or "").strip().casefold()
-    if re.search(r"(?i)\b(?:teen|child|girl|boy)\b|十三|女孩|少女|瘦小的女儿", name or ""):
+    if re.search(
+        r"(?i)\b(?:teen|child|girl|boy|son|daughter)\b|十三|女孩|男孩|少女|少年|儿子|女儿|孩子|独子|独女|瘦小的女儿",
+        name or "",
+    ):
         if folded not in {"the narrator girl", "narrator girl"}:
             return False
     if folded in {
@@ -1744,7 +1788,7 @@ def _row_is_young(state: AgentState, name: str) -> bool:
         if part
     )
     if re.search(
-        r"(?i)\b(?:child|teen|girl|boy|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿|"
+        r"(?i)\b(?:child|teen|girl|boy|son|daughter|\d{1,2}-year-old)\b|女孩|男孩|少女|少年|儿子|女儿|孩子|独子|独女|"
         r"13\s*[–-]\s*15|age\s*1[3-5]",
         own or blob,
     ):
@@ -4837,14 +4881,22 @@ def planned_action_is_visual_beat(planned: str) -> bool:
 
 
 def planned_action_displaced(planned: str, rewritten: str) -> bool:
-    """True when a rewrite swapped the planned beat for a different English action."""
+    """True when a rewrite swapped the planned beat for a different action."""
     planned_text = planned or ""
     rewritten_text = rewritten or ""
     if not planned_text.strip() or not rewritten_text.strip():
         return False
     if not planned_action_is_visual_beat(planned_text):
         return False
-    if len(re.findall(r"[\u3400-\u9fff]", rewritten_text)) > 2:
+    cjk_count = len(re.findall(r"[\u3400-\u9fff]", rewritten_text))
+    english_planned = len(re.findall(r"[A-Za-z]{4,}", planned_text)) >= 4
+    cjk_label = cjk_count > 2 and bool(
+        re.search(r"(?i)\b(?:wide|medium|close|extreme[_ -]?close)\b\s*;", rewritten_text)
+        or re.search(r"[\u3400-\u9fff][^:：]{0,16}[:：]", rewritten_text)
+    )
+    if cjk_label and english_planned:
+        return True
+    if cjk_count > 2:
         return False
     planned_tokens = {
         token
@@ -4894,8 +4946,17 @@ def retain_counted_props(shot: ShotDecision) -> None:
     """Keep cited counted props that blocking or a rewrite dropped from the view."""
     framed = f"{shot.action} {shot.setting}".casefold()
     extras = []
+    # Narrative next-beat clauses (lighting a cigar, picking up the letter) are
+    # not setting props even when they contain a counted noun.
+    action_drift = re.compile(
+        r"(?i)\b(?:cigars?|cigarettes?|smok\w*|picks? up|retriev\w*|reaches for|then)\b"
+        r"|\blights?(?:\s+(?:a\s+|the\s+)?(?:cigar|cigarette|pipe|candle|lamp|match))\b"
+        r"|雪茄|香烟|点上|拿过来"
+    )
     for clause in re.split(r"[.;。；\n]", shot.source_beat or ""):
         clause = clause.strip(" ,，")
+        if not clause or action_drift.search(clause):
+            continue
         props = counted_prop_phrases(clause)
         if not props or any(prop.casefold() in framed for prop in props):
             continue
@@ -5116,6 +5177,27 @@ def keep_adult_only_stage(state: AgentState, name: str, person: PanelPerson) -> 
     return True
 
 
+def _planned_adult_woman_narrator(spec: PagePanelSpec, canonical: str, name: str) -> bool:
+    """Planned @adult narrator whose own action calls her a woman, not a girl."""
+    tags = {
+        (raw or "").split("@", 1)[0].strip(): (raw or "").partition("@")[2].strip().lower()
+        for raw in spec.characters or []
+        if raw
+    }
+    if tags.get(canonical) != "adult" and tags.get(name) != "adult":
+        return False
+    shot = spec.shot_decision
+    action = " ".join(
+        part for part in (spec.action, shot.action if shot is not None else "") if part
+    )
+    if not re.search(r"(?i)\bwoman\b|女人", action):
+        return False
+    return not re.search(
+        r"(?i)\b(?:girl|schoolgirl|teenage|teen)\b|女孩|少女|小姑娘|十三岁",
+        action,
+    )
+
+
 def adult_stage_locked(
     state: AgentState,
     name: str,
@@ -5144,6 +5226,15 @@ def adult_stage_locked(
             spec.shot_decision.timeline if spec.shot_decision is not None else ""
         )
     narrator_locked_young = bool((canonical == narrator or name == narrator) and timeline == "past")
+    if (
+        narrator_locked_young
+        and spec is not None
+        and _planned_adult_woman_narrator(spec, canonical, name)
+    ):
+        # The plan staged the narrator as the adult woman (for example the
+        # bereaved mother beside her child's bed); the past-narrator youth
+        # default must not turn her into a child.
+        narrator_locked_young = False
     young_identity = bool(
         _row_is_young(state, canonical)
         or _row_is_young(state, name)
