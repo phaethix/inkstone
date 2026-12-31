@@ -330,3 +330,238 @@ def test_validate_prompt_consistency_catches_all_contradiction_classes():
     assert any("bed_state='occupied'" in v for v in violations)
     assert any("cast_count=1" in v for v in violations)
     assert any("over_shoulder_solo=True" in v for v in violations)
+
+
+def test_canonical_setting_overrides_contradicting_setting_ref_and_keeps_cast_parity(tmp_path):
+    """Ch2 p2a regression: grounded shot.setting wins over contradicting spec.setting_ref,
+    and CJK translation never clobbers planned action or expands cast to 2 identities."""
+    import asyncio
+    import re
+
+    from core.agent.render_contract import resolve_canonical_setting
+
+    state = _make_state(tmp_path)
+    state.bible["老约翰"] = BibleCharacter(
+        name="老约翰",
+        role="R's servant",
+        narrative_function="servant",
+        gender="male",
+        face_lock="weathered face",
+        hair_lock="grey thinning hair",
+        outfit_lock="dark servant's livery",
+    )
+    state.bible["陌生女人"] = BibleCharacter(
+        name="陌生女人",
+        role="narrator of the letter",
+        narrative_function="letter_writer",
+        gender="female",
+        face_lock="pale gaunt face",
+        hair_lock="dark hair",
+        outfit_lock="plain dark dress",
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting=(
+            "R's apartment interior; 他很惊讶，可还是让我帮了他一把，"
+            "我看见了你的书桌，桌上供了一个蓝色的水晶花瓶，你的柜子，你的画，你的书"
+        ),
+        timeline="past",
+        action="a blue crystal vase of fresh flowers sits on the desk in the background.",
+        people={
+            "老约翰": PanelPerson(
+                timeline="past",
+                stage="elder",
+                label="老约翰",
+                identity="identity: 老约翰 (male)",
+                gender="male",
+                outfit="dark servant's livery",
+            )
+        },
+        person_evidence={
+            "老约翰": {"seen": "你的仆人把笨重地毯从敞开着的房门拖进屋去。"},
+            "陌生女人": {"seen": "我不晓得从哪儿来的一股勇气，便走了过去，问他要不要我帮他的忙。"},
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p2a",
+        role="action",
+        shot="wide",
+        characters=["老约翰@elder"],
+        action=(
+            "Old John drags a heavy dark rug through the open doorway of R's apartment "
+            "into the study; a blue crystal vase of fresh flowers sits on the desk "
+            "in the background."
+        ),
+        setting_ref="Empty apartment with two cots",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    assert resolve_canonical_setting(spec, shot) == "R's apartment interior"
+    contract = tools._panel_contract(state, spec, shot)
+    assert contract.canonical_setting == "R's apartment interior"
+    assert contract.bed_state == "none"
+
+    prompt_spec = asyncio.run(tools._translate_cjk_for_prompt(None, spec, state=state))
+    prompt = tools.panel_prompt(state, prompt_spec, "")
+    assert "two cots" not in prompt.casefold()
+    assert "apartment interior" in prompt.casefold()
+    identities = re.findall(r"(?i)identity:\s*person\s+[A-Z0-9]+", prompt)
+    assert len(identities) == 1
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_reading_opened_letter_strips_stale_blank_boilerplate_and_stays_written(tmp_path):
+    """Ch1 p2s1 regression: reading an opened letter at reading distance is never polluted
+    with blank-paper boilerplate, and written_unreadable wins over stale blank clauses."""
+    state = _make_state(tmp_path)
+    polluted_action = (
+        "R holds the open letter at reading distance; his eyes move across the top line, "
+        "one hand still gripping the paper's edge plain blank unruled cream paper with an "
+        "empty clean surface, zero handwriting, zero ink lines, zero printed letters"
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="Viennese apartment",
+        timeline="liminal",
+        blank_paper=False,
+        action=polluted_action,
+        people={
+            "R": PanelPerson(
+                timeline="liminal",
+                stage="adult",
+                label="R",
+                identity="identity: R (male)",
+                gender="male",
+                outfit="a tailored wool suit",
+            )
+        },
+        person_evidence={"R": {"seen": "他又把信拿到手里来看。"}},
+    )
+    spec = PagePanelSpec(
+        panel_id="ch1_p2s1",
+        role="action",
+        shot="close",
+        characters=["R@adult"],
+        action=polluted_action,
+        setting_ref="Viennese apartment",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    tools.ensure_shot(state, spec)
+    assert "plain blank unruled cream paper" not in spec.action.casefold()
+    assert "plain blank unruled cream paper" not in (spec.shot_decision.action or "").casefold()
+
+    contract = tools._panel_contract(state, spec, spec.shot_decision)
+    assert contract.paper_surface == "written_unreadable"
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert "plain blank unruled cream paper" not in prompt.casefold()
+    assert "completely blank, unmarked paper" not in prompt.casefold()
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_teen_girl_in_person_evidence_and_action_retained_in_cast_and_not_solo_corridor(tmp_path):
+    """Ch2 p1a regression: narrator depicted as 'the teen girl' in both person_evidence and
+    action is retained in shot.people and never gets 'alone in the corridor'."""
+    state = _make_state(tmp_path)
+    state.bible["陌生女人"] = BibleCharacter(
+        name="陌生女人",
+        role="narrator of the letter",
+        narrative_function="letter_writer",
+        gender="female",
+        face_lock="thin pale face",
+        hair_lock="dark braids",
+        outfit_lock="modest dark dress",
+    )
+    action = (
+        "R steps quickly out of a small early-20th-century motorcar parked in the wet lane, "
+        "landing on the cobblestones; the teen girl stands at the open apartment door, "
+        "blocking his path."
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="the lane in front of R's apartment entrance",
+        timeline="past",
+        action=action,
+        people={
+            "R": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="R",
+                identity="identity: R (male)",
+                gender="male",
+                outfit="dark tailored waistcoat over white shirt",
+            )
+        },
+        person_evidence={
+            "R": {"seen": "车刚停下，你就从车上一跃而下。"},
+            "陌生女人": {"seen": "我情不自禁地给你把门打开，这样我就挡了你的道。"},
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p1a",
+        role="action",
+        shot="medium",
+        characters=["R@adult"],
+        action=action,
+        setting_ref="R's apartment entrance",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    resolved = tools.ensure_shot(state, spec)
+    assert set(resolved.people.keys()) == {"R", "陌生女人"}
+    contract = tools._panel_contract(state, spec, resolved)
+    assert contract.cast_count == 2
+    assert contract.solo_corridor is False
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert "alone in the corridor" not in prompt.casefold()
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_supporting_figures_scoped_to_action_not_background_setting_prose(tmp_path):
+    """Ch1 p1s2 regression: background source prose in shot.setting mentioning servants/guests
+    must not leak into has_action_supporting_figures when the action only stages R alone."""
+    state = _make_state(tmp_path)
+    action = (
+        "In the apartment, R leans back on the arm of a chair, glancing lazily at a tray of "
+        "mail stacked on a table; his thumb rests on one envelope."
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="Viennese apartment; 仆人告诉他，在他离家期间有两位客人来访，然后把邮件交给他",
+        timeline="present",
+        action=action,
+        people={
+            "R": PanelPerson(
+                timeline="present",
+                stage="adult",
+                label="R",
+                identity="identity: R (male)",
+                gender="male",
+                outfit="a tailored wool suit",
+            )
+        },
+        person_evidence={"R": {"seen": "他懒洋洋地看了一眼托盘上的邮件。"}},
+    )
+    spec = PagePanelSpec(
+        panel_id="ch1_p1s2",
+        role="action",
+        shot="medium",
+        characters=["R@adult"],
+        action=action,
+        setting_ref="Viennese apartment",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    contract = tools._panel_contract(state, spec, shot)
+    assert contract.has_action_supporting_figures is False
+    assert contract.action_supporting_roles == ()
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert validate_prompt_consistency(contract, prompt) == []

@@ -97,7 +97,10 @@ from core.agent.render_contract import (
     WRITTEN_UNREADABLE_INK_RULE,
     PanelContract,
     build_panel_contract,
+    is_reading_written_letter,
     is_solo_corridor,
+    resolve_canonical_setting,
+    strip_blank_paper_boilerplate,
 )
 from core.agent.scene_evidence import (
     local_scene_look,
@@ -2051,7 +2054,19 @@ def _keep_english_or_translate(text: str, fallback: str = "", *, setting: bool =
             return english_fallback
         return chosen
     if source_had_cjk:
-        if english_fallback:
+        grounded_english_setting = ""
+        if setting:
+            eng_parts = [
+                seg.strip(" ,;:.-")
+                for seg in re.split(r"[;；]", cleaned)
+                if seg.strip(" ,;:.-") and not _CJK_RUN.search(seg)
+            ]
+            candidate = "; ".join(eng_parts)
+            if candidate and _usable_setting_text(candidate):
+                grounded_english_setting = candidate
+        if grounded_english_setting:
+            chosen = grounded_english_setting
+        elif english_fallback:
             chosen = english_fallback
         else:
             translated = _translate_cjk_visual(cleaned or original, setting=setting)
@@ -2349,6 +2364,12 @@ def _prop_focus_extreme_close(spec: PagePanelSpec, shot: ShotDecision | None = N
 
 def _written_letter_shot(spec: PagePanelSpec, note: str = "") -> bool:
     """An opened written letter or inked manuscript page, not a blank envelope."""
+    shot = spec.shot_decision
+    clean_act = strip_blank_paper_boilerplate(
+        " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    )
+    if not (shot and shot.grounded and shot.blank_paper) and is_reading_written_letter(clean_act):
+        return True
     if _unlettered_paper_closeup(spec, note):
         return False
     if _explicit_blank_surface(spec, note):
@@ -2475,7 +2496,13 @@ def _blank_unlettered_paper_action(text: str) -> str:
 def _sanitize_panel_letter_action(spec: PagePanelSpec) -> bool:
     shot = spec.shot_decision
     changed = False
-    if _written_letter_page_closeup(spec):
+    clean_action = strip_blank_paper_boilerplate(
+        " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    )
+    reading_written = not (
+        shot and shot.grounded and shot.blank_paper
+    ) and is_reading_written_letter(clean_action)
+    if _written_letter_page_closeup(spec) or reading_written:
         for owner in (spec, shot):
             if owner is None:
                 continue
@@ -2824,6 +2851,11 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
     """Letter, manuscript, or page close-ups stay blank so unlettered art has no script."""
     if _written_letter_page_closeup(spec):
         return False
+    shot_obj = spec.shot_decision
+    if not (shot_obj and shot_obj.grounded and shot_obj.blank_paper) and is_reading_written_letter(
+        " ".join(filter(None, (spec.action, shot_obj.action if shot_obj else "")))
+    ):
+        return False
     if _is_inset_panel(spec):
         cleaned_inset = _scene_action(spec)
         if not re.search(
@@ -2857,6 +2889,11 @@ def _unlettered_paper_closeup(spec: PagePanelSpec, note: str = "") -> bool:
 def _blank_paper_mode(spec: PagePanelSpec, note: str = "") -> bool:
     """One blank-paper decision for both the draw prompt and the review input."""
     if _written_letter_page_closeup(spec):
+        return False
+    shot_obj = spec.shot_decision
+    if not (shot_obj and shot_obj.grounded and shot_obj.blank_paper) and is_reading_written_letter(
+        " ".join(filter(None, (spec.action, shot_obj.action if shot_obj else "")))
+    ):
         return False
     if _unlettered_paper_closeup(spec, note):
         return True
@@ -3089,10 +3126,8 @@ def _people_constraint(shot: ShotDecision, tags: dict[str, str], action: str) ->
         return "no people in the image; scenery only"
     if shot.people:
         named = ", ".join(tags.values())
-        extras = action_background_extras(framed, action, shot.action, shot.setting)
-        supporting = _cast_filtered_supporting_figures(
-            shot, framed, action, shot.action, shot.setting
-        )
+        extras = action_background_extras(framed, action, shot.action)
+        supporting = _cast_filtered_supporting_figures(shot, framed, action, shot.action)
         if staged_figure_count(framed):
             if supporting:
                 return (
@@ -10323,8 +10358,9 @@ def _person_visually_staged(state: AgentState, spec: PagePanelSpec, name: str, a
         mentions(blob, narrator)
         or grounding._FIRST_PERSON.search(blob)
         or re.search(
-            r"(?i)\b(?:the|a)\s+(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old\s+|"
-            r"teenage\s+)?(?:girl|woman|narrator)\b"
+            r"(?i)\b(?:the|a)\s+(?:(?:(?:\d+|thirteen|fourteen|fifteen)[- ]year[- ]old|"
+            r"teen(?:age)?|young|adolescent|little|thin|pale|unnamed|unknown)\s+){0,2}"
+            r"(?:girl|woman|narrator)\b"
             r"|女孩|姑娘|少女",
             blob,
         )
@@ -17785,12 +17821,13 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         drawn_setting, f"{spec.action or ''} {shot.action or ''}"
     )
     drawn_setting = _strip_figurative_atmosphere(drawn_setting)
-    drawn_setting = _drawable_scene_text(drawn_setting, spec.setting_ref, setting=True)
+    canonical_setting = contract.canonical_setting or spec.setting_ref
+    drawn_setting = _drawable_scene_text(drawn_setting, canonical_setting, setting=True)
     drawn_setting = _strip_figurative_atmosphere(drawn_setting)
     drawn_action = _repair_truncated_older_cloth(drawn_action)
     if _tight_close_shot(spec):
         drawn_setting = _strip_closeup_inventory(drawn_setting, drawn_action) or drawn_setting
-        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
+        if _paper_closeup_shot(spec) and contract.is_blank_paper:
             drawn_action = _neutralize_paper_closeup_text(drawn_action) or drawn_action
             drawn_setting = _neutralize_paper_closeup_text(drawn_setting) or drawn_setting
     if _paper_date_reading(spec, drawn_action):
@@ -17814,7 +17851,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     camera_shot = shot.model_copy(update={"action": drawn_action, "setting": drawn_setting})
     setting = _strip_off_cast_scene_text(state, spec, drawn_setting)
     setting = _strip_figurative_atmosphere(setting)
-    setting = _drawable_scene_text(visual_text(neutral(setting)), spec.setting_ref, setting=True)
+    setting = _drawable_scene_text(visual_text(neutral(setting)), canonical_setting, setting=True)
     setting = _strip_figurative_atmosphere(setting)
     action = _drawable_scene_text(
         visual_text(neutral(_camera_action(spec, camera_shot))), planned_action
@@ -17824,7 +17861,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
     action = _preserve_action_clause(action, _one_scene_action(planned_action) or action)
     if _tight_close_shot(spec):
         setting = _strip_closeup_inventory(setting, action) or setting
-        if _paper_closeup_shot(spec) and not _written_letter_page_closeup(spec):
+        if _paper_closeup_shot(spec) and contract.is_blank_paper:
             action = _neutralize_paper_closeup_text(action) or action
             setting = _neutralize_paper_closeup_text(setting) or setting
         elif shot.people:
@@ -17892,7 +17929,7 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         parts.append(era_line)
     if not object_crop and any(person.hair for person in shot.people.values()):
         parts.append("keep each stated hair color exactly as written; do not drift hair color")
-    scene = f"{setting} {action} {spec.setting_ref}"
+    scene = f"{setting} {action} {canonical_setting}"
     outdoor = bool(_OUTDOOR_SCENE_RE.search(scene) or _PUBLIC_VENUE.search(scene))
     if not outdoor and _INDOOR_SCENE_RE.search(scene):
         parts.append(_INDOOR_OUTFIT)
@@ -19580,19 +19617,27 @@ async def _translate_cjk_for_prompt(
         planned_action = _one_scene_action(planned_action)
     input_person_tags = list(dict.fromkeys(re.findall(r"\bperson [A-Z]\b", action)))
     local_action = _drawable_scene_text(action, planned_action)
-    if local_action and _collapsed_action_prose(local_action) and planned_action:
-        if not _collapsed_action_prose(planned_action):
+    if local_action and planned_action:
+        if (
+            (_collapsed_action_prose(local_action) and not _collapsed_action_prose(planned_action))
+            or _fragment_of_planned_action(local_action, planned_action)
+            or grounding.keep_planned_visible_action(planned_action, local_action)
+        ):
             local_action = planned_action
-    local_setting = _drawable_scene_text(setting, spec.setting_ref, setting=True)
+    canonical_setting = resolve_canonical_setting(spec, shot)
+    local_setting = _drawable_scene_text(
+        setting, canonical_setting or spec.setting_ref, setting=True
+    )
     planned_clean_english = bool(
         planned_action
         and not _CJK_RUN.search(planned_action)
         and _usable_english_action_text(planned_action)
     )
+    setting_fallback = canonical_setting or spec.setting_ref
     setting_ref_clean_english = bool(
-        spec.setting_ref
-        and not _CJK_RUN.search(spec.setting_ref)
-        and _usable_english_scene_text(spec.setting_ref)
+        setting_fallback
+        and not _CJK_RUN.search(setting_fallback)
+        and _usable_english_scene_text(setting_fallback)
     )
     action_ready = (not action) or (
         _usable_english_action_text(local_action)
@@ -19607,9 +19652,10 @@ async def _translate_cjk_for_prompt(
     needs_model = not (action_ready and setting_ready)
     drawn = spec.model_copy(deep=True)
     if local_action:
-        if drawn.shot_decision is not None:
+        if drawn.shot_decision is not None and _CJK_RUN.search(drawn.shot_decision.action or ""):
             drawn.shot_decision.action = local_action
-        drawn.action = local_action
+        if _CJK_RUN.search(drawn.action or ""):
+            drawn.action = local_action
     if local_setting:
         if drawn.shot_decision is not None:
             drawn.shot_decision.setting = local_setting
@@ -19630,7 +19676,7 @@ async def _translate_cjk_for_prompt(
                             "action": action,
                             "setting": setting,
                             "english_action": planned_action,
-                            "english_setting": spec.setting_ref,
+                            "english_setting": setting_fallback,
                         },
                         ensure_ascii=False,
                     ),
@@ -19719,6 +19765,29 @@ async def _draw(
     if chat is not None and (remaining is None or remaining > 0):
         prompt_spec = await _translate_cjk_for_prompt(chat, spec, state=state)
     prompt = panel_prompt(state, prompt_spec, note)
+    if (
+        prompt_spec is not spec
+        and prompt_spec.shot_decision is not None
+        and spec.shot_decision is not None
+        and spec.shot_decision.people
+        and set(prompt_spec.shot_decision.people) > set(spec.shot_decision.people)
+    ):
+        allowed = set(spec.shot_decision.people)
+        prompt_spec.shot_decision.people = {
+            k: v.model_copy(deep=True)
+            for k, v in prompt_spec.shot_decision.people.items()
+            if k in allowed
+        }
+        prompt_spec.resolved_cast = {
+            k: v.model_copy(deep=True) for k, v in prompt_spec.shot_decision.people.items()
+        }
+        prompt_spec.characters = [
+            raw for raw in prompt_spec.characters if (raw or "").split("@", 1)[0].strip() in allowed
+        ]
+        prompt_spec.shot_decision.inputs = grounding.fingerprint(
+            state, prompt_spec, prompt_spec.shot_decision
+        )
+        prompt = panel_prompt(state, prompt_spec, note)
     if (
         prompt_spec is not spec
         and prompt_spec.shot_decision is not None

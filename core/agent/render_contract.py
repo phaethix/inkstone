@@ -55,6 +55,37 @@ WRITTEN_UNREADABLE_INK_RULE = (
     "zero readable letters, words, or recognizable characters"
 )
 
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_ASCII_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+_STALE_BLANK_BOILERPLATE_RE = re.compile(
+    r"(?i)\b(?:plain\s+)?blank\s+unruled\s+cream\s+paper"
+    r"(?:\s+with\s+an\s+empty\s+clean\s+surface)?(?:,\s*zero[^.;]*)*"
+    r"|\bcompletely\s+blank,\s*unmarked\s+paper[^.;]*"
+    r"|\bblank\s+unlettered\s+paper[^.;]*"
+)
+
+_EXPLICIT_BLANK_SHEET_RE = re.compile(
+    r"(?i)\b(?:blank|unmarked|empty)\s+(?:sheet|paper|page|surface|envelope|letter)\b|空白"
+)
+
+_READING_LETTER_PROP_RE = re.compile(
+    r"(?i)\b(?:open(?:ed)?\s+letter|letter(?:['’]s)?\s+(?:surface|page|top\s+edge|edge)|"
+    r"letter\s+at\s+reading\s+distance|the\s+letter)\b|信纸|信页|打开的信"
+)
+
+_READING_LETTER_ACTION_RE = re.compile(
+    r"(?i)\bat\s+reading\s+distance\b"
+    r"|\beyes?\s+(?:move|moving|scan|scanning|sweep|sweeping|travel|traveling|trace|tracing|"
+    r"follow|following)\b"
+    r"[^.;]{0,50}\b(?:top\s+line|first\s+line|opening\s+line|"
+    r"letter(?:['’]s)?\s+surface|surface|page|open(?:ed)?\s+letter|letter)\b"
+    r"|\b(?:read|reads|reading)\b[^.;]{0,40}\b(?:open(?:ed)?\s+letter|the\s+letter|"
+    r"top\s+line|first\s+line|letter\s+page)\b"
+    r"|\b(?:holds?|holding)\b[^.;]{0,30}\bopen(?:ed)?\s+letter\b[^.;]{0,30}\breading\b"
+    r"|读信|看信|目光.{0,12}(?:信|第一行)"
+)
+
 _CORRIDOR_RE = re.compile(r"(?i)\b(?:corridor|hallway|hall|landing|stairwell)\b|走廊|门道|楼道")
 _OTHER_PERSON_CORRIDOR_RE = re.compile(
     r"(?i)\b(?:figures?|silhouettes?|passers?|someone|somebody|people|crowd|"
@@ -62,6 +93,14 @@ _OTHER_PERSON_CORRIDOR_RE = re.compile(
     r"soldiers?|movers?|porters?|workers?|servants?|bystanders?|onlookers?|"
     r"drunk(?:ard)?|strangers?|neighbou?rs?)\b"
     r"|人影|身影|警察|警官|警员|巡警|守卫|卫兵|搬运|人群|路人"
+)
+_FEMALE_STAGED_PERSON_RE = re.compile(
+    r"(?i)\b(?:the|a)\s+(?:(?:teen(?:age)?|young|adolescent|little|thin|pale|unnamed|unknown)\s+){0,2}"
+    r"(?:girl|woman|lady|mother|daughter)\b|女孩|姑娘|少女|女人|妇人"
+)
+_MALE_STAGED_PERSON_RE = re.compile(
+    r"(?i)\b(?:the|a)\s+(?:(?:teen(?:age)?|young|elderly|old|tall|unnamed|unknown)\s+){0,2}"
+    r"(?:boy|man|gentleman|father|son)\b|男孩|男人|男子|老人"
 )
 
 _BED_SCENE_RE = re.compile(r"(?i)\b(?:beds?|bedrooms?|cots?|deathbeds?|sickbeds?)\b|床|病床|卧室")
@@ -140,6 +179,7 @@ class PanelContract:
     cast_count: int
     cast_names: tuple[str, ...]
     over_shoulder_solo: bool
+    canonical_setting: str = ""
 
     @property
     def is_blank_paper(self) -> bool:
@@ -158,6 +198,46 @@ def _split_roles(raw: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in (raw or "").split(",") if item.strip())
 
 
+def strip_blank_paper_boilerplate(text: str) -> str:
+    """Remove stale blank-paper boilerplate so intent checks see the real action."""
+    cleaned = _STALE_BLANK_BOILERPLATE_RE.sub(" ", text or "")
+    return re.sub(r"\s+", " ", cleaned).strip(" ,;.")
+
+
+def is_reading_written_letter(text: str) -> bool:
+    """True when the action depicts reading an opened written letter, not blank stationery."""
+    cleaned = strip_blank_paper_boilerplate(text)
+    if not cleaned:
+        return False
+    if _EXPLICIT_BLANK_SHEET_RE.search(cleaned):
+        return False
+    return bool(
+        _READING_LETTER_PROP_RE.search(cleaned) and _READING_LETTER_ACTION_RE.search(cleaned)
+    )
+
+
+def resolve_canonical_setting(spec: PagePanelSpec, shot: ShotDecision | None) -> str:
+    """Resolve one canonical setting shared by draw and review.
+
+    When shot.setting is grounded and non-empty, it takes precedence over
+    spec.setting_ref so a stale planner setting_ref (e.g. 'Empty apartment with
+    two cots') never overrides a grounded setting (e.g. "R's apartment interior; ...").
+    """
+    grounded_setting = (shot.setting or "").strip() if (shot is not None and shot.grounded) else ""
+    if grounded_setting:
+        if not _CJK_RE.search(grounded_setting):
+            return grounded_setting
+        english_segments = [
+            seg.strip(" ,;:.-")
+            for seg in re.split(r"[;；]", grounded_setting)
+            if seg.strip(" ,;:.-") and not _CJK_RE.search(seg) and _ASCII_WORD_RE.search(seg)
+        ]
+        if english_segments:
+            return "; ".join(english_segments)
+        return grounded_setting
+    return (spec.setting_ref or "").strip()
+
+
 def is_solo_corridor(
     spec: PagePanelSpec,
     shot: ShotDecision | None,
@@ -168,25 +248,34 @@ def is_solo_corridor(
     """True only when 1 cast person is genuinely alone in a corridor/hallway."""
     if shot is None or len(shot.people) != 1:
         return False
-    place = f"{spec.setting_ref or ''} {shot.setting or ''} {spec.action or ''} {shot.action or ''}"
+    canonical_setting = resolve_canonical_setting(spec, shot)
+    place = f"{canonical_setting} {spec.action or ''} {shot.action or ''}"
     if not _CORRIDOR_RE.search(place):
         return False
     action = f"{spec.action or ''} {shot.action or ''}"
     if supporting_roles is None:
-        supporting_roles = _split_roles(action_supporting_figures(action, shot.setting or ""))
+        supporting_roles = _split_roles(action_supporting_figures(action))
     if background_roles is None:
-        background_roles = _split_roles(action_background_extras(action, shot.setting or ""))
+        background_roles = _split_roles(action_background_extras(action))
     if supporting_roles or background_roles:
         return False
     if staged_figure_count(action):
         return False
-    return not _OTHER_PERSON_CORRIDOR_RE.search(action)
+    if _OTHER_PERSON_CORRIDOR_RE.search(action):
+        return False
+    sole_person = next(iter(shot.people.values()))
+    if sole_person.gender == "male" and _FEMALE_STAGED_PERSON_RE.search(action):
+        return False
+    if sole_person.gender == "female" and _MALE_STAGED_PERSON_RE.search(action):
+        return False
+    return True
 
 
 def derive_bed_state(
     spec: PagePanelSpec,
     shot: ShotDecision | None,
     *,
+    canonical_setting: str = "",
     rendered_setting: str = "",
     rendered_action: str = "",
     wide_or_establishing: bool = False,
@@ -194,15 +283,20 @@ def derive_bed_state(
     """Derive a single mutually-exclusive bed state for draw and review."""
     if shot is None:
         return "none"
+    resolved_setting = canonical_setting or resolve_canonical_setting(spec, shot)
+    grounded_setting = bool(shot.grounded and (shot.setting or "").strip())
+    setting_parts = (
+        (resolved_setting, shot.setting, rendered_setting)
+        if grounded_setting
+        else (spec.setting_ref, resolved_setting, shot.setting, rendered_setting)
+    )
     scene_blob = " ".join(
         filter(
             None,
             (
-                spec.setting_ref,
+                *setting_parts,
                 spec.action,
-                shot.setting,
                 shot.action,
-                rendered_setting,
                 rendered_action,
             ),
         )
@@ -237,10 +331,8 @@ def derive_bed_state(
             (
                 spec.action,
                 shot.action,
-                spec.setting_ref,
-                shot.setting,
+                *setting_parts,
                 rendered_action,
-                rendered_setting,
             ),
         )
     )
@@ -269,31 +361,44 @@ def derive_paper_surface(
     1. Written letter page close-up -> written_ink_page.
     2. Newspaper prop in panel action/setting (without explicit written script
        in action) -> newspaper.
-    3. Unlettered paper close-up -> blank.
-    4. Written letter / handwritten ink page -> written_unreadable.
-    5. Blank paper mode -> blank.
-    6. Otherwise -> none.
+    3. Reading an opened written letter (when shot.blank_paper is False) ->
+       written_unreadable (wins over stale blank-paper boilerplate).
+    4. Unlettered paper close-up -> blank.
+    5. Written letter / handwritten ink page -> written_unreadable.
+    6. Blank paper mode -> blank.
+    7. Otherwise -> none.
     """
+    canonical_setting = resolve_canonical_setting(spec, shot)
+    action_only = " ".join(filter(None, (spec.action, shot.action if shot else "")))
+    clean_action = strip_blank_paper_boilerplate(action_only)
     action_setting = " ".join(
         filter(
             None,
             (
-                spec.action,
-                spec.setting_ref,
-                shot.action if shot else "",
+                clean_action,
+                canonical_setting,
                 shot.setting if shot else "",
             ),
         )
     )
     action_shows_newspaper = bool(_NEWSPAPER_PROP_RE.search(action_setting))
     action_shows_written_letter = bool(_EXPLICIT_WRITTEN_SCRIPT_IN_ACTION_RE.search(action_setting))
+    explicitly_blank = bool(shot and shot.grounded and shot.blank_paper)
+    reading_written = (not explicitly_blank) and is_reading_written_letter(clean_action)
 
     if written_page_closeup:
         return "written_ink_page"
-    if action_shows_newspaper and not action_shows_written_letter and not unlettered_closeup:
+    if (
+        action_shows_newspaper
+        and not action_shows_written_letter
+        and not reading_written
+        and not unlettered_closeup
+    ):
         return "newspaper"
-    if newspaper_page and not action_shows_written_letter:
+    if newspaper_page and not action_shows_written_letter and not reading_written:
         return "newspaper"
+    if reading_written:
+        return "written_unreadable"
     if unlettered_closeup:
         return "blank"
     if blank_mode is True:
@@ -314,7 +419,7 @@ def derive_paper_surface(
 
     if blank_mode is None:
         action = unquoted(shot.action) if (shot and shot.grounded) else (spec.action or "")
-        setting = unquoted(shot.setting) if (shot and shot.grounded) else (spec.setting_ref or "")
+        setting = canonical_setting
         source = (shot.source_beat if (shot and shot.grounded) else None) or spec.source_beat or ""
         flagged = bool(shot.blank_paper) if (shot and shot.grounded) else False
         extra = " ".join(part for part in (spec.lettering_notes, note) if part)
@@ -347,10 +452,11 @@ def build_panel_contract(
     newspaper_page: bool = False,
 ) -> PanelContract:
     """Build the canonical PanelContract shared by draw and review."""
-    del state  # Reserved for future bible/era contract fields in Phase 2.
+    del state  # Reserved for future bible/era contract fields.
     resolved_shot = shot if shot is not None else spec.shot_decision
     cast_names = tuple(resolved_shot.people.keys()) if resolved_shot else ()
     cast_count = len(cast_names)
+    canonical_setting = resolve_canonical_setting(spec, resolved_shot)
 
     action_blob = " ".join(
         filter(
@@ -362,18 +468,10 @@ def build_panel_contract(
             ),
         )
     )
-    setting_blob = " ".join(
-        filter(
-            None,
-            (
-                spec.setting_ref,
-                resolved_shot.setting if resolved_shot else "",
-                rendered_setting,
-            ),
-        )
-    )
-    supporting_roles = _split_roles(action_supporting_figures(action_blob, setting_blob, note))
-    background_roles = _split_roles(action_background_extras(action_blob, setting_blob, note))
+    # Scope supporting/background figures strictly to the panel's depicted action
+    # (and explicit redraw note), never background source prose copied into shot.setting.
+    supporting_roles = _split_roles(action_supporting_figures(action_blob, note))
+    background_roles = _split_roles(action_background_extras(action_blob, note))
     has_supporting = bool(supporting_roles or background_roles or staged_figure_count(action_blob))
 
     solo_corr = is_solo_corridor(
@@ -385,6 +483,7 @@ def build_panel_contract(
     bed_state = derive_bed_state(
         spec,
         resolved_shot,
+        canonical_setting=canonical_setting,
         rendered_setting=rendered_setting,
         rendered_action=rendered_action,
         wide_or_establishing=wide_or_establishing,
@@ -414,6 +513,7 @@ def build_panel_contract(
         cast_count=cast_count,
         cast_names=cast_names,
         over_shoulder_solo=over_shoulder_solo,
+        canonical_setting=canonical_setting,
     )
 
 
