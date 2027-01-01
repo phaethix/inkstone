@@ -1749,10 +1749,25 @@ _ELDERLY_NAME_RE = re.compile(
 _ELDERLY_FACE_CUES = {
     "female": "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair",
     "male": "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair",
+    "neutral": "elderly person in their 60s-70s, weathered lined wrinkled face, white-gray hair",
 }
 
 
 _YOUNG_GROUNDED_STAGES = {"child", "teen", "young_adult"}
+_INHERENT_ELDER_NAME_RE = re.compile(
+    r"(?i)(?:^|[\s,;])老|\b(?:old\s+(?:man|woman|servant|john|butler)|"
+    r"elder(?:ly)?\s+(?:man|woman|servant))\b"
+)
+_MULTISTAGE_YOUNG_ROLE_RE = re.compile(
+    r"(?i)\b(?:young\s+self|1[0-9]-year-old|thirteen|teen(?:age|ager)?|girl|boy|child|"
+    r"schoolgirl|schoolboy)\b|十三岁|少女|少年|女孩|男孩|童年"
+)
+_NON_GREY_HAIR_RE = re.compile(
+    r"(?i)\b(?:dark|black|brown|blonde|blond|auburn|chestnut|red)\s+hair\b"
+)
+_GREY_HAIR_RE = re.compile(
+    r"(?i)\b(?:gr[ae]y|white|silver)(?:[- ]?(?:streaked|white|gr[ae]y))?\s+hair\b|白发|灰白|花白"
+)
 
 
 def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> bool:
@@ -1762,11 +1777,23 @@ def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> 
         return False
     if stage in {"elder", "elderly"}:
         return True
+    name_is_elder = bool(_INHERENT_ELDER_NAME_RE.search(name or ""))
+    # When a shot is explicitly staged as adult for a multi-stage character
+    # (e.g. Lore whose full-story role mentions both "now an old woman" and
+    # "as a 13-year-old"), never let the full-life role override stage="adult"
+    # into elderly 60s-70s cues.
+    effective_role = role
+    if stage == "adult" and not name_is_elder:
+        if _MULTISTAGE_YOUNG_ROLE_RE.search(role or ""):
+            effective_role = ""
+        hair = person.hair or ""
+        if hair and _NON_GREY_HAIR_RE.search(hair) and not _GREY_HAIR_RE.search(hair):
+            effective_role = ""
     blob = " ".join(
         part
         for part in (
             name,
-            role,
+            effective_role,
             person.label,
             person.depicted_role,
             person.identity,
@@ -1783,7 +1810,9 @@ def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> 
 def _elderly_face_cue(person: PanelPerson) -> str:
     if person.gender == "female":
         return _ELDERLY_FACE_CUES["female"]
-    return _ELDERLY_FACE_CUES["male"]
+    if person.gender == "male":
+        return _ELDERLY_FACE_CUES["male"]
+    return _ELDERLY_FACE_CUES["neutral"]
 
 
 _POSSESSIVE_DOOR_RE = re.compile(
@@ -8756,7 +8785,7 @@ def _restore_bible_gender(state: AgentState, spec: PagePanelSpec) -> bool:
         row = bible_row(state, name)
         if row is None or row.gender not in {"male", "female"}:
             continue
-        if person.gender in {"male", "female"} and person.gender != row.gender:
+        if person.gender != row.gender:
             person.gender = row.gender
             changed = True
     if changed:
@@ -11252,8 +11281,27 @@ _TEEN_FACE_LOOK = re.compile(
 )
 
 
+def _has_young_life_stage(state: AgentState, name: str) -> bool:
+    """True when a character has child/teen stages in the bible or full-story role."""
+    if _INHERENT_ELDER_NAME_RE.search(name or ""):
+        return False
+    row = bible_row(state, name)
+    if row is not None and _INHERENT_ELDER_NAME_RE.search(row.name or ""):
+        return False
+    if grounding._row_is_young(state, name):
+        return True
+    if row is None:
+        return False
+    stages = _real_stage_keys(row.stage_faces, row.stage_hair, row.stage_outfits)
+    if stages & {"child", "teen"}:
+        return True
+    return bool(_MULTISTAGE_YOUNG_ROLE_RE.search(row.role or ""))
+
+
 def _own_elder_identity(state: AgentState, name: str) -> bool:
-    """True when this person's own name, role, or bible lock is elderly."""
+    """True when this person's own name, role, or bible lock is permanently elderly."""
+    if _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     look = " ".join(
         filter(
@@ -11271,7 +11319,9 @@ def _own_elder_identity(state: AgentState, name: str) -> bool:
 
 
 def _elder_role_identity(state: AgentState, name: str) -> bool:
-    """Elderly by name or role, not by a face lock that can belong to a teen."""
+    """Elderly by name or role, never for multi-stage characters with young life stages."""
+    if _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     look = " ".join(
         filter(
@@ -12375,10 +12425,15 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             person.age = None
             changed = True
         if person.gender not in {"male", "female"}:
-            inferred = infer_gender(name=name, role=person.label or name, face_lock=person.face)
-            if inferred in {"male", "female"}:
-                person.gender = inferred
+            row_gender = bible_row(state, name)
+            if row_gender is not None and row_gender.gender in {"male", "female"}:
+                person.gender = row_gender.gender
                 changed = True
+            else:
+                inferred = infer_gender(name=name, role=person.label or name, face_lock=person.face)
+                if inferred in {"male", "female"}:
+                    person.gender = inferred
+                    changed = True
         if (
             person.age is None
             and (shot.timeline or spec.timeline or "present") == "present"
@@ -13104,6 +13159,8 @@ def _with_bible_anchors(
             if grounding._narrative_look(getattr(filled, field)):
                 setattr(filled, field, "")
         return _unprofiled_identity_cues(name, filled)
+    if filled.gender not in {"male", "female"} and row.gender in {"male", "female"}:
+        filled.gender = row.gender
     shared = filled.stage not in YOUNG
     for field, mapping, fallback in (
         ("face", row.stage_faces, row.face_lock),
@@ -16669,6 +16726,11 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
 
 def _parent_role_name(state: AgentState, name: str) -> bool:
     """A parent, mother, or widow is an adult, never a child."""
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and name == narrator:
+        return False
+    if (grounding.bible_stages(state, name) & YOUNG) or _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     if row is not None:
         fn = (row.narrative_function or "").strip().casefold()
@@ -16676,11 +16738,6 @@ def _parent_role_name(state: AgentState, name: str) -> bool:
             return True
         if fn in {"letter_writer", "narrator"}:
             return False
-    narrator = grounding._narrator_bible_name(state)
-    if narrator and name == narrator:
-        return False
-    if grounding.bible_stages(state, name) & YOUNG:
-        return False
     blob = " ".join(
         part
         for part in (

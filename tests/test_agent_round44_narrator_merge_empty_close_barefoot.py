@@ -398,14 +398,18 @@ def test_kiosk_keeps_planned_novelist_instead_of_only_the_servant(tmp_path):
     assert novelist.stage == "adult"
     prompt = tools.panel_prompt(state, panel)
     lowered = prompt.casefold()
-    identity = next(
+    male_identities = [
         part
         for part in prompt.split(". ")
         if part.casefold().startswith("identity:") and "gender: male" in part.casefold()
-    )
-    assert "stage: adult" in identity.casefold()
+    ]
+    assert male_identities
     assert "hoodie" not in lowered
-    assert "suit" in identity.casefold() or "tweed" in identity.casefold()
+    assert any(
+        "stage: adult" in part.casefold()
+        and ("suit" in part.casefold() or "tweed" in part.casefold())
+        for part in male_identities
+    )
     assert SERVANT in shot.people or "servant" in lowered
 
 

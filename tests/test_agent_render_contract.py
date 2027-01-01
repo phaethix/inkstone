@@ -1122,3 +1122,212 @@ def test_phase4_closeup_strips_lower_body_skirt_and_frames_held_prop(tmp_path: P
     )
     violations = validate_prompt_consistency(contract, bad_prompt)
     assert any("lower-body garment" in v for v in violations)
+
+
+def _make_multistage_lore(state) -> None:
+    """Populate a multi-stage Lore bible entry matching the Phase 4 E2E failure."""
+    state.bible["Lore"] = BibleCharacter(
+        name="Lore",
+        identity_line="identity: Lore (female, parent)",
+        role=(
+            "the grieving widow of the child, now an old woman who is also sick; "
+            "the narrator of the letter; as a 13-year-old she is the narrator's young self"
+        ),
+        gender="female",
+        narrative_function="parent",
+        face_lock="a young, thin, quiet girl of about 13, shy and reserved",
+        stage_faces={
+            "elder@present": "swollen; tired eyes; pale; fever-flushed cheeks",
+            "adult@past": "quiet and reserved; observed from a doorway",
+            "teen@past": "flushed cheeks; wide longing eyes; slight; small",
+        },
+        stage_hair={
+            "elder@present": "thin; grey-streaked hair; pulled back loosely",
+            "adult@past": "plain; shoulder-length dark hair; unadorned",
+            "teen@past": "dark brown hair in a simple practical cut",
+        },
+        stage_outfits={
+            "elder@present": "a simple worn house dress in faded dark grey",
+            "adult@past": "a faded modest drab dress in muted dark tones",
+            "teen@past": "dark school uniform blouse; old school smock skirt",
+        },
+    )
+
+
+def test_phase4_multistage_lore_teen_not_overridden_to_elder_or_adult(tmp_path: Path):
+    """Multi-stage Lore@teen must stay teen, never overridden to elder or adult."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+    state.bible["老约翰"] = BibleCharacter(
+        name="老约翰",
+        role="the writer's faithful and dignified valet",
+        gender="male",
+        narrative_function="servant",
+        face_lock="a short, serious-looking elderly male servant with gray hair",
+        stage_hair={"adult@present": "short; neat; grey-white hair"},
+    )
+
+    assert tools._own_elder_identity(state, "Lore") is False
+    assert tools._elder_role_identity(state, "Lore") is False
+    assert tools._parent_role_name(state, "Lore") is False
+    # Permanently elderly servant still keeps elder identity.
+    assert tools._own_elder_identity(state, "老约翰") is True
+    assert tools._elder_role_identity(state, "老约翰") is True
+
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="narrow dim apartment corridor outside the writer's door",
+        timeline="past",
+        action="Lore crouches quietly near the doorway watching the hallway",
+        people={
+            "Lore": PanelPerson(
+                timeline="past",
+                stage="elder",
+                label="Lore",
+                gender="female",
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="p1_b",
+        role="setup",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@teen"],
+        action="Lore crouches quietly near the doorway watching the hallway",
+        setting_ref="apartment corridor",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert spec.shot_decision.people["Lore"].stage == "teen"
+    assert spec.shot_decision.people["Lore"].gender == "female"
+    lowered = prompt.casefold()
+    assert "stage: teen" in lowered
+    assert "stage: elder" not in lowered
+    assert "elderly woman" not in lowered
+    assert "white-gray hair" not in lowered
+    assert "grey-streaked hair" not in lowered
+
+    contract = tools._panel_contract(state, spec, spec.shot_decision)
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_phase4_multistage_lore_adult_no_elderly_man_and_restores_gender(tmp_path: Path):
+    """Lore@adult with gender='unknown' restores female and never emits 'elderly man'."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+
+    # Unknown gender on _elderly_face_cue must never default to male.
+    unknown_elder = PanelPerson(
+        timeline="present", stage="elder", label="stranger", gender="unknown"
+    )
+    assert "elderly man" not in tools._elderly_face_cue(unknown_elder).casefold()
+    assert "elderly person" in tools._elderly_face_cue(unknown_elder).casefold()
+
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="Child's bedroom / deathbed",
+        timeline="past",
+        action=(
+            "Medium on the woman's face and upper body seated in a hard wooden chair; "
+            "her eyes are wet, she gazes forward into the dark."
+        ),
+        people={
+            "Lore": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="Lore",
+                gender="unknown",
+                outfit="a faded modest drab dress in muted dark tones",
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="p2_3",
+        role="dialogue",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@adult"],
+        action=shot.action,
+        setting_ref="The Child's Deathbed",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert spec.shot_decision.people["Lore"].stage == "adult"
+    assert spec.shot_decision.people["Lore"].gender == "female"
+    lowered = prompt.casefold()
+    assert "gender: female" in lowered
+    assert "stage: adult" in lowered
+    assert "elderly man" not in lowered
+    assert "elderly woman" not in lowered
+    assert "60s-70s" not in lowered
+
+    contract = tools._panel_contract(state, spec, spec.shot_decision)
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_phase4_validate_prompt_consistency_catches_stage_and_gender_contradictions(tmp_path: Path):
+    """validate_prompt_consistency flags @teen/@adult vs elder cues and gender mismatches."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+
+    shot_teen = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="dim hallway",
+        timeline="past",
+        action="Lore stands in the hallway",
+        people={"Lore": PanelPerson(timeline="past", stage="teen", label="Lore", gender="female")},
+    )
+    spec_teen = PagePanelSpec(
+        panel_id="p1_d",
+        role="action",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@teen"],
+        action="Lore stands in the hallway",
+        setting_ref="dim hallway",
+        shot_decision=shot_teen,
+    )
+    contract_teen = tools._panel_contract(state, spec_teen, shot_teen)
+    bad_teen_prompt = (
+        "identity: person A; gender: female; timeline: past; stage: elder; "
+        "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair. "
+        "named people in the image: person A."
+    )
+    v_teen = validate_prompt_consistency(contract_teen, bad_teen_prompt)
+    assert any("planned stage='teen'" in v and "elder" in v for v in v_teen)
+
+    shot_adult = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="bedroom",
+        timeline="past",
+        action="Lore sits in a chair",
+        people={"Lore": PanelPerson(timeline="past", stage="adult", label="Lore", gender="female")},
+    )
+    spec_adult = PagePanelSpec(
+        panel_id="p2_3",
+        role="dialogue",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@adult"],
+        action="Lore sits in a chair",
+        setting_ref="bedroom",
+        shot_decision=shot_adult,
+    )
+    contract_adult = tools._panel_contract(state, spec_adult, shot_adult)
+    bad_adult_prompt = (
+        "identity: person A; timeline: past; stage: adult; "
+        "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair. "
+        "named people in the image: person A."
+    )
+    v_adult = validate_prompt_consistency(contract_adult, bad_adult_prompt)
+    assert any("planned stage='adult'" in v and "60s-70s" in v for v in v_adult)
+    assert any("expected gender='female'" in v and "male" in v for v in v_adult)

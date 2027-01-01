@@ -180,6 +180,23 @@ _PROMPT_LOWER_BODY_OUTFIT_RE = re.compile(
     r"(?i)\b(?:skirts?|trousers|pants|slacks|shoes?|boots?|socks?|stockings?|"
     r"long\s+dress|floor[- ]length|ankle[- ]length)\b"
 )
+_PROMPT_IDENTITY_BLOCK_RE = re.compile(
+    r"(?i)\bidentity:\s*person\s+[A-Z0-9]+\b.*?(?=\.\s*(?:identity:\s*person\s+[A-Z0-9]+|named\s+people|scene:|camera:|the\s+only\s+people)|$)"
+)
+_PROMPT_ELDER_STAGE_RE = re.compile(r"(?i)\bstage:\s*elder\b")
+_PROMPT_ELDER_CUE_RE = re.compile(
+    r"(?i)\belderly\s+(?:woman|man|person|figure)\b|\b60s[-–]70s\b|"
+    r"\bwhite[- ]gray\s+hair\b|\bgr[ae]y[- ]streaked\s+hair\b"
+)
+_PROMPT_MALE_GENDER_RE = re.compile(
+    r"(?i)\bgender:\s*male\b|\belderly\s+man\b|\bin\s+his\s+(?:60s|70s|80s)\b"
+)
+_PROMPT_FEMALE_GENDER_RE = re.compile(
+    r"(?i)\bgender:\s*female\b|\belderly\s+woman\b|\bin\s+her\s+(?:60s|70s|80s)\b"
+)
+_INHERENT_ELDER_NAME_RE = re.compile(
+    r"(?i)(?:^|[\s,;])老|\b(?:old\s+(?:man|woman|servant|john|butler)|elder(?:ly)?\s+(?:man|woman|servant))\b"
+)
 
 
 @dataclass(frozen=True)
@@ -197,6 +214,8 @@ class PanelContract:
     over_shoulder_solo: bool
     canonical_setting: str = ""
     tight_closeup: bool = False
+    cast_planned_stages: tuple[tuple[str, str], ...] = ()
+    cast_genders: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_blank_paper(self) -> bool:
@@ -670,6 +689,37 @@ def build_panel_contract(
         ("close" in camera_tokens or "extreme_close" in camera_tokens) and not wide_or_establishing
     )
 
+    planned_stage_map: dict[str, str] = {}
+    for raw in spec.characters or []:
+        base, sep, tag = (raw or "").partition("@")
+        clean_base = base.strip()
+        clean_tag = tag.strip().lower()
+        if sep and clean_base and clean_tag in {"child", "teen", "adult", "elder"}:
+            planned_stage_map[clean_base] = clean_tag
+            planned_stage_map[clean_base.casefold()] = clean_tag
+
+    cast_planned_stages: list[tuple[str, str]] = []
+    cast_genders: list[tuple[str, str]] = []
+    bible = state.bible if state is not None else {}
+    shot_people = resolved_shot.people if resolved_shot is not None else {}
+    for cname in cast_names:
+        stage_tag = planned_stage_map.get(cname) or planned_stage_map.get(cname.casefold()) or ""
+        if not stage_tag and cname in bible:
+            for alias in bible[cname].aliases or []:
+                stage_tag = (
+                    planned_stage_map.get(alias) or planned_stage_map.get(alias.casefold()) or ""
+                )
+                if stage_tag:
+                    break
+        cast_planned_stages.append((cname, stage_tag))
+
+        gender_val = ""
+        if cname in bible and bible[cname].gender in {"male", "female"}:
+            gender_val = bible[cname].gender
+        elif cname in shot_people and shot_people[cname].gender in {"male", "female"}:
+            gender_val = shot_people[cname].gender
+        cast_genders.append((cname, gender_val))
+
     return PanelContract(
         paper_surface=paper_surface,
         bed_state=bed_state,
@@ -682,6 +732,8 @@ def build_panel_contract(
         over_shoulder_solo=over_shoulder_solo,
         canonical_setting=canonical_setting,
         tight_closeup=tight_closeup,
+        cast_planned_stages=tuple(cast_planned_stages),
+        cast_genders=tuple(cast_genders),
     )
 
 
@@ -755,5 +807,49 @@ def validate_prompt_consistency(contract: PanelContract, prompt_text: str) -> li
                     f"{match.group(0)!r} in identity outfit"
                 )
                 break
+
+    # 6. Explicit plan stage (@child/@teen/@adult) vs elder prompt cues & gender parity
+    identity_blocks = _PROMPT_IDENTITY_BLOCK_RE.findall(text)
+    if identity_blocks and (contract.cast_planned_stages or contract.cast_genders):
+        stage_by_name = dict(contract.cast_planned_stages)
+        gender_by_name = dict(contract.cast_genders)
+        paired_names = (
+            list(contract.cast_names)
+            if len(identity_blocks) == len(contract.cast_names)
+            else (list(contract.cast_names[:1]) if len(identity_blocks) == 1 else [])
+        )
+        for cname, block in zip(paired_names, identity_blocks, strict=False):
+            planned_stage = stage_by_name.get(cname, "")
+            if planned_stage in {"child", "teen"}:
+                if _PROMPT_ELDER_STAGE_RE.search(block) or _PROMPT_ELDER_CUE_RE.search(block):
+                    violations.append(
+                        f"planned stage={planned_stage!r} for {cname!r} "
+                        "contradicts elder cue in prompt identity"
+                    )
+            elif planned_stage == "adult":
+                if _PROMPT_ELDER_STAGE_RE.search(block):
+                    violations.append(
+                        f"planned stage='adult' for {cname!r} "
+                        "contradicts stage='elder' in prompt identity"
+                    )
+                elif _PROMPT_ELDER_CUE_RE.search(block) and not _INHERENT_ELDER_NAME_RE.search(
+                    cname
+                ):
+                    violations.append(
+                        f"planned stage='adult' for {cname!r} "
+                        "contradicts elderly 60s-70s cue in prompt identity"
+                    )
+
+            expected_gender = gender_by_name.get(cname, "")
+            if expected_gender == "female" and _PROMPT_MALE_GENDER_RE.search(block):
+                violations.append(
+                    f"expected gender='female' for {cname!r} "
+                    "contradicts male cue in prompt identity"
+                )
+            elif expected_gender == "male" and _PROMPT_FEMALE_GENDER_RE.search(block):
+                violations.append(
+                    f"expected gender='male' for {cname!r} "
+                    "contradicts female cue in prompt identity"
+                )
 
     return violations
