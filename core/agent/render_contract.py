@@ -32,7 +32,10 @@ from core.agent.unlettered import (
     visible_written_stationery,
 )
 from core.comic.visual_bible import canonical_outfit as canonical_outfit
+from core.comic.visual_bible import canonical_stage_outfit as canonical_stage_outfit
 from core.comic.visual_bible import is_placeholder_outfit as is_placeholder_outfit
+from core.comic.visual_bible import is_school_attire_outfit as is_school_attire_outfit
+from core.comic.visual_bible import stage_incompatible_outfit as stage_incompatible_outfit
 from core.schemas import PagePanelSpec, PanelPerson, ShotDecision
 
 PaperSurface = Literal[
@@ -167,6 +170,16 @@ _PROMPT_EMPTY_BED_RE = re.compile(
 _PROMPT_EMPTY_BED_OOV_RE = re.compile(r"(?i)\bthe\s+bed\s+is\s+empty\s+or\s+out\s+of\s+view\b")
 _PROMPT_IDENTITY_RE = re.compile(r"(?i)\bidentity:\s*person\s+[A-Z0-9]+\b")
 _PROMPT_OTS_FACING_RE = re.compile(r"(?i)\blooking\s+toward\s+the\s+facing\s+character\b")
+_PROMPT_CROPPED_ABOVE_WAIST_RE = re.compile(
+    r"(?i)\b(?:cropped\s+above\s+the\s+waist|crop\s+at\s+the\s+shoulders)\b"
+)
+_PROMPT_IDENTITY_OUTFIT_RE = re.compile(
+    r"(?i)\bidentity:\s*person\s+[A-Z0-9]+\b[^.]*?\boutfit:\s*([^.]+)"
+)
+_PROMPT_LOWER_BODY_OUTFIT_RE = re.compile(
+    r"(?i)\b(?:skirts?|trousers|pants|slacks|shoes?|boots?|socks?|stockings?|"
+    r"long\s+dress|floor[- ]length|ankle[- ]length)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -183,6 +196,7 @@ class PanelContract:
     cast_names: tuple[str, ...]
     over_shoulder_solo: bool
     canonical_setting: str = ""
+    tight_closeup: bool = False
 
     @property
     def is_blank_paper(self) -> bool:
@@ -605,16 +619,16 @@ def build_panel_contract(
             ),
         )
     )
-    # Scope supporting/background figures strictly to the panel's depicted action
-    # (and explicit redraw note), never background source prose copied into shot.setting,
-    # and exclude role labels already represented by depicted cast members.
+    # Scope supporting/background figures strictly to the panel's grounded depicted
+    # action — never review/redraw critique prose (note) and never background source
+    # prose copied into shot.setting — and exclude roles already in the cast.
     supporting_roles = _filter_cast_covered_roles(
-        _split_roles(action_supporting_figures(depicted_action, note)),
+        _split_roles(action_supporting_figures(depicted_action)),
         cast_names,
         resolved_shot,
     )
     background_roles = _filter_cast_covered_roles(
-        _split_roles(action_background_extras(depicted_action, note)),
+        _split_roles(action_background_extras(depicted_action)),
         cast_names,
         resolved_shot,
     )
@@ -652,6 +666,9 @@ def build_panel_contract(
 
     is_ots = "over_shoulder" in camera_tokens or bool(_OVER_SHOULDER_RE.search(action_blob))
     over_shoulder_solo = bool(is_ots and cast_count == 1 and not has_supporting)
+    tight_closeup = bool(
+        ("close" in camera_tokens or "extreme_close" in camera_tokens) and not wide_or_establishing
+    )
 
     return PanelContract(
         paper_surface=paper_surface,
@@ -664,6 +681,7 @@ def build_panel_contract(
         cast_names=cast_names,
         over_shoulder_solo=over_shoulder_solo,
         canonical_setting=canonical_setting,
+        tight_closeup=tight_closeup,
     )
 
 
@@ -726,5 +744,16 @@ def validate_prompt_consistency(contract: PanelContract, prompt_text: str) -> li
         violations.append(
             "over_shoulder_solo=True contradicts 'looking toward the facing character' OTS cue"
         )
+
+    # 5. Tight close-up above-the-waist crop vs lower-body garment demands
+    if contract.tight_closeup and _PROMPT_CROPPED_ABOVE_WAIST_RE.search(text):
+        for outfit_clause in _PROMPT_IDENTITY_OUTFIT_RE.findall(text):
+            match = _PROMPT_LOWER_BODY_OUTFIT_RE.search(outfit_clause)
+            if match:
+                violations.append(
+                    f"tight_closeup=True cropped above waist contradicts lower-body garment "
+                    f"{match.group(0)!r} in identity outfit"
+                )
+                break
 
     return violations

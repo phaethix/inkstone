@@ -2036,6 +2036,50 @@ def canonical_outfit(value: str | None) -> str:
     return (value or "").strip()
 
 
+_SCHOOL_ATTIRE_OUTFIT_RE = re.compile(
+    r"(?i)\b(?:school\s+(?:attire|uniform|smock|dress|pinafore|outfit|clothes|clothing)"
+    r"|student\s+(?:attire|uniform|outfit)"
+    r"|schoolgirl(?:'s)?|schoolboy(?:'s)?)\b"
+    r"|校服|学生装|学生制服|中学生制服"
+)
+_STUDENT_ROLE_RE = re.compile(
+    r"(?i)\b(?:student|pupil|schoolgirl|schoolboy|classmate|schoolmate|apprentice)\b"
+    r"|学生|同学|学徒"
+)
+
+
+def is_school_attire_outfit(value: str | None) -> bool:
+    """True when an outfit string describes school/student uniform attire."""
+    text = (value or "").strip()
+    return bool(text and _SCHOOL_ATTIRE_OUTFIT_RE.search(text))
+
+
+def is_student_role(role: str | None) -> bool:
+    """True when a character's role genuinely grounds them as a student/pupil."""
+    text = (role or "").strip()
+    return bool(text and _STUDENT_ROLE_RE.search(text))
+
+
+def stage_incompatible_outfit(value: str | None, *, stage: str = "", role: str = "") -> bool:
+    """True when an adult/elder non-student character is given school/student attire."""
+    base_stage = (stage or "").split("@", 1)[0].strip().lower()
+    if base_stage not in {"adult", "elder"}:
+        return False
+    if is_student_role(role):
+        return False
+    return is_school_attire_outfit(value)
+
+
+def canonical_stage_outfit(value: str | None, *, stage: str = "", role: str = "") -> str:
+    """Normalize outfit text and drop stage-incompatible school attire on adults/elders."""
+    cleaned = canonical_outfit(value)
+    if not cleaned:
+        return ""
+    if stage_incompatible_outfit(cleaned, stage=stage, role=role):
+        return ""
+    return cleaned
+
+
 _PLACEHOLDER_CHARACTER_NAMES = frozenset(
     {
         "unnamed",
