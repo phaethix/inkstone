@@ -892,3 +892,442 @@ def test_supporting_figures_prefer_grounded_action_and_dedupe_cast_roles(tmp_pat
     p12_extra_contract = build_panel_contract(state, p12_spec, p12_extra_shot)
     assert p12_extra_contract.action_supporting_roles == ("movers",)
     assert p12_extra_contract.has_action_supporting_figures is True
+
+
+def test_phase4_adult_elder_school_attire_guard_and_ch2_p1_p4_outfit(tmp_path: Path):
+    """Phase 4 target 1: adult/elder non-students never inherit school attire."""
+    from core.agent.render_contract import canonical_stage_outfit, stage_incompatible_outfit
+
+    assert stage_incompatible_outfit("school attire, modest", stage="adult", role="famous novelist")
+    assert stage_incompatible_outfit("early-1900s school uniform", stage="elder", role="butler")
+    assert stage_incompatible_outfit("旧的校服罩裙", stage="adult@past", role="writer")
+    assert not stage_incompatible_outfit(
+        "school attire, modest", stage="teen", role="letter writer"
+    )
+    assert not stage_incompatible_outfit("school uniform", stage="adult", role="university student")
+    assert canonical_stage_outfit("school attire, modest", stage="adult", role="novelist") == ""
+    assert (
+        canonical_stage_outfit("tailored tweed jacket", stage="adult", role="novelist")
+        == "tailored tweed jacket"
+    )
+    assert (
+        tools.sanitize_stage_look("adult@past", "outfit", "school attire, modest", role="novelist")
+        == "modest"
+    )
+
+    state = _make_state(tmp_path)
+    state.bible["r"] = BibleCharacter(
+        name="r",
+        role="protagonist, famous novelist",
+        gender="male",
+        face_lock="slender expressive face",
+        hair_lock="young, glossy black hair",
+        outfit_lock="tailored brown tweed wool jacket over a collared shirt and dark wool trousers",
+        stage_outfits={
+            "adult@present": (
+                "tailored brown tweed wool jacket over a collared shirt and dark wool trousers"
+            ),
+            "adult@past": "school attire, modest",
+        },
+    )
+    state.bible["陌生女人"] = BibleCharacter(
+        name="陌生女人",
+        role="letter writer",
+        gender="female",
+        stage_hair={
+            "teen@past": (
+                "dark hair; simple early-1900s Viennese schoolgirl style; "
+                "likely tied back or in a practical ponytail"
+            )
+        },
+        stage_outfits={
+            "teen@past": (
+                "early-1900s Viennese young-woman street wear: modest long dress, "
+                "high neck, long sleeves"
+            )
+        },
+    )
+    action = (
+        "The man's face turns toward the girl, his gaze warm, soft, and deep; "
+        "his lips curve into a gentle smile; the girl's cheeks flush and she steps aside, "
+        "holding the door open."
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="",
+        timeline="past",
+        action=action,
+        people={
+            "r": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="r",
+                gender="male",
+                outfit="school attire, modest",
+            ),
+            "陌生女人": PanelPerson(
+                timeline="past",
+                stage="teen",
+                label="陌生女人",
+                gender="female",
+                outfit=(
+                    "early-1900s Viennese young-woman street wear: modest long dress, "
+                    "high neck, long sleeves"
+                ),
+            ),
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p1_P4",
+        role="reaction",
+        shot="close",
+        characters=["r@adult", "陌生女人@teen"],
+        action=action,
+        setting_ref="",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    # Both camera_view and _resolve_shot_appearance drop school attire on adult r
+    cam = camera_view(shot)
+    assert cam.people["r"].outfit == ""
+    resolved = tools._resolve_shot_appearance(state, cam, spec)
+    assert resolved is not None
+    assert "tweed" in resolved.people["r"].outfit.casefold()
+    assert "school attire" not in resolved.people["r"].outfit.casefold()
+
+    # Draw prompt uses r's tweed jacket (trousers stripped for close-up) and no braids conflict
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    lowered = prompt.casefold()
+    assert "school attire" not in lowered
+    assert "tweed wool jacket" in lowered
+    assert "two dark braids" not in lowered
+    assert "long dress" not in lowered
+    contract = tools._panel_contract(state, spec, shot)
+    assert contract.tight_closeup is True
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_phase4_review_note_critique_never_pollutes_supporting_roles(tmp_path: Path):
+    """Phase 4 target 2: review/redraw critique prose must not inject supporting roles."""
+    state = _make_state(tmp_path)
+    action = (
+        "The man's face turns toward the girl, his gaze warm, soft, and deep; "
+        "the girl's cheeks flush and she steps aside, holding the door open."
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="apartment doorway",
+        timeline="past",
+        action=action,
+        people={
+            "F. 到": PanelPerson(timeline="past", stage="adult", label="F. 到", gender="male"),
+            "母亲": PanelPerson(timeline="past", stage="teen", label="母亲", gender="female"),
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p1_P4",
+        role="reaction",
+        shot="close",
+        characters=["F. 到@adult", "母亲@teen"],
+        action=action,
+        setting_ref="apartment doorway",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    critique_note = (
+        "The boy is shown as a close companion standing beside the girl and sharing the frame, "
+        "but he is not an action-authorized foreground figure; movers or maids are absent."
+    )
+    c_no_note = tools._panel_contract(state, spec, shot)
+    c_with_note = tools._panel_contract(state, spec, shot, note=critique_note)
+    assert c_no_note.action_supporting_roles == ()
+    assert c_with_note.action_supporting_roles == ()
+    assert c_with_note.action_background_roles == ()
+    assert c_with_note.has_action_supporting_figures is False
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert validate_prompt_consistency(c_no_note, prompt) == []
+    assert validate_prompt_consistency(c_with_note, prompt) == []
+
+
+def test_phase4_closeup_strips_lower_body_skirt_and_frames_held_prop(tmp_path: Path):
+    """Phase 4 target 3: tight close-up drops patched skirt and frames face + hand on prop."""
+    state = _make_state(tmp_path)
+    state.bible["陌生女人"] = BibleCharacter(
+        name="陌生女人",
+        role="letter writer",
+        gender="female",
+        stage_hair={"teen@past": "dark hair tied back in a practical ponytail"},
+        stage_outfits={
+            "teen@past": (
+                "early-1900s Viennese school uniform: dark pinafore/ over a simple blouse; "
+                "the old patched skirt with a square patch on the left side; "
+                "thin single layer for cold nights"
+            )
+        },
+    )
+    action = (
+        "the girl's eyes are wide with reverence, her hand still holding the corner of the carpet, "
+        "beside the blue crystal vase"
+    )
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="cozy personal study with a wooden desk and a blue crystal vase",
+        timeline="past",
+        action=action,
+        people={
+            "陌生女人": PanelPerson(
+                timeline="past",
+                stage="teen",
+                label="陌生女人",
+                gender="female",
+                outfit=(
+                    "early-1900s Viennese school uniform: dark pinafore/ over a simple blouse; "
+                    "the old patched skirt with a square patch on the left side; "
+                    "thin single layer for cold nights"
+                ),
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="ch2_p2_P2",
+        role="detail",
+        shot="close",
+        characters=["陌生女人@teen"],
+        action=action,
+        setting_ref="personal study",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    contract = tools._panel_contract(state, spec, shot)
+    assert contract.tight_closeup is True
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    lowered = prompt.casefold()
+    assert "patched skirt" not in lowered
+    assert "dark pinafore" in lowered
+    assert "hand holding the named prop" in lowered
+    assert validate_prompt_consistency(contract, prompt) == []
+
+    # Deliberate contradiction: tight close-up cropped above waist + skirt in identity outfit
+    bad_prompt = (
+        "identity: person A; gender: female; stage: teen; outfit: dark pinafore; "
+        "the old patched skirt with a square patch. "
+        "tight crop: the subject fills most of the frame and is cropped above the waist."
+    )
+    violations = validate_prompt_consistency(contract, bad_prompt)
+    assert any("lower-body garment" in v for v in violations)
+
+
+def _make_multistage_lore(state) -> None:
+    """Populate a multi-stage Lore bible entry matching the Phase 4 E2E failure."""
+    state.bible["Lore"] = BibleCharacter(
+        name="Lore",
+        identity_line="identity: Lore (female, parent)",
+        role=(
+            "the grieving widow of the child, now an old woman who is also sick; "
+            "the narrator of the letter; as a 13-year-old she is the narrator's young self"
+        ),
+        gender="female",
+        narrative_function="parent",
+        face_lock="a young, thin, quiet girl of about 13, shy and reserved",
+        stage_faces={
+            "elder@present": "swollen; tired eyes; pale; fever-flushed cheeks",
+            "adult@past": "quiet and reserved; observed from a doorway",
+            "teen@past": "flushed cheeks; wide longing eyes; slight; small",
+        },
+        stage_hair={
+            "elder@present": "thin; grey-streaked hair; pulled back loosely",
+            "adult@past": "plain; shoulder-length dark hair; unadorned",
+            "teen@past": "dark brown hair in a simple practical cut",
+        },
+        stage_outfits={
+            "elder@present": "a simple worn house dress in faded dark grey",
+            "adult@past": "a faded modest drab dress in muted dark tones",
+            "teen@past": "dark school uniform blouse; old school smock skirt",
+        },
+    )
+
+
+def test_phase4_multistage_lore_teen_not_overridden_to_elder_or_adult(tmp_path: Path):
+    """Multi-stage Lore@teen must stay teen, never overridden to elder or adult."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+    state.bible["老约翰"] = BibleCharacter(
+        name="老约翰",
+        role="the writer's faithful and dignified valet",
+        gender="male",
+        narrative_function="servant",
+        face_lock="a short, serious-looking elderly male servant with gray hair",
+        stage_hair={"adult@present": "short; neat; grey-white hair"},
+    )
+
+    assert tools._own_elder_identity(state, "Lore") is False
+    assert tools._elder_role_identity(state, "Lore") is False
+    assert tools._parent_role_name(state, "Lore") is False
+    # Permanently elderly servant still keeps elder identity.
+    assert tools._own_elder_identity(state, "老约翰") is True
+    assert tools._elder_role_identity(state, "老约翰") is True
+
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="narrow dim apartment corridor outside the writer's door",
+        timeline="past",
+        action="Lore crouches quietly near the doorway watching the hallway",
+        people={
+            "Lore": PanelPerson(
+                timeline="past",
+                stage="elder",
+                label="Lore",
+                gender="female",
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="p1_b",
+        role="setup",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@teen"],
+        action="Lore crouches quietly near the doorway watching the hallway",
+        setting_ref="apartment corridor",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert spec.shot_decision.people["Lore"].stage == "teen"
+    assert spec.shot_decision.people["Lore"].gender == "female"
+    lowered = prompt.casefold()
+    assert "stage: teen" in lowered
+    assert "stage: elder" not in lowered
+    assert "elderly woman" not in lowered
+    assert "white-gray hair" not in lowered
+    assert "grey-streaked hair" not in lowered
+
+    contract = tools._panel_contract(state, spec, spec.shot_decision)
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_phase4_multistage_lore_adult_no_elderly_man_and_restores_gender(tmp_path: Path):
+    """Lore@adult with gender='unknown' restores female and never emits 'elderly man'."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+
+    # Unknown gender on _elderly_face_cue must never default to male.
+    unknown_elder = PanelPerson(
+        timeline="present", stage="elder", label="stranger", gender="unknown"
+    )
+    assert "elderly man" not in tools._elderly_face_cue(unknown_elder).casefold()
+    assert "elderly person" in tools._elderly_face_cue(unknown_elder).casefold()
+
+    shot = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="Child's bedroom / deathbed",
+        timeline="past",
+        action=(
+            "Medium on the woman's face and upper body seated in a hard wooden chair; "
+            "her eyes are wet, she gazes forward into the dark."
+        ),
+        people={
+            "Lore": PanelPerson(
+                timeline="past",
+                stage="adult",
+                label="Lore",
+                gender="unknown",
+                outfit="a faded modest drab dress in muted dark tones",
+            )
+        },
+    )
+    spec = PagePanelSpec(
+        panel_id="p2_3",
+        role="dialogue",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@adult"],
+        action=shot.action,
+        setting_ref="The Child's Deathbed",
+        shot_decision=shot,
+    )
+    shot.inputs = grounding.fingerprint(state, spec, shot)
+
+    prompt = tools._grounded_prompt(state, spec, state.style_guide)
+    assert spec.shot_decision.people["Lore"].stage == "adult"
+    assert spec.shot_decision.people["Lore"].gender == "female"
+    lowered = prompt.casefold()
+    assert "gender: female" in lowered
+    assert "stage: adult" in lowered
+    assert "elderly man" not in lowered
+    assert "elderly woman" not in lowered
+    assert "60s-70s" not in lowered
+
+    contract = tools._panel_contract(state, spec, spec.shot_decision)
+    assert validate_prompt_consistency(contract, prompt) == []
+
+
+def test_phase4_validate_prompt_consistency_catches_stage_and_gender_contradictions(tmp_path: Path):
+    """validate_prompt_consistency flags @teen/@adult vs elder cues and gender mismatches."""
+    state = _make_state(tmp_path)
+    _make_multistage_lore(state)
+
+    shot_teen = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="dim hallway",
+        timeline="past",
+        action="Lore stands in the hallway",
+        people={"Lore": PanelPerson(timeline="past", stage="teen", label="Lore", gender="female")},
+    )
+    spec_teen = PagePanelSpec(
+        panel_id="p1_d",
+        role="action",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@teen"],
+        action="Lore stands in the hallway",
+        setting_ref="dim hallway",
+        shot_decision=shot_teen,
+    )
+    contract_teen = tools._panel_contract(state, spec_teen, shot_teen)
+    bad_teen_prompt = (
+        "identity: person A; gender: female; timeline: past; stage: elder; "
+        "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair. "
+        "named people in the image: person A."
+    )
+    v_teen = validate_prompt_consistency(contract_teen, bad_teen_prompt)
+    assert any("planned stage='teen'" in v and "elder" in v for v in v_teen)
+
+    shot_adult = ShotDecision(
+        grounded=True,
+        complete=True,
+        setting="bedroom",
+        timeline="past",
+        action="Lore sits in a chair",
+        people={"Lore": PanelPerson(timeline="past", stage="adult", label="Lore", gender="female")},
+    )
+    spec_adult = PagePanelSpec(
+        panel_id="p2_3",
+        role="dialogue",
+        shot="medium",
+        timeline="past",
+        characters=["Lore@adult"],
+        action="Lore sits in a chair",
+        setting_ref="bedroom",
+        shot_decision=shot_adult,
+    )
+    contract_adult = tools._panel_contract(state, spec_adult, shot_adult)
+    bad_adult_prompt = (
+        "identity: person A; timeline: past; stage: adult; "
+        "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair. "
+        "named people in the image: person A."
+    )
+    v_adult = validate_prompt_consistency(contract_adult, bad_adult_prompt)
+    assert any("planned stage='adult'" in v and "60s-70s" in v for v in v_adult)
+    assert any("expected gender='female'" in v and "male" in v for v in v_adult)

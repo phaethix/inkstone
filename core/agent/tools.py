@@ -103,6 +103,7 @@ from core.agent.render_contract import (
     is_reading_written_letter,
     is_solo_corridor,
     resolve_canonical_setting,
+    stage_incompatible_outfit,
     strip_blank_paper_boilerplate,
 )
 from core.agent.scene_evidence import (
@@ -1748,10 +1749,25 @@ _ELDERLY_NAME_RE = re.compile(
 _ELDERLY_FACE_CUES = {
     "female": "elderly woman in her 60s-70s, weathered lined wrinkled face, white-gray hair",
     "male": "elderly man in his 60s-70s, weathered lined wrinkled face, white-gray hair",
+    "neutral": "elderly person in their 60s-70s, weathered lined wrinkled face, white-gray hair",
 }
 
 
 _YOUNG_GROUNDED_STAGES = {"child", "teen", "young_adult"}
+_INHERENT_ELDER_NAME_RE = re.compile(
+    r"(?i)(?:^|[\s,;])老|\b(?:old\s+(?:man|woman|servant|john|butler)|"
+    r"elder(?:ly)?\s+(?:man|woman|servant))\b"
+)
+_MULTISTAGE_YOUNG_ROLE_RE = re.compile(
+    r"(?i)\b(?:young\s+self|1[0-9]-year-old|thirteen|teen(?:age|ager)?|girl|boy|child|"
+    r"schoolgirl|schoolboy)\b|十三岁|少女|少年|女孩|男孩|童年"
+)
+_NON_GREY_HAIR_RE = re.compile(
+    r"(?i)\b(?:dark|black|brown|blonde|blond|auburn|chestnut|red)\s+hair\b"
+)
+_GREY_HAIR_RE = re.compile(
+    r"(?i)\b(?:gr[ae]y|white|silver)(?:[- ]?(?:streaked|white|gr[ae]y))?\s+hair\b|白发|灰白|花白"
+)
 
 
 def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> bool:
@@ -1761,11 +1777,23 @@ def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> 
         return False
     if stage in {"elder", "elderly"}:
         return True
+    name_is_elder = bool(_INHERENT_ELDER_NAME_RE.search(name or ""))
+    # When a shot is explicitly staged as adult for a multi-stage character
+    # (e.g. Lore whose full-story role mentions both "now an old woman" and
+    # "as a 13-year-old"), never let the full-life role override stage="adult"
+    # into elderly 60s-70s cues.
+    effective_role = role
+    if stage == "adult" and not name_is_elder:
+        if _MULTISTAGE_YOUNG_ROLE_RE.search(role or ""):
+            effective_role = ""
+        hair = person.hair or ""
+        if hair and _NON_GREY_HAIR_RE.search(hair) and not _GREY_HAIR_RE.search(hair):
+            effective_role = ""
     blob = " ".join(
         part
         for part in (
             name,
-            role,
+            effective_role,
             person.label,
             person.depicted_role,
             person.identity,
@@ -1782,7 +1810,9 @@ def _elderly_subject(person: PanelPerson, *, name: str = "", role: str = "") -> 
 def _elderly_face_cue(person: PanelPerson) -> str:
     if person.gender == "female":
         return _ELDERLY_FACE_CUES["female"]
-    return _ELDERLY_FACE_CUES["male"]
+    if person.gender == "male":
+        return _ELDERLY_FACE_CUES["male"]
+    return _ELDERLY_FACE_CUES["neutral"]
 
 
 _POSSESSIVE_DOOR_RE = re.compile(
@@ -5735,8 +5765,8 @@ def _drop_duplicate_worded_age(clauses: list[str]) -> list[str]:
     ]
 
 
-def sanitize_stage_look(stage: str, field: str, value: str) -> str:
-    """Drop stage-contradictory metaphors and negated color or accessory clauses."""
+def sanitize_stage_look(stage: str, field: str, value: str, *, role: str = "") -> str:
+    """Drop stage-contradictory metaphors, school attire on adults, and negated clauses."""
     text = strip_transient_look(field, value)
     if not text:
         return text
@@ -5746,6 +5776,8 @@ def sanitize_stage_look(stage: str, field: str, value: str) -> str:
         if clause.casefold() == "none" or _NEGATED_LOOK.search(clause):
             continue
         if stage == "adult" and _STAGE_METAPHOR.search(clause):
+            continue
+        if field == "outfit" and stage_incompatible_outfit(clause, stage=stage, role=role):
             continue
         if stage in {"child", "teen"} and (
             _ELDER_METAPHOR.search(clause) or _ADULT_FACE_ON_YOUNG.search(clause)
@@ -5915,23 +5947,33 @@ def _outfit_stage_fallback(
     """Fill a missing stage outfit from the lock, a same-stage look, or the era."""
     outfits = mapping or {}
     stage = (person.stage or "").strip().lower()
+    row = bible_row(state, name)
+    role = (row.role if row is not None else "") or person.depicted_role or person.label
+
+    def _stage_ok(text: str) -> bool:
+        if not text or _is_invalid_outfit_lock(text):
+            return False
+        if stage_incompatible_outfit(text, stage=stage, role=role):
+            return False
+        if stage in {"adult", "elder"} and _young_stage_look(state, name, text):
+            return False
+        return True
+
     timed = _timed_lock(outfits, fallback, person, shared=person.stage not in YOUNG)
-    if timed and not _is_invalid_outfit_lock(timed):
-        if not (person.stage in {"adult", "elder"} and _young_stage_look(state, name, timed)):
-            return timed
+    if _stage_ok(timed):
+        return timed
     lock = (fallback or "").strip()
-    if lock and not _is_invalid_outfit_lock(lock):
-        if not (person.stage in {"adult", "elder"} and _young_stage_look(state, name, lock)):
-            return lock
+    if _stage_ok(lock):
+        return lock
     for key, value in outfits.items():
         key_stage, _, _timeline = (key or "").partition("@")
         text = (value or "").strip()
-        if key_stage.strip().lower() == stage and text and not _is_invalid_outfit_lock(text):
+        if key_stage.strip().lower() == stage and _stage_ok(text):
             return text
     if stage not in YOUNG:
         for fallback_key in ("adult@present", "adult", "adult@past", "default@present", "default"):
             text = (outfits.get(fallback_key) or "").strip()
-            if text and not _is_invalid_outfit_lock(text):
+            if _stage_ok(text):
                 return text
     row = bible_row(state, name)
     gender = person.gender if person.gender in {"male", "female"} else ""
@@ -5953,11 +5995,14 @@ def _outfit_stage_fallback(
 
 def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
     """Keep this character's own outfit, and never a feminine fallback on a male."""
+    row = bible_row(state, name)
+    role = (row.role if row is not None else "") or person.depicted_role or person.label
     outfit = strip_transient_look("outfit", (person.outfit or "").strip())
-    if _is_invalid_outfit_lock(outfit):
+    if _is_invalid_outfit_lock(outfit) or stage_incompatible_outfit(
+        outfit, stage=person.stage, role=role
+    ):
         outfit = ""
     gender = person.gender
-    row = bible_row(state, name)
     if gender not in {"male", "female"} and row is not None:
         gender = row.gender
     if gender not in {"male", "female"}:
@@ -5978,9 +6023,18 @@ def _gendered_outfit(state: AgentState, name: str, person: PanelPerson) -> str:
             or row.outfit_lock
         )
         own = strip_transient_look("outfit", own)
-        if _is_invalid_outfit_lock(own):
+        if _is_invalid_outfit_lock(own) or stage_incompatible_outfit(
+            own, stage=person.stage, role=role
+        ):
             fallback_lock = strip_transient_look("outfit", (row.outfit_lock or "").strip())
-            own = "" if _is_invalid_outfit_lock(fallback_lock) else fallback_lock
+            own = (
+                ""
+                if (
+                    _is_invalid_outfit_lock(fallback_lock)
+                    or stage_incompatible_outfit(fallback_lock, stage=person.stage, role=role)
+                )
+                else fallback_lock
+            )
     if outfit:
         outfit = _rewrite_period_sport_coat(outfit, state.era, state.style_guide)
     if outfit and re.search(
@@ -8731,7 +8785,7 @@ def _restore_bible_gender(state: AgentState, spec: PagePanelSpec) -> bool:
         row = bible_row(state, name)
         if row is None or row.gender not in {"male", "female"}:
             continue
-        if person.gender in {"male", "female"} and person.gender != row.gender:
+        if person.gender != row.gender:
             person.gender = row.gender
             changed = True
     if changed:
@@ -11227,8 +11281,27 @@ _TEEN_FACE_LOOK = re.compile(
 )
 
 
+def _has_young_life_stage(state: AgentState, name: str) -> bool:
+    """True when a character has child/teen stages in the bible or full-story role."""
+    if _INHERENT_ELDER_NAME_RE.search(name or ""):
+        return False
+    row = bible_row(state, name)
+    if row is not None and _INHERENT_ELDER_NAME_RE.search(row.name or ""):
+        return False
+    if grounding._row_is_young(state, name):
+        return True
+    if row is None:
+        return False
+    stages = _real_stage_keys(row.stage_faces, row.stage_hair, row.stage_outfits)
+    if stages & {"child", "teen"}:
+        return True
+    return bool(_MULTISTAGE_YOUNG_ROLE_RE.search(row.role or ""))
+
+
 def _own_elder_identity(state: AgentState, name: str) -> bool:
-    """True when this person's own name, role, or bible lock is elderly."""
+    """True when this person's own name, role, or bible lock is permanently elderly."""
+    if _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     look = " ".join(
         filter(
@@ -11246,7 +11319,9 @@ def _own_elder_identity(state: AgentState, name: str) -> bool:
 
 
 def _elder_role_identity(state: AgentState, name: str) -> bool:
-    """Elderly by name or role, not by a face lock that can belong to a teen."""
+    """Elderly by name or role, never for multi-stage characters with young life stages."""
+    if _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     look = " ".join(
         filter(
@@ -12350,10 +12425,15 @@ def _inherit_panel_marks(state: AgentState, spec: PagePanelSpec, shot: ShotDecis
             person.age = None
             changed = True
         if person.gender not in {"male", "female"}:
-            inferred = infer_gender(name=name, role=person.label or name, face_lock=person.face)
-            if inferred in {"male", "female"}:
-                person.gender = inferred
+            row_gender = bible_row(state, name)
+            if row_gender is not None and row_gender.gender in {"male", "female"}:
+                person.gender = row_gender.gender
                 changed = True
+            else:
+                inferred = infer_gender(name=name, role=person.label or name, face_lock=person.face)
+                if inferred in {"male", "female"}:
+                    person.gender = inferred
+                    changed = True
         if (
             person.age is None
             and (shot.timeline or spec.timeline or "present") == "present"
@@ -13079,6 +13159,8 @@ def _with_bible_anchors(
             if grounding._narrative_look(getattr(filled, field)):
                 setattr(filled, field, "")
         return _unprofiled_identity_cues(name, filled)
+    if filled.gender not in {"male", "female"} and row.gender in {"male", "female"}:
+        filled.gender = row.gender
     shared = filled.stage not in YOUNG
     for field, mapping, fallback in (
         ("face", row.stage_faces, row.face_lock),
@@ -13117,6 +13199,9 @@ def _with_bible_anchors(
                     filled.hair = current
                 current = ""
                 setattr(filled, field, "")
+            elif stage_incompatible_outfit(current, stage=filled.stage, role=row.role):
+                current = ""
+                setattr(filled, field, "")
             else:
                 cleaned = strip_transient_look("outfit", current)
                 if cleaned != current:
@@ -13130,12 +13215,16 @@ def _with_bible_anchors(
             locked = _timed_lock(mapping, fallback, filled, shared=True) or ""
         else:
             continue
-        if field == "outfit" and (not locked or _is_placeholder_lock(locked)):
+        if field == "outfit" and (
+            not locked
+            or _is_placeholder_lock(locked)
+            or stage_incompatible_outfit(locked, stage=filled.stage, role=row.role)
+        ):
             locked = _outfit_stage_fallback(state, name, filled, mapping, fallback)
         if locked and not grounding._narrative_look(locked):
             if field == "outfit":
                 locked = strip_transient_look("outfit", locked)
-                locked = sanitize_stage_look(filled.stage, "outfit", locked)
+                locked = sanitize_stage_look(filled.stage, "outfit", locked, role=row.role)
             if locked:
                 setattr(filled, field, locked)
         elif narrative:
@@ -13152,8 +13241,19 @@ def _with_bible_anchors(
             row.stage_outfits if row is not None else {},
             row.outfit_lock if row is not None else "",
         )
-    if filled.stage in {"adult", "elder"} and _young_stage_look(state, name, filled.outfit):
-        filled.outfit = default_outfit_for_era(state.era, state.style_guide)
+    if filled.stage in {"adult", "elder"} and (
+        _young_stage_look(state, name, filled.outfit)
+        or stage_incompatible_outfit(
+            filled.outfit, stage=filled.stage, role=row.role if row is not None else ""
+        )
+    ):
+        filled.outfit = _outfit_stage_fallback(
+            state,
+            name,
+            filled,
+            row.stage_outfits if row is not None else {},
+            row.outfit_lock if row is not None else "",
+        ) or default_outfit_for_era(state.era, state.style_guide)
     filled.outfit = _prefer_shot_garment(state, name, filled, moment, sole=sole)
     if outfit_is_hair_description(filled.outfit):
         row = bible_row(state, name)
@@ -13238,10 +13338,12 @@ def _unprofiled_identity_cues(name: str, person: PanelPerson) -> PanelPerson:
 _YOUNG_LOOK = re.compile(
     r"(?i)\b(?:youthful|youth|no age lines|early teens|small (?:girl|boy)|"
     r"child(?:'s|ren's)?|schoolgirl|schoolboy|teen(?:age|ager)?|girl|"
+    r"school\s+(?:attire|uniform|smock|dress|pinafore|outfit|clothes|clothing)|"
+    r"student\s+(?:attire|uniform|outfit)|"
     r"teen facial proportions|child facial proportions|"
     r"(?:boy|girl|child|children)(?:'s)?\s+(?:clothes|clothing|outfit|garments?|attire)|"
     r"boyish\s+(?:clothes|clothing|outfit))\b"
-    r"|稚气|幼小|无皱纹|少女|女孩|童装|男童装|女童装"
+    r"|稚气|幼小|无皱纹|少女|女孩|童装|男童装|女童装|校服|学生装|学生制服"
 )
 _ADULT_FACE_CUES = "adult facial proportions, mature adult face"
 
@@ -13301,8 +13403,25 @@ def _neutral_adult_looks(state: AgentState, name: str, person: PanelPerson) -> P
     filled = person.model_copy(deep=True)
     if young_only or _young_stage_look(state, name, filled.face):
         filled.face = _adult_face_cues(state, name)
-    if young_only or _young_stage_look(state, name, filled.outfit):
-        filled.outfit = default_outfit_for_era(state.era, state.style_guide)
+    row = bible_row(state, name)
+    if (
+        young_only
+        or _young_stage_look(state, name, filled.outfit)
+        or stage_incompatible_outfit(
+            filled.outfit, stage=filled.stage, role=row.role if row is not None else ""
+        )
+    ):
+        filled.outfit = (
+            _outfit_stage_fallback(
+                state,
+                name,
+                filled,
+                row.stage_outfits if row is not None else {},
+                row.outfit_lock if row is not None else "",
+            )
+            if row is not None and not young_only
+            else ""
+        ) or default_outfit_for_era(state.era, state.style_guide)
     if _young_stage_look(state, name, filled.hair):
         filled.hair = strip_age_phrases(filled.hair)
     return filled
@@ -16196,15 +16315,34 @@ def _redraw_correction(
                     "do not pull back to a portrait crop"
                 )
         elif "close" in tokens:
-            if face_focus or _cast_wants_face_focus(None, action):
-                instructions.append(
-                    "tight crop on the upper torso and face, subject filling the frame; "
-                    "no full-body or full-bed wide view"
+            _hand_prop_close = bool(
+                re.search(
+                    r"(?i)\b(?:hand|hands|fingers?|holds?|holding|grips?|gripping|grasps?|"
+                    r"grasping|touches?|touching)\b|手|握|拿|抓",
+                    action or "",
                 )
-            elif scenery or hands_only or _hands_only_frame(action):
+                and re.search(
+                    r"(?i)\b(?:carpet|rug|cloth|curtain|door|doorknob|latch|handle|desk|"
+                    r"table|vase|flowers?|letter|paper|book|candle|pen|quill|cup|tray|brush)\b"
+                    r"|地毯|门|桌|花瓶|信|纸|书|蜡烛",
+                    action or "",
+                )
+            )
+            if scenery or hands_only or _hands_only_frame(action):
                 instructions.append(
                     "tight close-up filling the frame with the specified object/detail; "
                     "hands and prop only, no faces; no full-body person or portrait"
+                )
+            elif _hand_prop_close:
+                instructions.append(
+                    "tight chest-up close-up framing the face and the hand holding the named "
+                    "prop clearly in frame, subject filling the frame; "
+                    "no full-body or full-bed wide view"
+                )
+            elif face_focus or _cast_wants_face_focus(None, action):
+                instructions.append(
+                    "tight crop on the upper torso and face, subject filling the frame; "
+                    "no full-body or full-bed wide view"
                 )
             else:
                 instructions.append(
@@ -16291,7 +16429,8 @@ _SOLO_CORRIDOR_RULE = (
 )
 _FOOTWEAR_RE = re.compile(r"(?i)\b(?:shoes?|boots?|socks?|slippers?|footwear|heels?)\b")
 _LOWER_BODY_RE = re.compile(
-    r"(?i)\b(?:trousers|pants|slacks|footwear|shoes?|boots?|socks?|"
+    r"(?i)\b(?:skirts?|trousers|pants|slacks|footwear|shoes?|boots?|socks?|stockings?|"
+    r"ankle[- ]length|floor[- ]length|knee[- ]length|"
     r"travell?ing bag|suitcase|luggage|kept at the door)\b"
 )
 _DISTANT_INVENTORY_RE = re.compile(
@@ -16391,6 +16530,11 @@ def _strip_closeup_leg_cues(outfit: str) -> str:
     return "; ".join(kept)
 
 
+_FULL_LENGTH_DRESS_MOD_RE = re.compile(
+    r"(?i)\b(?:long|full[- ]length|floor[- ]length|ankle[- ]length)\s+(?=(?:dress|gown)\b)"
+)
+
+
 def _strip_closeup_outfit(outfit: str) -> str:
     kept = []
     for clause in re.split(r"\s*[,;]\s*", outfit or ""):
@@ -16405,9 +16549,14 @@ def _strip_closeup_outfit(outfit: str) -> str:
                     if sub.strip() and not _LOWER_BODY_RE.search(sub)
                 ]
                 if subparts:
-                    kept.append(" and ".join(subparts))
-            continue
-        kept.append(piece)
+                    piece = " and ".join(subparts)
+                else:
+                    continue
+            else:
+                continue
+        piece = _FULL_LENGTH_DRESS_MOD_RE.sub("", piece).strip()
+        if piece:
+            kept.append(piece)
     return ", ".join(kept)
 
 
@@ -16577,6 +16726,11 @@ def _hands_only_identity_cues(state: AgentState, name: str, visual: PanelPerson)
 
 def _parent_role_name(state: AgentState, name: str) -> bool:
     """A parent, mother, or widow is an adult, never a child."""
+    narrator = grounding._narrator_bible_name(state)
+    if narrator and name == narrator:
+        return False
+    if (grounding.bible_stages(state, name) & YOUNG) or _has_young_life_stage(state, name):
+        return False
     row = bible_row(state, name)
     if row is not None:
         fn = (row.narrative_function or "").strip().casefold()
@@ -16584,11 +16738,6 @@ def _parent_role_name(state: AgentState, name: str) -> bool:
             return True
         if fn in {"letter_writer", "narrator"}:
             return False
-    narrator = grounding._narrator_bible_name(state)
-    if narrator and name == narrator:
-        return False
-    if grounding.bible_stages(state, name) & YOUNG:
-        return False
     blob = " ".join(
         part
         for part in (
@@ -17190,6 +17339,11 @@ _TEEN_EXTERIOR_YOUTH_RULE = (
     "childlike adolescent face, and her two dark braids; she must not look like a young woman "
     "of about 20"
 )
+_TEEN_EXTERIOR_YOUTH_STATED_HAIR_RULE = (
+    "the girl is a young adolescent of about 13: slight youthful teenage proportions, a "
+    "childlike adolescent face, and her stated hairstyle; she must not look like a young woman "
+    "of about 20"
+)
 _TEEN_EXTERIOR_YOUTH_GROUP_RULE = (
     "the teen girls are young adolescents of about 13 with slight youthful teenage proportions "
     "and distinct hair and outfits as stated for each person; they must not look like identical "
@@ -17393,13 +17547,32 @@ def _round77_prompt_fixes(prompt: str, spec: PagePanelSpec, state: AgentState) -
             text,
         )
         teen_girls = [
-            person
-            for person in ((shot.people if shot else {}) or {}).values()
+            (name, person)
+            for name, person in ((shot.people if shot else {}) or {}).items()
             if (person.gender or "") == "female" and (person.stage or "") == "teen"
         ]
-        youth_rule = (
-            _TEEN_EXTERIOR_YOUTH_GROUP_RULE if len(teen_girls) > 1 else _TEEN_EXTERIOR_YOUTH_RULE
-        )
+        if len(teen_girls) > 1:
+            youth_rule = _TEEN_EXTERIOR_YOUTH_GROUP_RULE
+        else:
+            has_braids = False
+            for tg_name, tg_person in teen_girls:
+                tg_row = bible_row(state, tg_name)
+                hair_blob = " ".join(
+                    filter(
+                        None,
+                        (
+                            tg_person.hair,
+                            tg_row.hair_lock if tg_row is not None else "",
+                            *(tg_row.stage_hair.values() if tg_row is not None else ()),
+                        ),
+                    )
+                )
+                if re.search(r"(?i)\bbraids?\b|\bplaits?\b|辫", hair_blob):
+                    has_braids = True
+                    break
+            youth_rule = (
+                _TEEN_EXTERIOR_YOUTH_RULE if has_braids else _TEEN_EXTERIOR_YOUTH_STATED_HAIR_RULE
+            )
         if youth_rule not in text:
             text = f"{text}. {youth_rule}"
     text = re.sub(r"\.\s*\.", ".", text)
@@ -18099,13 +18272,14 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         _closeup_blob = f"{spec.action or ''} {shot.action or ''}"
         _tabletop_hands_prop = bool(
             re.search(
-                r"(?i)\b(?:hand|hands|holds?|holding|grips?|gripping|places?|placing|"
-                r"sets?|setting|writes?|writing)\b|手|握|拿|放",
+                r"(?i)\b(?:hand|hands|holds?|holding|grips?|gripping|grasps?|grasping|"
+                r"places?|placing|sets?|setting|writes?|writing)\b|手|握|拿|抓|放",
                 _closeup_blob,
             )
             and re.search(
                 r"(?i)\b(?:table|desk|candle|pen|quill|paper|letter|envelope|book|tray|"
-                r"cup|brush)\b|桌|蜡烛|笔|纸|信|书|托盘",
+                r"cup|brush|carpet|rug|cloth|curtain|door|doorknob|latch|handle|vase|flowers?)\b"
+                r"|桌|蜡烛|笔|纸|信|书|托盘|地毯|门|花瓶",
                 _closeup_blob,
             )
         )
@@ -18114,6 +18288,10 @@ def _grounded_prompt(state: AgentState, spec: PagePanelSpec, style: str) -> str:
         elif _COLLAPSE_MID_MOTION_RE.search(_closeup_blob):
             parts.append(_COLLAPSE_MID_MOTION_RULE)
         elif _tabletop_hands_prop:
+            parts.append(
+                "tight chest-up close-up framing the face and the hand holding the named prop "
+                "clearly in frame"
+            )
             parts.append(_CLOSEUP_CROP_RULE)
         else:
             parts.append(
@@ -20815,7 +20993,10 @@ def _sanitize_bible_looks(state: AgentState) -> None:
             for key, value in (row.stage_outfits or {}).items()
             if (
                 cleaned := sanitize_stage_look(
-                    key, "outfit", _clean_bible_lock("outfit", value, state.style_guide)
+                    key,
+                    "outfit",
+                    _clean_bible_lock("outfit", value, state.style_guide),
+                    role=row.role,
                 )
             )
         }
